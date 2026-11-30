@@ -1,0 +1,41 @@
+{
+  "name": "frilsub",
+  "version": "1.0.0",
+  "packageManager": "pnpm@12.21.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Automatically detect, extract, and view subtitles from web videos.",
+  "scripts": {
+    "dev": "wxt",
+    "build": "wxt build",
+    "zip": "wxt zip",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "typecheck": "wxt prepare && tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@radix-ui/react-slot": "^1.2.3",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "sonner": "^2.0.1",
+    "tailwind-merge": "^3.0.2",
+    "tailwindcss": "^4.0.0",
+    "wxt": "^0.20.6"
+  },
+  "devDependencies": {
+    "@wxt-dev/module-react": "^1.1.3",
+    "@biomejs/biome": "^2.0.0",
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/chrome": "^0.0.321",
+    "@types/node": "^22.13.0",
+    "@types/react": "^19.0.8",
+    "@types/react-dom": "^19.0.3",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

@@ -1,18 +1,25 @@
 # FrilSub development instructions
 
-## Scope
+FrilSub is a small Manifest V3 Chrome extension for detecting, fetching on user request, previewing, copying and downloading original web video subtitle data. v1.0.0 does not parse or transform subtitle formats.
 
-Build a small Chrome extension for subtitle detection, extraction and viewing. Initial target: SRT and WebVTT, preview, copy and original download. No AI integrations, translation, subtitle generation, video downloads, accounts, backend or telemetry.
+## Stack and scope
 
-## Implementation
+- Use WXT, strict TypeScript, React, Tailwind CSS, shadcn/ui patterns, Lucide React, Chrome i18n, Biome, Vitest and pnpm.
+- Keep WXT's default entrypoint/build structure. Do not separately configure Vite or duplicate manifest management.
+- Do not add Next.js, React Router, state/query libraries, Axios, i18next, animation frameworks, backend services, databases or AI APIs.
+- Keep the popup focused and localized in English, Korean and Japanese.
+- Prefer browser APIs and simple components. Avoid speculative abstractions and unused directories.
 
-- Use Manifest V3, strict TypeScript, Vite and pnpm; prefer vanilla browser APIs and simple HTML/CSS.
-- Keep the UI focused and support English, Korean and Japanese.
-- Separate detection, tab/session state, parsing and popup UI only as needed. Do not introduce a monorepo or shared packages.
-- webRequest exposes request metadata, not response bodies. Fetch subtitle content on user request only; explain failures without bypassing access restrictions.
-- Request minimal permissions and optional host access; validate messages and URLs, bound requests, render subtitle text safely, and do not log secrets or signed URLs.
-- Use synthetic SRT/VTT fixtures. Add unit tests and validate the built extension in Chromium where possible.
-- Pin external GitHub Actions to full-length commit SHAs and configure Dependabot when workflows and the package manifest exist.
-- Keep README and privacy disclosures accurate. Do not mark features complete or publish release claims before verification.
+## Privacy and security
 
-See docs/RELEASE.md for the release gate. Update README installation instructions when build tooling exists.
+- webRequest exposes metadata, never response bodies. Fetch subtitle content only after explicit user action.
+- Request minimal permissions and optional host access. Validate messages and registered URLs, bound requests, render data as text, and never log signed URLs or secrets.
+- Never reproduce authentication headers, collect credentials, bypass DRM or access restrictions, or send subtitle content to a server.
+- Keep detection state in session storage and clear it on navigation and tab close. Do not store full network logs.
+- Use synthetic fixtures. Keep documentation and store claims accurate to verified behavior.
+
+## Verification and release
+
+- Use `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build` and `pnpm zip` when available.
+- Pin GitHub Actions by full commit SHA and configure Dependabot.
+- See `docs/RELEASE.md`; never claim site compatibility or store approval without verification.

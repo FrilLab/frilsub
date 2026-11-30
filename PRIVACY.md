@@ -1,25 +1,30 @@
-# FrilSub privacy policy — draft
+# FrilSub Privacy Policy
 
-Status: pre-release draft, 2026-11-30. This document describes intended behavior, not an audited or released implementation. Review against the final extension before publishing or submitting to the Chrome Web Store.
+Effective date: 2026-11-30. This policy describes the implementation in FrilSub 1.0.0 source. Store submission and site compatibility still require release verification.
 
-## Intended data handling
+## Data handled in the browser
 
-FrilSub is designed to detect subtitle requests from pages the user has authorized, display subtitle contents, and let the user copy or download them. Processing should happen within the browser.
+When the user grants a site's optional access, FrilSub observes web request metadata for authorized HTTP/HTTPS hosts. It registers only requests matching subtitle extensions, known caption/timedtext endpoints, or subtitle-related response content types. It does not record a general network log.
 
-- Request metadata, including subtitle URLs and tab identifiers, may be handled temporarily for detection.
-- Subtitle contents should be retrieved only for user-requested viewing or export. Requests go to the original subtitle source; FrilSub should not operate a remote processing server.
-- No accounts, advertising, analytics, tracking, sale or sharing of user data with third parties for unrelated purposes.
-- Do not collect credentials or persist sensitive request URLs beyond the session. Clear detection data on navigation, tab closure or user request; document any persistent preferences.
-- User-initiated copies and downloads are controlled by the user and may remain on their device after uninstall.
+For each detected response, FrilSub temporarily stores the request URL (which may contain signed query parameters), a random entry ID, a display name, an inferred format, the response Content-Type and detection time. This is stored in `chrome.storage.session`, partitioned by tab, capped at 100 entries per tab and 500 entries total, and cleared when that tab navigates or closes. Chrome session storage is not written to disk and is removed when the browser session ends or the extension is removed. The URL is shown as a filename/endpoint label in the popup, not as a full URL.
 
-## Browser permissions
+Subtitle bodies are not captured by webRequest. The extension requests the registered URL only after the user selects an item or clicks its download button. Requests are sent directly from the browser to the original subtitle host, without cookies or credentials, with redirects rejected, a 10-second timeout and a 2 MiB response limit. The response is held in memory for preview, copy or download and is not persisted. The original response bytes are used for download; preview text is decoded as UTF-8 and displayed as plain text.
 
-The extension is expected to need webRequest, storage and optional host access to detect subtitle requests and maintain temporary state. Additional permissions must be justified against the final implementation. Users should be able to revoke site access via Chrome settings.
+FrilSub does not send data to a FrilSub server or any analytics, advertising, tracking, AI or other processing service. The only network destination for an extraction request is the URL the user selected, subject to Chrome's host permissions and the remote server's normal access controls. A site's own requests remain under that site's privacy policy.
+
+## Permissions
+
+- `webRequest`: inspect request URL and response Content-Type metadata to detect likely subtitles. Response bodies are not available through this API and are not collected passively.
+- `storage`: use `storage.session` for temporary tab-isolated detection entries so detection survives a service worker restart.
+- `tabs`: read the active tab's URL for a narrowly scoped site permission prompt and identify tab navigation/removal for session cleanup.
+- Optional host access `<all_urls>`: requested only per user action for the current site's origin. Chrome host access gates webRequest observation and direct subtitle fetches. A cross-origin subtitle CDN requires access to that CDN origin too. Because the CDN URL may not be observable before access is granted, users may need to manage site access from Chrome's extension settings. Chrome restricted pages and sites denying direct requests cannot be supported.
+
+FrilSub does not request `downloads`, `clipboardWrite`, `clipboardRead`, `activeTab`, `scripting`, `cookies`, `history`, `debugger`, `webRequestBlocking` or `unlimitedStorage`. Download uses a temporary Blob URL and anchor click; copy uses the clipboard after an explicit click.
+
+## User controls and retention
+
+Users grant or revoke site access using FrilSub's prompt and Chrome's extension site access settings. Revoking access stops future observation/fetches for that origin. Tab data is removed on navigation or tab close; no subtitle data is kept in persistent extension storage. A browser restart clears session storage. Copies and files saved by a user remain under the user's control.
 
 ## Contact
 
-For privacy questions, use [GitHub Issues](https://github.com/mors119/frilsub/issues) without posting private content. See [SECURITY.md](SECURITY.md) for sensitive reports.
-
-## Before publication
-
-Confirm actual permissions, data retention, network destinations, local storage and deletion behavior; finalize a public policy URL and ensure the store's privacy disclosures match the shipped extension.
+For privacy questions, open an issue at [github.com/mors119/frilsub](https://github.com/mors119/frilsub/issues) without including private subtitle URLs or content. Report security issues using [SECURITY.md](SECURITY.md).

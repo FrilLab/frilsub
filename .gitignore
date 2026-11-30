@@ -1,21 +1,6 @@
-# Dependencies and generated files
 node_modules/
-dist/
-dist-ssr/
+.output/
+.wxt/
 coverage/
-.vite/
-*.tsbuildinfo
-*.log
-
-# Extension packages and private signing keys
 *.zip
-*.crx
-*.pem
-
-# Local environment
-.env
-.env.*
-!.env.example
 .DS_Store
-.idea/
-.vscode/

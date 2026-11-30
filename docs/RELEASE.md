@@ -1,25 +1,47 @@
-# First release checklist
+# FrilSub 1.0.0 release gate
 
-Target: v1.0.0, subject to implementation and verification.
+v1.0.0 captures, displays, copies and downloads original subtitle response data. It does not parse or rewrite formats. A successful build is not proof of Chrome Web Store approval or broad site compatibility.
 
-- [ ] Detect authorized SRT/VTT requests, isolate tabs and deduplicate results.
-- [ ] Preview subtitles, copy text, and download the original file.
-- [ ] Handle unavailable, expired or unsupported subtitle requests clearly.
-- [ ] Verify site permission requests, revocation, session cleanup, response size and timeout limits.
-- [ ] Test parsing, state handling and failure cases with synthetic fixtures.
-- [ ] Build an unpacked Manifest V3 extension and test it on authorized pages, including a cross-origin subtitle source.
-- [ ] Add package lockfile, documented build/test commands and CI; pin all external Actions to full-length SHAs and configure Dependabot.
-- [ ] Complete English, Korean and Japanese UI strings.
-- [ ] Provide required extension icons, store listing copy and screenshots showing actual functionality.
-- [ ] Finalize privacy policy and store disclosures; explain each requested permission.
-- [ ] Check the ZIP contains only the required runtime files and manifest.json at its root; exclude keys and development files.
-- [ ] Update READMEs, changelog and release notes.
-- [ ] Submit via the Chrome Web Store developer dashboard. Do not claim publication until approved.
+## Local release checks
 
-## Listing draft
+- [x] Manifest V3 WXT extension; strict TypeScript, React, Tailwind, Chrome i18n and minimum runtime permissions.
+- [x] Synthetic SRT, VTT, JSON and XML samples plus a local VTT test page.
+- [x] Unit coverage for detection, filtering ordinary JSON/XML, session isolation/dedup/cleanup, byte preservation, timeout, size limit, failure and Unicode count.
+- [x] English, Korean and Japanese UI strings and 16/32/48/128 PNG icons.
+- [x] README install instructions, privacy policy, store listing copy and release notes.
+- [ ] Run CI on the proposed PR and resolve any environment-specific failures.
+- [ ] Install the unpacked build in supported Chrome stable and run the browser checklist below.
+- [ ] Capture store screenshots from the actual extension after browser checks; add 1280×800 or 640×400 listing screenshots to `docs/store/`.
+- [ ] Final review of ZIP root contents and permissions after `pnpm zip`.
+- [ ] Publish the privacy policy at a stable public URL and complete the Chrome Web Store privacy form.
+- [ ] Submit the ZIP and listing through the developer dashboard; wait for approval before claiming publication.
 
-Name: FrilSub — Subtitle Extractor
+## Browser verification checklist
 
-Short description: Automatically detect, extract, and view subtitles from web videos.
+Use the synthetic local page first. Verify detection while the popup is closed, popup refresh while open, choosing a row, rendering markup literally, copy with a click, downloaded bytes/filename, light and dark theme, site permission grant/revoke, CDN origin access behavior, tab isolation/navigation/close cleanup, and service worker restart. Record browser/OS versions and results before making store compatibility claims. No live production site has been claimed as verified yet.
 
-No AI analysis, video download or universal website compatibility claims.
+## Current browser smoke result
+
+An isolated Playwright Chromium profile loaded the unpacked extension and rendered the popup (`Subtitles: 0`). Clicking **Grant site access** opened Chrome's native localhost permission prompt. The automated environment denied macOS keystroke control, so the prompt was left unresolved; detection, preview, copy, download, revocation, cross-origin and service-worker-restart behavior remain unverified in-browser. The user-facing permission flow itself reached Chrome's native approval UI.
+
+## Package commands
+
+```sh
+pnpm install --frozen-lockfile
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm zip
+```
+
+Load unpacked from `.output/chrome-mv3`. The WXT ZIP is written under `.output`; ensure `manifest.json` is at the archive root and inspect that only runtime files are included.
+
+## Web Store copy
+
+- Product name: FrilSub
+- Version: 1.0.0
+- Short description: Automatically detect, extract, and view subtitles from web videos.
+- Single purpose: Detect subtitle network responses on a user-authorized page and let the user preview, copy or download original subtitle data.
+
+See [STORE_LISTING.md](STORE_LISTING.md) for translations and permission declarations.

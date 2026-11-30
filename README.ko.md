@@ -4,29 +4,37 @@
 
 [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-FrilSub는 웹 동영상에서 제공되는 자막 파일을 감지하고 추출하여 확인하기 위한 오픈소스 Chrome 확장 프로그램입니다.
+FrilSub는 사이트 접근 권한을 허용한 페이지에서 자막 네트워크 응답을 감지하는 Chrome 확장 프로그램입니다. 항목을 선택하면 원본 응답을 확인하고, 원본 텍스트를 복사하거나 원본 바이트를 다운로드할 수 있습니다. 자막 형식 파싱이나 변환은 하지 않습니다.
 
-> 현재 개발 중이며 Chrome 웹 스토어에 아직 출시되지 않았습니다.
+호환성은 사이트의 제공 방식과 브라우저 권한에 따라 다릅니다. 교차 출처 자막 호스트는 Chrome에서 별도의 사이트 접근 권한이 필요하며, 일부 사이트는 브라우저의 직접 요청을 제한합니다. FrilSub는 이러한 제한을 우회하지 않습니다. YouTube timedtext URL은 감지 규칙에 포함되어 있지만, 서비스별 검증 전에는 YouTube 호환성을 보장하지 않습니다.
 
-## 예정 기능
+## 소스에서 설치
 
-- 현재 페이지의 자막 요청 감지
-- 감지된 자막 목록 및 내용 미리보기
-- 자막 텍스트 복사 및 원본 파일 다운로드
-- SRT(SubRip), VTT(WebVTT) 우선 지원
+Node.js 22 이상과 pnpm 12.21.0이 필요합니다.
 
-자막 생성, 영상 다운로드, AI 분석은 제공하지 않습니다. 지원 여부는 웹사이트의 자막 제공 방식에 따라 달라집니다.
+```sh
+pnpm install
+pnpm dev
+```
 
-## 설치
+배포 빌드는 `pnpm build`로 생성합니다. Chrome에서 `chrome://extensions`를 열고 개발자 모드를 켠 다음 **압축해제된 확장 프로그램을 로드합니다**를 선택해 `.output/chrome-mv3`를 지정하세요. `pnpm zip`은 Chrome 웹 스토어 제출용 ZIP을 `.output`에 생성합니다.
 
-동작하는 확장 프로그램이 준비되면 설치 및 빌드 방법을 안내합니다. 공개 버전은 [Releases](https://github.com/mors119/frilsub/releases)에서 확인할 수 있습니다.
+## 개발 및 검증
 
-## 개인정보 및 기여
+```sh
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm zip
+```
 
-계정, 분석 도구, 외부 처리 서버 없이 브라우저에서 자막을 처리하도록 설계합니다. [개인정보 처리방침 초안](PRIVACY.md), [기여 가이드](CONTRIBUTING.md), [보안 정책](SECURITY.md)을 참고하세요.
+합성 테스트 페이지는 `tests/fixtures/demo.html`입니다. `python3 -m http.server 4173 --directory tests/fixtures`로 제공한 뒤 `http://localhost:4173/demo.html`을 열고 localhost 접근을 허용한 다음 테스트 동영상을 재생하면 로컬 VTT 요청을 확인할 수 있습니다.
 
-버그 및 기능 제안은 [Issues](https://github.com/mors119/frilsub/issues)에 등록해 주세요. 민감한 자막 URL, 토큰, 개인정보는 게시하지 마세요.
+## 개인정보 및 권한
 
-## 라이선스
+자막 URL과 목록 표시용 최소 정보는 탭별 `chrome.storage.session`에 임시 보관합니다. 자막 응답 내용은 사용자가 선택하거나 다운로드할 때만 요청합니다. Chrome에서 원본 자막 호스트로 직접 요청하며 FrilSub 백엔드, 계정, 분석 또는 추적 기능은 없습니다. 자세한 내용은 [PRIVACY.md](PRIVACY.md)와 [스토어 등록 자료](docs/STORE_LISTING.md)를 참고하세요.
 
-[MIT](LICENSE).
+코드와 제출 패키지는 출시 검토를 위해 준비 중이며 Chrome 웹 스토어 승인 또는 게시를 의미하지 않습니다. [출시 체크리스트](docs/RELEASE.md)와 [변경 기록](CHANGELOG.md)을 확인하세요.
+
+기여 방법은 [CONTRIBUTING.md](CONTRIBUTING.md), 보안 제보 방법은 [SECURITY.md](SECURITY.md)에 있습니다. 이슈에 비공개 자막 URL, 토큰, 쿠키 또는 개인정보를 올리지 마세요. [MIT 라이선스](LICENSE)를 적용합니다.

@@ -1,6 +1,6 @@
 # Security policy
 
-FrilSub is currently in pre-release development; there are no supported published versions yet. After release, security fixes will target the latest stable version unless stated otherwise.
+FrilSub 1.0.0 source is being prepared for review; this repository does not claim that the extension has been approved or published in the Chrome Web Store. After publication, security fixes will target the latest stable version unless stated otherwise.
 
 ## Reporting a vulnerability
 

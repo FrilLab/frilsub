@@ -18,7 +18,7 @@ The release captures subtitle candidates, extracts plain text locally for suppor
 
 ## Browser verification checklist
 
-Use the synthetic local page first. Verify detection while the popup is closed, popup refresh while open, choosing a row, safe plain-text extraction, copy with a click, TXT encoding and original downloaded bytes/filename, light and dark theme, one-click optional all-HTTP/HTTPS host permission grant/revoke (including native prompt closure and denial), CDN origin access behavior, tab isolation/navigation/close cleanup, and service worker restart. Record browser/OS versions and results before making store compatibility claims. No live production site has been claimed as verified yet.
+Use the synthetic local page first. Verify detection while the popup is closed, popup refresh while open, choosing a row, safe plain-text extraction, edit/copy with a click, edited TXT encoding and original downloaded bytes/filename, manual editor text across popup closure and ON/OFF, selected row deselection without losing manual text, light and dark theme, one-click optional all-HTTP/HTTPS host permission grant/revoke (including native prompt closure and denial), CDN origin access behavior, tab isolation/navigation/close cleanup, and service worker restart. Record browser/OS versions and results before making store compatibility claims. No live production site has been claimed as verified yet.
 
 ## Previous browser smoke result (before one-click activation)
 

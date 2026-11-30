@@ -4,7 +4,7 @@
 
 [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-FrilSub is a Chrome extension that detects subtitle network responses on a page after you grant site access. Select an item to extract readable dialogue locally, copy it, or download TXT. The original file remains available unchanged. Unsupported or malformed formats may only offer original download.
+FrilSub is a Chrome extension that detects subtitle network responses on a page after you grant site access. Select an item to extract readable dialogue locally, edit or copy it, or download TXT. The original file remains available unchanged. Unsupported or malformed formats may only offer original download.
 
 Compatibility depends on the site's delivery method and browser permissions. Turn ON to authorize the current site for this session. If necessary, Chrome requests optional HTTP/HTTPS host access once for cross-origin subtitle servers; existing grants are reused. Detection remains limited to explicitly enabled sites. Some sites restrict direct browser requests; FrilSub does not bypass those restrictions. YouTube timedtext URLs are recognized by the detector, but no YouTube compatibility claim is made without site-specific verification.
 
@@ -44,3 +44,5 @@ The code and package are prepared for release review. The project is not represe
 ## Contributing and license
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Do not post private subtitle URLs, access tokens, cookies or personal data in issues. FrilSub is licensed under the [MIT License](LICENSE).
+
+The same editor accepts typed or pasted text when no subtitle is selected. Manual text is kept only for the browser session; clicking a selected subtitle again returns to it. Edits to a subtitle are temporary to the current selection and can be exported with that row's TXT button.

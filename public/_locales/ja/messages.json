@@ -16,7 +16,7 @@
     "message": "このページではサイトへのアクセスを要求できません。"
   },
   "loading": { "message": "字幕を読み込み中…" },
-  "copy": { "message": "抽出したテキストをコピー" },
+  "copy": { "message": "テキストをコピー" },
   "copySuccess": { "message": "クリップボードにコピーしました。" },
   "copyFailed": { "message": "字幕をコピーできませんでした。" },
   "download": { "message": "ダウンロード" },
@@ -37,7 +37,7 @@
     "message": "字幕サーバーが一時的にリクエストを制限しています。"
   },
   "http500": { "message": "字幕サーバーでエラーが発生しました。" },
-  "previewLabel": { "message": "抽出した字幕テキスト" },
+  "previewLabel": { "message": "字幕テキストエディター" },
   "detectionOn": { "message": "ON" },
   "detectionOff": { "message": "OFF" },
   "detectionToggle": { "message": "字幕検出" },
@@ -53,5 +53,12 @@
   "pauseAll": { "message": "すべてのサイトの検出を停止" },
   "parseUnavailable": {
     "message": "テキストを抽出できませんでした。元ファイルはダウンロードできます。"
+  },
+  "editorPlaceholder": { "message": "テキストを入力または貼り付け…" },
+  "memoLoadFailed": {
+    "message": "セッションのテキストを復元できませんでした。"
+  },
+  "memoSaveFailed": {
+    "message": "セッションのテキストを保存できませんでした。"
   }
 }

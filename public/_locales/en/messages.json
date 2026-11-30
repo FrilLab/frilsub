@@ -11,6 +11,13 @@
     "message": "Allow access to this site to detect subtitle requests."
   },
   "grantPermission": { "message": "Grant site access" },
+  "crossSitePermissionInfo": {
+    "message": "Subtitle files may come from another site. Optional access to all HTTP and HTTPS sites enables cross-site detection."
+  },
+  "crossSitePermission": { "message": "Allow cross-site subtitles" },
+  "crossSitePermissionDenied": {
+    "message": "Cross-site access was not granted."
+  },
   "permissionDenied": { "message": "Site access was not granted." },
   "permissionUnavailable": {
     "message": "Site access is unavailable on this page."

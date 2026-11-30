@@ -25,7 +25,6 @@ const contentFormat: Record<string, SubtitleFormat> = {
   "text/json": "json",
   "application/xml": "xml",
   "text/xml": "xml",
-  "text/plain": "unknown",
 };
 
 export function detectSubtitle(

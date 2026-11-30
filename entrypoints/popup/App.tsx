@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
 import { SubtitleList } from "../../components/subtitle-list";
 import { SubtitlePreview } from "../../components/subtitle-preview";
@@ -39,6 +39,8 @@ export default function App() {
   const [hasPermission, setHasPermission] = useState(false);
   const [permissionPending, setPermissionPending] = useState(false);
   const [tabOrigin, setTabOrigin] = useState<string | null>(null);
+  const [hasCrossSitePermission, setHasCrossSitePermission] = useState(false);
+  const selectionRequestId = useRef(0);
 
   const refresh = useCallback(
     async (id: number) => {
@@ -52,8 +54,10 @@ export default function App() {
         selected &&
         !response.subtitles.some((item) => item.id === selected)
       ) {
+        selectionRequestId.current += 1;
         setSelected(null);
         setContent(null);
+        setLoading(false);
       }
     },
     [selected],
@@ -81,6 +85,11 @@ export default function App() {
           tabId: id,
         })) as Reply<{ granted: boolean }>;
         setHasPermission(permission.ok && permission.granted);
+        setHasCrossSitePermission(
+          await chrome.permissions.contains({
+            origins: ["http://*/*", "https://*/*"],
+          }),
+        );
         await refresh(id);
       })
       .catch(() => undefined);
@@ -110,6 +119,28 @@ export default function App() {
     };
   }, [refresh, tabId]);
 
+  useEffect(() => {
+    const syncPermissions = () => {
+      void Promise.all([
+        tabOrigin
+          ? chrome.permissions.contains({ origins: [tabOrigin] })
+          : Promise.resolve(false),
+        chrome.permissions.contains({
+          origins: ["http://*/*", "https://*/*"],
+        }),
+      ]).then(([pageAccess, crossSiteAccess]) => {
+        setHasPermission(pageAccess);
+        setHasCrossSitePermission(crossSiteAccess);
+      });
+    };
+    chrome.permissions.onAdded.addListener(syncPermissions);
+    chrome.permissions.onRemoved.addListener(syncPermissions);
+    return () => {
+      chrome.permissions.onAdded.removeListener(syncPermissions);
+      chrome.permissions.onRemoved.removeListener(syncPermissions);
+    };
+  }, [tabOrigin]);
+
   const requestPagePermission = async () => {
     if (tabId === null || !tabOrigin) return;
     setPermissionPending(true);
@@ -120,6 +151,26 @@ export default function App() {
       setHasPermission(granted);
       if (granted) await refresh(tabId);
       if (!granted) toast.error(message("permissionDenied"));
+    } catch {
+      toast.error(message("permissionUnavailable"));
+    } finally {
+      setPermissionPending(false);
+    }
+  };
+
+  const requestCrossSitePermission = async () => {
+    setPermissionPending(true);
+    try {
+      const granted = await chrome.permissions.request({
+        origins: ["http://*/*", "https://*/*"],
+      });
+      setHasCrossSitePermission(granted);
+      if (granted) {
+        setHasPermission(true);
+        if (tabId !== null) await refresh(tabId);
+      } else {
+        toast.error(message("crossSitePermissionDenied"));
+      }
     } catch {
       toast.error(message("permissionUnavailable"));
     } finally {
@@ -143,15 +194,18 @@ export default function App() {
 
   const selectEntry = async (entry: SubtitleEntry) => {
     if (selected === entry.id && content) return;
+    const requestId = ++selectionRequestId.current;
     setSelected(entry.id);
     setContent(null);
     setLoading(true);
     try {
-      setContent(await fetchEntry(entry));
+      const fetched = await fetchEntry(entry);
+      if (requestId === selectionRequestId.current) setContent(fetched);
     } catch (error) {
-      toast.error(localizedError(error));
+      if (requestId === selectionRequestId.current)
+        toast.error(localizedError(error));
     } finally {
-      setLoading(false);
+      if (requestId === selectionRequestId.current) setLoading(false);
     }
   };
 
@@ -213,18 +267,44 @@ export default function App() {
           <p>{message("permissionRequired")}</p>
           <Button
             size="sm"
-            disabled={permissionPending}
+            disabled={permissionPending || !tabOrigin}
             onClick={() => void requestPagePermission()}
           >
             {permissionPending
               ? message("loading")
               : message("grantPermission")}
           </Button>
+          {!hasCrossSitePermission && (
+            <>
+              <p>{message("crossSitePermissionInfo")}</p>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={permissionPending || !tabOrigin}
+                onClick={() => void requestCrossSitePermission()}
+              >
+                {message("crossSitePermission")}
+              </Button>
+            </>
+          )}
         </section>
       ) : items.length === 0 ? (
         <section className="empty-state">
           <p>{message("emptyTitle")}</p>
           <p>{message("emptyBody")}</p>
+          {!hasCrossSitePermission && (
+            <div className="permission-state">
+              <p>{message("crossSitePermissionInfo")}</p>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={permissionPending || !tabOrigin}
+                onClick={() => void requestCrossSitePermission()}
+              >
+                {message("crossSitePermission")}
+              </Button>
+            </div>
+          )}
         </section>
       ) : (
         <>

@@ -18,11 +18,11 @@ v1.0.0 captures, displays, copies and downloads original subtitle response data.
 
 ## Browser verification checklist
 
-Use the synthetic local page first. Verify detection while the popup is closed, popup refresh while open, choosing a row, rendering markup literally, copy with a click, downloaded bytes/filename, light and dark theme, site permission grant/revoke, CDN origin access behavior, tab isolation/navigation/close cleanup, and service worker restart. Record browser/OS versions and results before making store compatibility claims. No live production site has been claimed as verified yet.
+Use the synthetic local page first. Verify detection while the popup is closed, popup refresh while open, choosing a row, rendering markup literally, copy with a click, downloaded bytes/filename, light and dark theme, page-scoped and optional all-HTTP/HTTPS host permission grant/revoke, CDN origin access behavior, tab isolation/navigation/close cleanup, and service worker restart. Record browser/OS versions and results before making store compatibility claims. No live production site has been claimed as verified yet.
 
 ## Current browser smoke result
 
-An isolated Playwright Chromium profile loaded the unpacked extension and rendered the popup (`Subtitles: 0`). Clicking **Grant site access** opened Chrome's native localhost permission prompt. The automated environment denied macOS keystroke control, so the prompt was left unresolved; detection, preview, copy, download, revocation, cross-origin and service-worker-restart behavior remain unverified in-browser. The user-facing permission flow itself reached Chrome's native approval UI.
+An isolated Playwright Chromium profile loaded the unpacked extension and rendered the popup (`Subtitles: 0`). Clicking **Grant site access** opened Chrome's native localhost permission prompt. The automated environment denied macOS keystroke control, so the prompt was left unresolved; the page-scoped and new cross-site permission grants, detection, preview, copy, download, revocation, cross-origin and service-worker-restart behavior remain unverified in-browser. The user-facing page permission flow reached Chrome's native approval UI.
 
 ## Package commands
 

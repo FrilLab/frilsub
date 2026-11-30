@@ -6,13 +6,15 @@
   "subtitleCount": { "message": "자막: $1" },
   "characterCount": { "message": "$1자" },
   "emptyTitle": { "message": "감지된 자막이 없습니다." },
-  "emptyBody": { "message": "자막을 켜고 동영상을 재생해 보세요." },
+  "emptyBody": {
+    "message": "자막을 켜고 영상을 재생하거나 페이지를 새로고침하세요."
+  },
   "permissionRequired": {
-    "message": "이 사이트의 자막 요청을 감지하려면 사이트 접근을 허용하세요."
+    "message": "이번 브라우저 세션에서 이 사이트의 자동 감지를 활성화하세요."
   },
   "grantPermission": { "message": "사이트 접근 허용" },
   "crossSitePermissionInfo": {
-    "message": "자막 파일은 다른 사이트에서 제공될 수 있습니다. 교차 사이트 감지를 위해 모든 HTTP 및 HTTPS 사이트 접근을 선택적으로 허용할 수 있습니다."
+    "message": "자막이 다른 사이트에서 제공될 수 있습니다. 전체 사이트 접근은 선택 사항이며 활성화한 사이트만 감지합니다."
   },
   "crossSitePermission": { "message": "교차 사이트 자막 허용" },
   "crossSitePermissionDenied": {
@@ -42,5 +44,12 @@
   "http404": { "message": "자막을 더 이상 사용할 수 없습니다." },
   "http429": { "message": "자막 서버가 요청을 일시적으로 제한하고 있습니다." },
   "http500": { "message": "자막 서버에서 오류가 발생했습니다." },
-  "previewLabel": { "message": "원본 자막 내용" }
+  "previewLabel": { "message": "원본 자막 내용" },
+  "detectionOn": { "message": "ON" },
+  "detectionOff": { "message": "OFF" },
+  "detectionToggle": { "message": "자막 감지" },
+  "detectionPaused": {
+    "message": "감지가 중지되었습니다. 필요할 때 켜세요."
+  },
+  "enableSite": { "message": "이 사이트 활성화" }
 }

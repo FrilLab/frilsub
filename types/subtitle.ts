@@ -16,12 +16,14 @@ export interface SubtitleEntry {
   format: SubtitleFormat;
   contentType: string;
   detectedAt: number;
+  pageOrigin?: string;
 }
 
 export type ExtensionMessage =
-  | { type: "GET_SUBTITLES"; tabId: number }
+  | { type: "GET_STATE"; tabId: number }
   | { type: "GET_CONTENT"; tabId: number; id: string }
-  | { type: "GET_PERMISSION"; tabId: number };
+  | { type: "SET_ENABLED"; tabId: number; enabled: boolean }
+  | { type: "ENABLE_SITE"; tabId: number; origin: string };
 
 export interface SubtitleContent {
   text: string;

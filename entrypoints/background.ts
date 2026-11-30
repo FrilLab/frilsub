@@ -10,7 +10,7 @@ import { fetchSubtitle } from "../lib/subtitles/fetcher";
 
 export default defineBackground(() => {
   chrome.webRequest.onHeadersReceived.addListener(
-    (details) => {
+    (details): undefined => {
       if (details.tabId < 0) return;
       const contentType =
         details.responseHeaders?.find(

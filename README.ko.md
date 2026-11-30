@@ -1,14 +1,39 @@
-# FrilSub
+<p align="center">
+  <img src="docs/assets/frilsub.svg" alt="FrilSub" width="240" />
+</p>
 
-**동영상 자막을 추출하고 확인하세요.**
+<h1 align="center">FrilSub</h1>
 
-[English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
+<p align="center"><strong>동영상 자막을 감지하고 추출하며 편집하세요.</strong></p>
 
-FrilSub는 사이트 접근 권한을 허용한 페이지에서 자막 네트워크 응답을 감지하는 Chrome 확장 프로그램입니다. 항목을 선택하면 브라우저에서 자막 텍스트를 추출하며 복사하거나 TXT로 다운로드할 수 있습니다. 원본 다운로드도 유지합니다. 지원하지 않거나 잘못된 형식은 원본만 다운로드할 수 있습니다.
+<p align="center">
+  <a href="README.md">English</a> · <a href="README.ko.md">한국어</a> · <a href="README.ja.md">日本語</a>
+</p>
 
-호환성은 사이트의 제공 방식과 브라우저 권한에 따라 다릅니다. ON 스위치로 이번 세션에서 현재 사이트의 감지를 활성화합니다. 교차 출처 자막 서버를 감지하기 위해 필요한 경우 Chrome에서 HTTP 및 HTTPS 전체 사이트 접근을 한 번 요청하며 기존 권한은 재사용합니다. 감지는 명시적으로 활성화한 사이트만 대상으로 합니다. 일부 사이트는 브라우저의 직접 요청을 제한하며 FrilSub는 이러한 제한을 우회하지 않습니다. YouTube timedtext URL은 감지 규칙에 포함되어 있지만, 서비스별 검증 전에는 YouTube 호환성을 보장하지 않습니다.
+FrilSub는 웹 동영상의 자막을 편리하게 다루는 가벼운 Chrome 확장 프로그램입니다. 활성화한 사이트에서 여러 자막 리소스를 감지하고 브라우저 안에서 텍스트를 추출하여 회원가입이나 별도 서버 없이 복사하고 다운로드할 수 있습니다.
 
-[지원 자막 감지 형식 및 제한사항](docs/SUBTITLE_FORMATS.md)
+<p align="center">
+  <img src="docs/assets/project.gif" alt="FrilSub 사용 예시" width="720" />
+</p>
+
+## 주요 기능
+
+- 명시적으로 활성화한 사이트의 자막 요청 자동 감지
+- 탭별 자막 목록 및 아이콘 배지 개수 관리
+- 자막 텍스트 추출, 편집, 복사 및 편집된 TXT·변경되지 않은 원본 파일 다운로드
+- 감지가 OFF인 상태에서도 텍스트 입력 및 붙여넣기, 브라우저 세션 동안 수동 입력 내용 유지
+- 한국어, 영어, 일본어 및 시스템 라이트·다크 테마 지원
+
+[지원 자막 형식 및 제한사항](docs/SUBTITLE_FORMATS.md)
+
+## 사용 방법
+
+1. 동영상 페이지에서 FrilSub를 열고 감지를 ON으로 전환합니다.
+2. Chrome에서 사이트 접근 권한을 요청하면 허용합니다.
+3. 자막을 켜고 동영상을 재생하거나 페이지를 새로고침합니다. 자막 언어를 바꾸면 다른 자막 리소스도 감지될 수 있습니다.
+4. 감지된 항목을 선택해 텍스트를 확인하고 편집합니다. 복사 버튼이나 TXT·원본 다운로드 버튼을 이용하세요.
+
+FrilSub는 플레이어에 표시된 모든 자막 트랙이 아니라 실제 네트워크 요청을 감지합니다. 호환성은 사이트 제공 방식과 Chrome 권한에 따라 달라집니다. 접근이 제한된 콘텐츠, 지원하지 않는 형식, 영상에 내장된 자막은 추출되지 않을 수 있으며 접근 제한을 우회하지 않습니다.
 
 ## 소스에서 설치
 
@@ -19,7 +44,13 @@ pnpm install
 pnpm dev
 ```
 
-배포 빌드는 `pnpm build`로 생성합니다. Chrome에서 `chrome://extensions`를 열고 개발자 모드를 켠 다음 **압축해제된 확장 프로그램을 로드합니다**를 선택해 `.output/chrome-mv3`를 지정하세요. `pnpm zip`은 Chrome 웹 스토어 제출용 ZIP을 `.output`에 생성합니다.
+배포 빌드는 `pnpm build`로 생성합니다. Chrome의 `chrome://extensions`에서 개발자 모드를 켜고 **압축해제된 확장 프로그램을 로드합니다**를 선택하여 `.output/chrome-mv3`를 지정하세요. `pnpm zip`은 Chrome 웹 스토어 제출용 ZIP을 `.output`에 생성합니다.
+
+## 개인정보 보호
+
+새 브라우저 세션에서는 감지가 OFF로 시작합니다. 알 수 없는 교차 출처 자막 서버를 위해 ON에서 선택적 HTTP/HTTPS 사이트 접근 권한을 요청하지만, 실제 자막 후보 감지는 명시적으로 활성화한 Origin(출처)에 한정됩니다. 자막 메타데이터와 수동 입력 텍스트는 브라우저 세션에 보관하며 자막 본문은 선택 또는 다운로드 시 원본 호스트에서 직접 가져옵니다. 자막 편집 내용은 현재 선택 상태에서만 유지됩니다. 회원가입, 백엔드, 분석 및 추적 기능은 없습니다.
+
+[개인정보처리방침](PRIVACY.md)과 [권한 사용 근거](docs/STORE_LISTING.md)를 참고하세요.
 
 ## 개발 및 검증
 
@@ -31,12 +62,14 @@ pnpm build
 pnpm zip
 ```
 
-합성 테스트 페이지는 `tests/fixtures/demo.html`입니다. `python3 -m http.server 4173 --directory tests/fixtures`로 제공한 뒤 `http://localhost:4173/demo.html`을 열고 localhost 접근을 허용한 다음 테스트 동영상을 재생하면 로컬 VTT 요청을 확인할 수 있습니다.
+`python3 -m http.server 4173 --directory tests/fixtures`로 테스트 페이지를 제공하고 `http://localhost:4173/demo.html`을 열어 localhost에서 FrilSub를 활성화한 뒤 동영상을 재생하면 로컬 VTT 요청을 테스트할 수 있습니다.
 
-## 개인정보 및 권한
+## 프로젝트
 
-자막 URL과 목록 표시용 최소 정보는 탭별 `chrome.storage.session`에 임시 보관합니다. 자막 응답 내용은 사용자가 선택하거나 다운로드할 때만 요청합니다. Chrome에서 원본 자막 호스트로 직접 요청하며 FrilSub 백엔드, 계정, 분석 또는 추적 기능은 없습니다. 자세한 내용은 [PRIVACY.md](PRIVACY.md)와 [스토어 등록 자료](docs/STORE_LISTING.md)를 참고하세요.
+현재 버전: **1.0.0**. [변경 기록](CHANGELOG.md)과 [출시 체크리스트](docs/RELEASE.md)를 참고하세요.
 
-코드와 제출 패키지는 출시 검토를 위해 준비 중이며 Chrome 웹 스토어 승인 또는 게시를 의미하지 않습니다. [출시 체크리스트](docs/RELEASE.md)와 [변경 기록](CHANGELOG.md)을 확인하세요.
+[기여 방법](CONTRIBUTING.md) · [보안 제보](SECURITY.md) · [이슈](https://github.com/FrilLab/frilsub/issues) · [FrilLab](https://frillab.com)
 
-기여 방법은 [CONTRIBUTING.md](CONTRIBUTING.md), 보안 제보 방법은 [SECURITY.md](SECURITY.md)에 있습니다. 이슈에 비공개 자막 URL, 토큰, 쿠키 또는 개인정보를 올리지 마세요. [MIT 라이선스](LICENSE)를 적용합니다.
+이슈에 비공개 자막 URL, 토큰, 쿠키 또는 개인정보를 올리지 마세요.
+
+[MIT 라이선스](LICENSE)

@@ -1,6 +1,6 @@
 # FrilSub development instructions
 
-FrilSub is a small Manifest V3 Chrome extension for detecting, fetching on user request, previewing, copying and downloading original web video subtitle data. v1.0.0 does not parse or transform subtitle formats.
+FrilSub is a small Manifest V3 Chrome extension for detecting, fetching on user request, previewing, copying and downloading original web video subtitle data. v1.0.0 extracts and edits plain text locally for supported subtitle formats while preserving original downloads.
 
 ## Stack and scope
 

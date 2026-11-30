@@ -73,8 +73,7 @@ describe("subtitle detection", () => {
       "ssa",
     ]) {
       expect(
-        detectSubtitle(`https://cdn.example/track.${format}?lang=ko`)
-          ?.format,
+        detectSubtitle(`https://cdn.example/track.${format}?lang=ko`)?.format,
       ).toBe(format);
       expect(
         detectSubtitle(`https://cdn.example/track.${format}`, "text/plain")
@@ -108,9 +107,7 @@ describe("subtitle detection", () => {
     expect(detectSubtitle(url, "text/x-subrip")?.format).toBe("srt");
     expect(detectSubtitle(url, "application/x-ass")?.format).toBe("ass");
     expect(detectSubtitle(url, "text/x-sami")?.format).toBe("sami");
-    expect(detectSubtitle(url, "application/x-subviewer")?.format).toBe(
-      "sbv",
-    );
+    expect(detectSubtitle(url, "application/x-subviewer")?.format).toBe("sbv");
     expect(detectSubtitle(url, "application/vnd.dece.ttml+xml")?.format).toBe(
       "ttml",
     );

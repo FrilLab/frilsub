@@ -165,6 +165,13 @@ export default function App() {
           : chrome.permissions.request({ origins: HOST_ACCESS });
         const [response, granted] = await Promise.all([intent, permission]);
         if (!granted || !response.ok) throw new Error("permissionDenied");
+        const finished = (await chrome.runtime.sendMessage({
+          type: "FINISH_ACTIVATION",
+          tabId,
+          id,
+        })) as Reply<DetectionState>;
+        if (!finished.ok || !finished.enabled || !finished.allowed)
+          throw new Error("permissionDenied");
       } else {
         const response = (await chrome.runtime.sendMessage({
           type: "STOP_DETECTION",

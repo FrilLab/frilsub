@@ -16,6 +16,7 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
         message.origin.length <= 2048 &&
         validId(message.id)
       );
+    case "FINISH_ACTIVATION":
     case "CANCEL_ACTIVATION":
       return validId(message.id);
     case "GET_CONTENT":

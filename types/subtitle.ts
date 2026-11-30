@@ -39,6 +39,7 @@ export type ExtensionMessage =
       origin: string;
       id: string;
     }
+  | { type: "FINISH_ACTIVATION"; tabId: number; id: string }
   | { type: "CANCEL_ACTIVATION"; tabId: number; id: string };
 
 export interface SubtitleContent {

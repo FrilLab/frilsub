@@ -1,6 +1,7 @@
 import {
   ACTIVATION_KEY,
   hasCrossSiteAccess,
+  HOST_ACCESS,
   validActivation,
 } from "../lib/activation";
 import { setTabBadge } from "../lib/badge";
@@ -80,9 +81,6 @@ async function authorizedOrigin(tabId: number): Promise<string | undefined> {
   return origin;
 }
 
-// The popup may be destroyed when Chrome opens its native consent dialog.
-// Keep the explicit activation intent in session storage and finish it in
-// the worker when Chrome reports the grant, without a second user click.
 async function cancelPendingForTab(tabId: number) {
   const data = await chrome.storage.session.get(ACTIVATION_KEY);
   const pending = data[ACTIVATION_KEY];
@@ -90,6 +88,8 @@ async function cancelPendingForTab(tabId: number) {
     await chrome.storage.session.remove(ACTIVATION_KEY);
 }
 
+// The popup may close during native consent. Finish the explicit session
+// intent in the worker without requiring another click.
 async function completeActivation() {
   const data = await chrome.storage.session.get(ACTIVATION_KEY);
   const pending = data[ACTIVATION_KEY];
@@ -203,8 +203,13 @@ export default defineBackground(() => {
       tabRevisions.delete(tabId);
     }).catch(() => undefined);
   });
-  chrome.permissions.onAdded.addListener(() => {
-    void serial(completeActivation).catch(() => undefined);
+  chrome.permissions.onAdded.addListener((permission) => {
+    if (
+      permission.origins?.some(
+        (origin) => HOST_ACCESS.includes(origin) || origin === "<all_urls>",
+      )
+    )
+      void serial(completeActivation).catch(() => undefined);
   });
   chrome.permissions.onRemoved.addListener(() => {
     invalidate();
@@ -266,6 +271,19 @@ async function handle(
         },
       });
       await completeActivation();
+      return stateFor(message.tabId);
+    });
+  }
+  if (message.type === "FINISH_ACTIVATION") {
+    return serial(async () => {
+      const data = await chrome.storage.session.get(ACTIVATION_KEY);
+      const pending = data[ACTIVATION_KEY];
+      if (
+        validActivation(pending) &&
+        pending.id === message.id &&
+        pending.tabId === message.tabId
+      )
+        await completeActivation();
       return stateFor(message.tabId);
     });
   }

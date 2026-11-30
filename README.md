@@ -1,14 +1,39 @@
-# FrilSub
+<p align="center">
+  <img src="docs/assets/frilsub.svg" alt="FrilSub" width="240" />
+</p>
 
-**Extract and view video subtitles.**
+<h1 align="center">FrilSub</h1>
 
-[English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
+<p align="center"><strong>Detect, extract, and edit video subtitles.</strong></p>
 
-FrilSub is a Chrome extension that detects subtitle network responses on a page after you grant site access. Select an item to extract readable dialogue locally, edit or copy it, or download TXT. The original file remains available unchanged. Unsupported or malformed formats may only offer original download.
+<p align="center">
+  <a href="README.md">English</a> · <a href="README.ko.md">한국어</a> · <a href="README.ja.md">日本語</a>
+</p>
 
-Compatibility depends on the site's delivery method and browser permissions. Turn ON to authorize the current site for this session. If necessary, Chrome requests optional HTTP/HTTPS host access once for cross-origin subtitle servers; existing grants are reused. Detection remains limited to explicitly enabled sites. Some sites restrict direct browser requests; FrilSub does not bypass those restrictions. YouTube timedtext URLs are recognized by the detector, but no YouTube compatibility claim is made without site-specific verification.
+FrilSub is a lightweight Chrome extension for working with subtitles from web videos. Detect multiple subtitle resources on enabled websites, extract readable text locally, and copy or download the result without an account or backend.
 
-[Supported subtitle candidate formats and limits](docs/SUBTITLE_FORMATS.md)
+<p align="center">
+  <img src="docs/assets/project.gif" alt="FrilSub product demonstration" width="720" />
+</p>
+
+## Features
+
+- Automatically detect subtitle requests on explicitly enabled websites.
+- Keep detected resources and badge counts separate for each tab.
+- Extract, edit, and copy subtitle text; download edited TXT or the unchanged original file.
+- Type or paste text in the same editor even when detection is OFF. Manual text remains available for the browser session.
+- English, Korean, and Japanese interfaces with system light/dark themes.
+
+[Supported subtitle formats and limitations](docs/SUBTITLE_FORMATS.md)
+
+## Getting started
+
+1. Open FrilSub on a video page and switch detection ON.
+2. Approve Chrome's optional site access if requested.
+3. Play a video with subtitles enabled, or reload the page. Switching caption languages may reveal additional resources.
+4. Select a detected subtitle to view and edit its text. Use the copy button or download TXT or the original file.
+
+FrilSub detects subtitle network requests, not every track advertised by a player. Compatibility depends on the site's delivery method and Chrome permissions. Restricted content, unsupported formats and embedded captions may not be extractable. FrilSub does not bypass access restrictions.
 
 ## Install from source
 
@@ -19,7 +44,13 @@ pnpm install
 pnpm dev
 ```
 
-For a production build, run `pnpm build`, then in Chrome open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select `.output/chrome-mv3`. `pnpm zip` creates a Chrome Web Store package in `.output`.
+For a production build, run `pnpm build`, then open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select `.output/chrome-mv3`. `pnpm zip` creates the Chrome Web Store submission package in `.output`.
+
+## Privacy
+
+Detection starts OFF in each browser session. Optional HTTP/HTTPS host access is requested on ON for unknown cross-origin subtitle servers, but only explicitly enabled origins are monitored for subtitle candidates. Subtitle metadata and manually entered text stay in browser session storage; subtitle bodies are requested directly from their original host only on selection or download. Selected subtitle edits are temporary to the current selection. No account, backend, analytics or tracking is used.
+
+See [Privacy Policy](PRIVACY.md) and [permission justifications](docs/STORE_LISTING.md).
 
 ## Development
 
@@ -31,18 +62,14 @@ pnpm build
 pnpm zip
 ```
 
-The synthetic test page is `tests/fixtures/demo.html`. Serve it with `python3 -m http.server 4173 --directory tests/fixtures`, open `http://localhost:4173/demo.html`, grant FrilSub access to localhost, and play the test clip to issue a local VTT request.
+Serve the synthetic test page with `python3 -m http.server 4173 --directory tests/fixtures`, open `http://localhost:4173/demo.html`, enable FrilSub on localhost, and play the clip to issue a local VTT request.
 
-## Privacy and permissions
+## Project
 
-Subtitle URLs and minimal display metadata are held in `chrome.storage.session` by tab. Subtitle response content is requested only after selection or download. Requests go directly from Chrome to the registered subtitle origin; FrilSub has no backend, accounts, analytics or telemetry. See [PRIVACY.md](PRIVACY.md) and [docs/STORE_LISTING.md](docs/STORE_LISTING.md) for permission details.
+Current version: **1.0.0**. See the [changelog](CHANGELOG.md) and [release checklist](docs/RELEASE.md).
 
-## Release
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Issues](https://github.com/FrilLab/frilsub/issues) · [FrilLab](https://frillab.com)
 
-The code and package are prepared for release review. The project is not represented as Chrome Web Store approved or published. See [docs/RELEASE.md](docs/RELEASE.md) and [CHANGELOG.md](CHANGELOG.md).
+Do not post private subtitle URLs, tokens, cookies, or personal data in issues.
 
-## Contributing and license
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Do not post private subtitle URLs, access tokens, cookies or personal data in issues. FrilSub is licensed under the [MIT License](LICENSE).
-
-The same editor accepts typed or pasted text when no subtitle is selected. Manual text is kept only for the browser session; clicking a selected subtitle again returns to it. Edits to a subtitle are temporary to the current selection and can be exported with that row's TXT button.
+[MIT License](LICENSE)

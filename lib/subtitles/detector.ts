@@ -1,4 +1,5 @@
 import type { SubtitleFormat } from "../../types/subtitle";
+import { isSafeSubtitleMime } from "../permissions";
 
 const extensionFormat: Record<string, SubtitleFormat> = {
   srt: "srt",
@@ -42,13 +43,20 @@ export function detectSubtitle(
   const path = url.pathname.toLowerCase();
   const ext = path.match(/\.([a-z0-9]+)$/)?.[1];
   const type = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  // A caption-related name is only a hint, never evidence of a subtitle.
+  if (!isSafeSubtitleMime(contentType)) return null;
+  if (
+    ext &&
+    /^(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|css|m?js|cjs|woff2?|ttf|otf|eot|mp[34]|webm|m4[av]|wav|ogg|pdf|zip|html?)$/.test(
+      ext,
+    )
+  )
+    return null;
   const knownEndpoint =
-    /(?:^|\/)(?:timedtext|subtitle|subtitles|captions|caption)(?:[./]|$)/i.test(
-      url.pathname,
-    ) ||
     /(?:^|[._/-])(timedtext|subtitle|subtitles|captions|caption)(?:[._/-]|$)/i.test(
-      url.hostname + url.pathname,
+      url.pathname,
     );
+  const timedTextEndpoint = /(?:^|\/)timedtext\/?$/i.test(url.pathname);
   const youtubeTimedText =
     /(?:^|\.)youtube\.com$/i.test(url.hostname) &&
     url.pathname.toLowerCase() === "/api/timedtext";
@@ -75,11 +83,9 @@ export function detectSubtitle(
       format = "xml";
     else if (/[?&](?:fmt|format)=(?:vtt|webvtt)\b/i.test(url.search))
       format = "vtt";
-    else if (youtubeTimedText || /timedtext/i.test(url.pathname))
-      format = "unknown";
     else if (type.includes("json") && knownEndpoint) format = "json";
     else if (type.includes("xml") && knownEndpoint) format = "xml";
-    else format = "unknown";
+    else if (timedTextEndpoint) format = "unknown";
   }
   if (!format) return null;
   const lastSegment = url.pathname.split("/").filter(Boolean).at(-1);

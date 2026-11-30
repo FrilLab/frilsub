@@ -35,6 +35,11 @@ describe("capture permissions", () => {
     expect(isReplayable("POST", 200, "xmlhttprequest")).toBe(false);
     expect(isReplayable("GET", 206, "xmlhttprequest")).toBe(false);
     expect(isReplayable("GET", 200, "main_frame")).toBe(false);
+    expect(isReplayable("GET", 200, "image")).toBe(false);
+    expect(isReplayable("GET", 200, "script")).toBe(false);
+    expect(isReplayable("GET", 200, "stylesheet")).toBe(false);
+    expect(isReplayable("GET", 200, "media")).toBe(true);
+    expect(isReplayable("GET", 200, "other")).toBe(true);
     expect(isSafeSubtitleMime("text/vtt; charset=utf-8")).toBe(true);
     expect(isSafeSubtitleMime("text/html")).toBe(false);
     expect(isSafeSubtitleMime("application/javascript")).toBe(false);

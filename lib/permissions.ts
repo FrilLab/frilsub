@@ -54,8 +54,7 @@ export function isReplayable(
   return (
     method === "GET" &&
     statusCode === 200 &&
-    type !== "main_frame" &&
-    type !== "sub_frame"
+    ["xmlhttprequest", "media", "other"].includes(type)
   );
 }
 

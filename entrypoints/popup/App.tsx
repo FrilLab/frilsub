@@ -352,9 +352,7 @@ export default function App() {
           <div className="character-count">
             {message(
               "characterCount",
-              new Intl.NumberFormat().format(
-                countCodePoints(plainText ?? ""),
-              ),
+              new Intl.NumberFormat().format(countCodePoints(plainText ?? "")),
             )}
           </div>
         </>

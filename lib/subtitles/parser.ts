@@ -11,37 +11,51 @@ const entities: Record<string, string> = {
 };
 
 function decodeEntities(text: string): string {
-  return text.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (match, value: string) => {
-    if (!value.startsWith("#"))
-      return Object.hasOwn(entities, value) ? (entities[value] ?? match) : match;
-    const code = value[1]?.toLowerCase() === "x"
-      ? Number.parseInt(value.slice(2), 16)
-      : Number.parseInt(value.slice(1), 10);
-    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
-      ? String.fromCodePoint(code)
-      : match;
-  });
+  return text.replace(
+    /&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi,
+    (match, value: string) => {
+      if (!value.startsWith("#"))
+        return Object.hasOwn(entities, value)
+          ? (entities[value] ?? match)
+          : match;
+      const code =
+        value[1]?.toLowerCase() === "x"
+          ? Number.parseInt(value.slice(2), 16)
+          : Number.parseInt(value.slice(1), 10);
+      return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+        ? String.fromCodePoint(code)
+        : match;
+    },
+  );
 }
 
 function cleanCue(value: string): string {
   return decodeEntities(
     value
       .replace(/<br\s*\/?>/gi, "\n")
-      .replace(/<\/?(?:b|i|u|c(?:\.[\w-]+)*|v|lang|ruby|rt|font)(?:\s+[^<>]*?)?>/gi, "")
+      .replace(
+        /<\/?(?:b|i|u|c(?:\.[\w-]+)*|v|lang|ruby|rt|font)(?:\s+[^<>]*?)?>/gi,
+        "",
+      )
       .replace(/<\d{2}:\d{2}(?::\d{2})?\.\d{3}>/g, ""),
   ).trim();
 }
 
 function timedCues(raw: string, format: "srt" | "vtt" | "sbv"): string[] {
-  if (format === "vtt" && !/^WEBVTT(?:[ \t].*)?(?:\n|$)/.test(raw))
-    return [];
-  const timing = format === "sbv"
-    ? /^\d+:\d{2}:\d{2}\.\d+,\d+:\d{2}:\d{2}\.\d+$/
-    : /^(?:\d+:)?\d{2}:\d{2}[.,]\d{3}\s+-->\s+(?:\d+:)?\d{2}:\d{2}[.,]\d{3}(?:[ \t].*)?$/;
+  if (format === "vtt" && !/^WEBVTT(?:[ \t].*)?(?:\n|$)/.test(raw)) return [];
+  const timing =
+    format === "sbv"
+      ? /^\d+:\d{2}:\d{2}\.\d+,\d+:\d{2}:\d{2}\.\d+$/
+      : /^(?:\d+:)?\d{2}:\d{2}[.,]\d{3}\s+-->\s+(?:\d+:)?\d{2}:\d{2}[.,]\d{3}(?:[ \t].*)?$/;
   const cues: string[] = [];
   for (const block of raw.split(/\n[ \t]*\n+/)) {
     const lines = block.split("\n");
-    if (format === "vtt" && /^(?:WEBVTT|NOTE(?:\s|$)|STYLE(?:\s|$)|REGION(?:\s|$))/.test(lines[0] ?? ""))
+    if (
+      format === "vtt" &&
+      /^(?:WEBVTT|NOTE(?:\s|$)|STYLE(?:\s|$)|REGION(?:\s|$))/.test(
+        lines[0] ?? "",
+      )
+    )
       continue;
     const index = lines.findIndex((line) => timing.test(line.trim()));
     if (index >= 0 && index <= 1)
@@ -52,17 +66,28 @@ function timedCues(raw: string, format: "srt" | "vtt" | "sbv"): string[] {
 
 function jsonCues(raw: string): string[] {
   const parsed: unknown = JSON.parse(raw);
-  if (!parsed || typeof parsed !== "object" || !("events" in parsed) || !Array.isArray(parsed.events))
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    !("events" in parsed) ||
+    !Array.isArray(parsed.events)
+  )
     return [];
   const cues: string[] = [];
   let previousWindow: unknown;
   for (const event of parsed.events) {
     if (!event || typeof event !== "object" || !Array.isArray(event.segs))
       continue;
-    const text = event.segs.map((segment: unknown) =>
-      segment && typeof segment === "object" && "utf8" in segment &&
-      typeof segment.utf8 === "string" ? segment.utf8 : "",
-    ).join("");
+    const text = event.segs
+      .map((segment: unknown) =>
+        segment &&
+        typeof segment === "object" &&
+        "utf8" in segment &&
+        typeof segment.utf8 === "string"
+          ? segment.utf8
+          : "",
+      )
+      .join("");
     if (!text.trim()) continue;
     if (event.aAppend === 1 && cues.length && event.wWinId === previousWindow)
       cues[cues.length - 1] = (cues.at(-1) ?? "") + text;
@@ -76,7 +101,8 @@ function jsonCues(raw: string): string[] {
 // external references, or DOM insertion. Only recognized root/cue elements.
 function xmlCues(raw: string): string[] {
   if (/<!DOCTYPE|<!ENTITY/i.test(raw)) return [];
-  const tokens = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<[^<>]*>|[^<]+|</g;
+  const tokens =
+    /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<[^<>]*>|[^<]+|</g;
   const stack: string[] = [];
   const cues: string[] = [];
   let root = "";
@@ -117,11 +143,15 @@ function xmlCues(raw: string): string[] {
     }
     if (stack.length >= 128) return [];
     stack.push(qualified);
-    if (!cueDepth && (
-      (root === "tt" && name === "p" && stack.some((entry) => entry.split(":").at(-1) === "body")) ||
-      (root === "transcript" && name === "text") ||
-      (root === "timedtext" && name === "p")
-    )) cueDepth = stack.length;
+    if (
+      !cueDepth &&
+      ((root === "tt" &&
+        name === "p" &&
+        stack.some((entry) => entry.split(":").at(-1) === "body")) ||
+        (root === "transcript" && name === "text") ||
+        (root === "timedtext" && name === "p"))
+    )
+      cueDepth = stack.length;
     else if (cueDepth && name === "br") cue += "\n";
   }
   return stack.length ? [] : cues;
@@ -136,8 +166,15 @@ function assCues(raw: string): string[] {
       events = /^\s*\[Events\]\s*$/i.test(line);
       columns = [];
     } else if (events && /^Format:/i.test(line)) {
-      columns = line.slice(7).split(",").map((value) => value.trim().toLowerCase());
-    } else if (events && /^Dialogue:/i.test(line) && columns.at(-1) === "text") {
+      columns = line
+        .slice(7)
+        .split(",")
+        .map((value) => value.trim().toLowerCase());
+    } else if (
+      events &&
+      /^Dialogue:/i.test(line) &&
+      columns.at(-1) === "text"
+    ) {
       let text = line.slice(9);
       let valid = true;
       for (let i = 1; i < columns.length; i += 1) {
@@ -148,7 +185,13 @@ function assCues(raw: string): string[] {
         }
         text = text.slice(comma + 1);
       }
-      if (valid) cues.push(text.replace(/\{\\[^{}]*\}/g, "").replace(/\\[Nn]/g, "\n").replace(/\\h/g, " "));
+      if (valid)
+        cues.push(
+          text
+            .replace(/\{\\[^{}]*\}/g, "")
+            .replace(/\\[Nn]/g, "\n")
+            .replace(/\\h/g, " "),
+        );
     }
   }
   return cues;
@@ -172,15 +215,21 @@ function mpsubCues(raw: string): string[] {
   const cues: string[] = [];
   for (const block of raw.split(/\n[ \t]*\n+/)) {
     const lines = block.split("\n");
-    const timing = lines.findIndex((line) => /^\s*\d+(?:\.\d+)?[ \t]+\d+(?:\.\d+)?\s*$/.test(line));
-    if (timing >= 0 && timing <= 1) cues.push(lines.slice(timing + 1).join("\n"));
+    const timing = lines.findIndex((line) =>
+      /^\s*\d+(?:\.\d+)?[ \t]+\d+(?:\.\d+)?\s*$/.test(line),
+    );
+    if (timing >= 0 && timing <= 1)
+      cues.push(lines.slice(timing + 1).join("\n"));
   }
   return cues;
 }
 
 // Null means unsupported, malformed, or no readable dialogue.
 // Do not return arbitrary JSON fields or raw markup as extracted dialogue.
-export function parseSubtitle(raw: string, format: SubtitleFormat): string | null {
+export function parseSubtitle(
+  raw: string,
+  format: SubtitleFormat,
+): string | null {
   if (raw.length > MAX_LENGTH) return null;
   const text = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
   if (!text) return null;
@@ -233,5 +282,5 @@ export function parseSubtitle(raw: string, format: SubtitleFormat): string | nul
 }
 
 export function textFilename(filename: string): string {
-  return filename.replace(/\.[a-z\d]+$/i, "") + ".txt";
+  return `${filename.replace(/\.[a-z\d]+$/i, "")}.txt`;
 }

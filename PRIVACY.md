@@ -1,6 +1,8 @@
 # FrilSub Privacy Policy
 
-Effective date: 2026-11-30. This policy describes the implementation in FrilSub 1.0.0 source. Store submission and site compatibility still require release verification.
+Effective date: 2026-11-30.
+
+This Privacy Policy describes how FrilSub handles, uses, and protects user data.
 
 ## Data handled in the browser
 
@@ -26,6 +28,12 @@ FrilSub does not request `downloads`, `clipboardWrite`, `clipboardRead`, `tabs`,
 ## User controls and retention
 
 Users grant optional host access using the ON switch and Chrome's native prompt and can revoke it in Chrome's extension site access settings. Detection starts OFF in a new browser session. Turning it OFF clears all capture metadata and badges and aborts in-flight requests, but retains the enabled-site list for that session. Any permission removal conservatively turns detection OFF and clears that list, capture metadata, badges and preview. Chrome itself may retain previously granted host permissions across browser restarts; FrilSub checks and reuses those permissions instead of asking again. A short-lived activation intent (tab, origin, random ID and creation time) is held in session storage for up to two minutes of validity to complete native consent if the popup closes. It is cleared on completion, cancellation, navigation, OFF or revocation. No settings or subtitle data are written to storage.local. Previously saved copies/downloads cannot be revoked. No subtitle data is kept in persistent extension storage. Copies and files saved by a user remain under the user's control.
+
+## Chrome Web Store Limited Use Compliance
+
+FrilSub's use of user data complies with the Chrome Web Store User Data Policy, including its Limited Use requirements.
+
+FrilSub does not sell user data, use it for advertising or creditworthiness assessments, or transfer it for purposes unrelated to its disclosed single purpose.
 
 ## Contact
 

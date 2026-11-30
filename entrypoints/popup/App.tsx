@@ -109,7 +109,10 @@ export default function App() {
       )
         void refresh(tabId).catch(() => undefined);
     };
-    const onNavigation = (id: number, change: chrome.tabs.TabChangeInfo) => {
+    const onNavigation = (
+      id: number,
+      change: { status?: string; url?: string },
+    ) => {
       if (id !== tabId || (change.status !== "loading" && !change.url)) return;
       accessRevision.current += 1;
       selectionRequestId.current += 1;

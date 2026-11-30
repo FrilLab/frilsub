@@ -30,6 +30,36 @@ describe("plain text extraction", () => {
     );
     expect(parseSubtitle('{"user":{"name":"private"}}', "json")).toBeNull();
   });
+  it("preserves whitespace-only JSON3 append events", () => {
+    const events = [
+      { wWinId: 1, segs: [{ utf8: "Hello" }] },
+      { wWinId: 1, aAppend: 1, segs: [{ utf8: "\n" }] },
+      { wWinId: 1, aAppend: 1, segs: [{ utf8: "world" }] },
+      { wWinId: 1, aAppend: 1, segs: [{ utf8: " " }] },
+      { wWinId: 1, aAppend: 1, segs: [{ utf8: "again" }] },
+      { wWinId: 2, segs: [{ utf8: " " }] },
+    ];
+    expect(parseSubtitle(JSON.stringify({ events }), "json3")).toBe(
+      "Hello\nworld again",
+    );
+  });
+
+  it("rejects malformed XML delimiters without rescanning their suffix", () => {
+    for (const token of ["<?x>", "<!--x>", "<![CDATA[x>"]) {
+      const raw = `<tt><body><p>${token.repeat(30000)}</p></body></tt>`;
+      expect(parseSubtitle(raw, "ttml")).toBeNull();
+    }
+    expect(
+      parseSubtitle(
+        '<?xml version="1.0"?><tt><body><p>hello<!--note--><![CDATA[ <world>]]></p></body></tt>',
+        "ttml",
+      ),
+    ).toBe("hello <world>");
+    expect(
+      parseSubtitle('<tt><body><p data-note="a>b">hello</p></body></tt>', "ttml"),
+    ).toBe("hello");
+  });
+
   it("reads TTML, SRV and legacy XML cues without expanding entities", () => {
     expect(
       parseSubtitle(

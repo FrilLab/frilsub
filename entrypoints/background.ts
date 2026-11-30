@@ -138,12 +138,11 @@ async function stateFor(tabId: number) {
     (await hasHostAccess(origin));
   const allowed = !!origin && settings.sites.includes(origin);
   const active = settings.enabled && granted && allowed;
-  const subtitles =
-    active
-      ? (await getTabSubtitles(tabId)).filter(
-          (entry) => entry.pageOrigin === origin,
-        )
-      : [];
+  const subtitles = active
+    ? (await getTabSubtitles(tabId)).filter(
+        (entry) => entry.pageOrigin === origin,
+      )
+    : [];
   await setTabAppearance(tabId, active, subtitles.length);
   return {
     ok: true,

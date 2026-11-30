@@ -30,7 +30,9 @@ export async function setTabAppearance(
     chrome.action
       .setTitle({
         tabId,
-        title: chrome.i18n.getMessage(active ? "actionTitleOn" : "actionTitleOff"),
+        title: chrome.i18n.getMessage(
+          active ? "actionTitleOn" : "actionTitleOff",
+        ),
       })
       .catch(() => undefined),
     setTabBadge(tabId, active ? count : 0),

@@ -128,8 +128,7 @@ async function stateFor(tabId: number) {
   const tab = await chrome.tabs.get(tabId);
   const origin = webOrigin(tab.url);
   const crossSiteGranted = await hasCrossSiteAccess();
-  const granted =
-    crossSiteGranted && !!origin && (await hasHostAccess(origin));
+  const granted = crossSiteGranted && !!origin && (await hasHostAccess(origin));
   const allowed = !!origin && settings.sites.includes(origin);
   const subtitles =
     settings.enabled && granted && allowed

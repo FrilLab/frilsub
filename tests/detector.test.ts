@@ -56,7 +56,11 @@ describe("subtitle detection", () => {
     ).toBe("unknown");
   });
   it("rejects caption button assets even without response headers", () => {
-    for (const path of ["btn_caption.png", "btn_caption_f.png", "caption.svg"]) {
+    for (const path of [
+      "btn_caption.png",
+      "btn_caption_f.png",
+      "caption.svg",
+    ]) {
       const url = `https://site.example/assets/${path}`;
       expect(detectSubtitle(url, "image/png")).toBeNull();
       expect(detectSubtitle(url)).toBeNull();

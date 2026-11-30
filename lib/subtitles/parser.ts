@@ -13,7 +13,7 @@ const entities: Record<string, string> = {
 function decodeEntities(text: string): string {
   return text.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (match, value: string) => {
     if (!value.startsWith("#"))
-      return Object.hasOwn(entities, value) ? entities[value] : match;
+      return Object.hasOwn(entities, value) ? (entities[value] ?? match) : match;
     const code = value[1]?.toLowerCase() === "x"
       ? Number.parseInt(value.slice(2), 16)
       : Number.parseInt(value.slice(1), 10);
@@ -55,6 +55,7 @@ function jsonCues(raw: string): string[] {
   if (!parsed || typeof parsed !== "object" || !("events" in parsed) || !Array.isArray(parsed.events))
     return [];
   const cues: string[] = [];
+  let previousWindow: unknown;
   for (const event of parsed.events) {
     if (!event || typeof event !== "object" || !Array.isArray(event.segs))
       continue;
@@ -63,9 +64,10 @@ function jsonCues(raw: string): string[] {
       typeof segment.utf8 === "string" ? segment.utf8 : "",
     ).join("");
     if (!text.trim()) continue;
-    if (event.aAppend === 1 && cues.length)
-      cues[cues.length - 1] += text;
+    if (event.aAppend === 1 && cues.length && event.wWinId === previousWindow)
+      cues[cues.length - 1] = (cues.at(-1) ?? "") + text;
     else cues.push(text);
+    previousWindow = event.wWinId;
   }
   return cues;
 }
@@ -74,7 +76,7 @@ function jsonCues(raw: string): string[] {
 // external references, or DOM insertion. Only recognized root/cue elements.
 function xmlCues(raw: string): string[] {
   if (/<!DOCTYPE|<!ENTITY/i.test(raw)) return [];
-  const tokens = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<\/?[\w:.-]+(?:\s+(?:[^<>"']|"[^"]*"|'[^']*')*)?\/?>|[^<]+|</g;
+  const tokens = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<[^<>]*>|[^<]+|</g;
   const stack: string[] = [];
   const cues: string[] = [];
   let root = "";
@@ -92,7 +94,7 @@ function xmlCues(raw: string): string[] {
       else if (!stack.length && token.trim()) return [];
       continue;
     }
-    const tag = /^<(\/?)([\w:.-]+)/.exec(token);
+    const tag = /^<(\/?)([\w:.-]+)(?=[\s/>])/.exec(token);
     if (!tag) return [];
     const qualified = tag[2] ?? "";
     const name = qualified.split(":").at(-1)?.toLowerCase() ?? "";
@@ -113,6 +115,7 @@ function xmlCues(raw: string): string[] {
       if (cueDepth && name === "br") cue += "\n";
       continue;
     }
+    if (stack.length >= 128) return [];
     stack.push(qualified);
     if (!cueDepth && (
       (root === "tt" && name === "p" && stack.some((entry) => entry.split(":").at(-1) === "body")) ||

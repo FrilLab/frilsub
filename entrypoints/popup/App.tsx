@@ -45,7 +45,6 @@ export default function App() {
   const [tabId, setTabId] = useState<number | null>(null);
   const [items, setItems] = useState<SubtitleEntry[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [content, setContent] = useState<SubtitleContent | null>(null);
   const [plainText, setPlainText] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -61,7 +60,6 @@ export default function App() {
     selectionRequestId.current += 1;
     selectedRef.current = null;
     setSelected(null);
-    setContent(null);
     setPlainText(null);
     setItems([]);
     setLoading(false);
@@ -207,17 +205,15 @@ export default function App() {
   };
 
   const selectEntry = async (entry: SubtitleEntry) => {
-    if (selected === entry.id && content) return;
+    if (selected === entry.id && plainText) return;
     const requestId = ++selectionRequestId.current;
     selectedRef.current = entry.id;
     setSelected(entry.id);
-    setContent(null);
     setPlainText(null);
     setLoading(true);
     try {
       const fetched = await fetchEntry(entry);
       if (requestId === selectionRequestId.current) {
-        setContent(fetched);
         const parsed = parseSubtitle(fetched.text, entry.format);
         setPlainText(parsed);
         if (parsed === null) toast.error(message("parseUnavailable"));
@@ -230,12 +226,15 @@ export default function App() {
     }
   };
 
-  const downloadEntry = async (entry: SubtitleEntry, mode: "original" | "text") => {
+  const downloadEntry = async (
+    entry: SubtitleEntry,
+    mode: "original" | "text",
+  ) => {
     if (tabId === null) return;
     setBusyId(entry.id);
     const revision = accessRevision.current;
     try {
-      const fetched = selected === entry.id && content ? content : await fetchEntry(entry);
+      const fetched = await fetchEntry(entry);
       if (revision !== accessRevision.current) return;
       let blob: Blob;
       let filename = fetched.filename;
@@ -249,7 +248,9 @@ export default function App() {
         filename = textFilename(filename);
       } else {
         const raw = atob(fetched.base64);
-        const bytes = Uint8Array.from(raw, (character) => character.charCodeAt(0));
+        const bytes = Uint8Array.from(raw, (character) =>
+          character.charCodeAt(0),
+        );
         blob = new Blob([bytes], { type: "application/octet-stream" });
       }
       const objectUrl = URL.createObjectURL(blob);
@@ -286,7 +287,13 @@ export default function App() {
   return (
     <main className="popup">
       <header className="header">
-        <a href="https://frillab.com" target="_blank" rel="noopener noreferrer" aria-label="FrilLab" className="inline-flex items-center">
+        <a
+          href="https://frillab.com"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="FrilLab"
+          className="inline-flex items-center"
+        >
           <img src="/frilsub.svg" alt="FrilSub" className="h-6 w-auto" />
         </a>
         <div className="flex items-center gap-2">

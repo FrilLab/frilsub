@@ -1,6 +1,6 @@
 # FrilSub 1.0.0 release gate
 
-v1.0.0 captures, displays, copies and downloads original subtitle response data. It does not parse or rewrite formats. A successful build is not proof of Chrome Web Store approval or broad site compatibility.
+The release captures subtitle candidates, extracts plain text locally for supported formats, and offers TXT and original downloads. A successful build is not proof of Chrome Web Store approval or broad site compatibility.
 
 ## Local release checks
 
@@ -18,7 +18,7 @@ v1.0.0 captures, displays, copies and downloads original subtitle response data.
 
 ## Browser verification checklist
 
-Use the synthetic local page first. Verify detection while the popup is closed, popup refresh while open, choosing a row, rendering markup literally, copy with a click, downloaded bytes/filename, light and dark theme, one-click optional all-HTTP/HTTPS host permission grant/revoke (including native prompt closure and denial), CDN origin access behavior, tab isolation/navigation/close cleanup, and service worker restart. Record browser/OS versions and results before making store compatibility claims. No live production site has been claimed as verified yet.
+Use the synthetic local page first. Verify detection while the popup is closed, popup refresh while open, choosing a row, safe plain-text extraction, copy with a click, TXT encoding and original downloaded bytes/filename, light and dark theme, one-click optional all-HTTP/HTTPS host permission grant/revoke (including native prompt closure and denial), CDN origin access behavior, tab isolation/navigation/close cleanup, and service worker restart. Record browser/OS versions and results before making store compatibility claims. No live production site has been claimed as verified yet.
 
 ## Previous browser smoke result (before one-click activation)
 
@@ -42,6 +42,6 @@ Load unpacked from `.output/chrome-mv3`. The WXT ZIP is written under `.output`;
 - Product name: FrilSub
 - Version: 1.0.0
 - Short description: Automatically detect, extract, and view subtitles from web videos.
-- Single purpose: Detect subtitle network responses on a user-authorized page and let the user preview, copy or download original subtitle data.
+- Single purpose: Detect subtitle network responses on a user-authorized page and let the user preview, copy or download extracted subtitle text and original subtitle data.
 
 See [STORE_LISTING.md](STORE_LISTING.md) for translations and permission declarations.

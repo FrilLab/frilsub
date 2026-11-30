@@ -4,9 +4,28 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ## Unreleased
 
-- Offer optional all-HTTP/HTTPS host access for cross-origin subtitle detection before a subtitle host is known.
-- Ignore stale subtitle fetch completions after the user changes the selection, and do not classify generic `text/plain` responses as subtitles.
-- Update WXT, Vitest, TypeScript, Chrome types, Lucide and GitHub Actions dependencies; the current lockfile reports no known vulnerabilities with `pnpm audit`.
+## [1.0.1] - 2026-12-01
+
+### Added
+
+- Per-tab toolbar appearance: gray for OFF, brand colors for ON, including when no subtitles have been detected. Existing numeric badges remain available for active tabs.
+- Localized ON/OFF toolbar tooltips in English, Korean and Japanese.
+- Regression tests for optional permission listener lifecycle and toolbar appearance.
+
+### Fixed
+
+- Make webRequest an optional API permission requested together with optional HTTP/HTTPS host access on explicit activation.
+- Register the listener synchronously on worker startup when the API is available, and reconcile grants on startup and permission changes.
+- Reset detection to OFF and clear capture metadata when grants are incomplete; preserve manually entered session text and valid in-flight consent during startup recovery.
+- Refresh per-tab toolbar appearance on activation, navigation, global OFF and permission revocation.
+
+### Changed
+
+- Refresh all three localized READMEs with the existing product demonstration and move documentation assets into `docs/assets/`.
+- Update Node.js development types from 22.20.7 to 26.6.11.
+- Align privacy, store listing and release verification documentation with the optional permission lifecycle.
+
+Source snapshot: [`fc03a52`](https://github.com/FrilLab/frilsub/commit/fc03a52e3aa364e768e672c18eb52e2e078497fd). This snapshot still declares version 1.0.0 in the package and manifest configuration; a version bump is required for a 1.0.1 Chrome Web Store update. Fresh-install, cold-worker and upgrade browser checks remain release verification items.
 
 ## [1.0.0] - 2026-11-30
 
@@ -18,4 +37,8 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Local format-specific text extraction; unsupported formats retain original download.
 - Animated FrilSub SVG header link to FrilLab.
 
-This source release is prepared for review. Chrome Web Store approval/publication and production-site compatibility have not been claimed.
+- Offer optional all-HTTP/HTTPS host access for cross-origin subtitle detection before a subtitle host is known.
+- Ignore stale subtitle fetch completions after the user changes the selection, and do not classify generic `text/plain` responses as subtitles.
+- Update WXT, Vitest, TypeScript, Chrome types, Lucide and GitHub Actions dependencies; the current lockfile reports no known vulnerabilities with `pnpm audit`.
+
+Source snapshot: [`0feb9d2`](https://github.com/FrilLab/frilsub/commit/0feb9d234e9e2d9e32c313f18d245878f37bbf5b). Changes previously listed under Unreleased were already present in this snapshot. Store publication and site compatibility are separate from source release tracking.

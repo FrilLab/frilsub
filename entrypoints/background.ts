@@ -195,14 +195,15 @@ async function handle(
     }));
   }
   const controller = new AbortController();
+  const requestRevision = revision;
   try {
     const entry = await serial(async () => {
       if (!(await authorizedScope(message.tabId)))
         throw new Error("permissionDenied");
       const item = await findSubtitle(message.tabId, message.id);
-      if (!item || !webOrigin(item.url))
-        throw new Error("subtitleUnavailable");
+      if (!item || !webOrigin(item.url)) throw new Error("subtitleUnavailable");
       if (!(await hasHostAccess(item.url))) throw new Error("permissionDenied");
+      if (requestRevision !== revision) throw new Error("subtitleUnavailable");
       if (requests.size >= MAX_IN_FLIGHT) throw new Error("requestFailed");
       requests.set(controller, message.tabId);
       return item;
@@ -216,6 +217,7 @@ async function handle(
     return await serial(async () => {
       if (
         controller.signal.aborted ||
+        requestRevision !== revision ||
         !(await authorizedScope(message.tabId)) ||
         !(await hasHostAccess(entry.url)) ||
         !(await findSubtitle(message.tabId, message.id))

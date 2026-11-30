@@ -17,8 +17,7 @@ export async function fetchSubtitle(
   } catch {
     throw new Error("invalidUrl");
   }
-  if (!webOrigin(parsed.href))
-    throw new Error("invalidUrl");
+  if (!webOrigin(parsed.href)) throw new Error("invalidUrl");
   const controller = new AbortController();
   const cancel = () => controller.abort();
   externalSignal?.addEventListener("abort", cancel, { once: true });

@@ -46,16 +46,18 @@ export default function App() {
 
   const refresh = useCallback(
     async (id: number) => {
+      const revision = accessRevision.current;
       const response = (await chrome.runtime.sendMessage({
         type: "GET_SUBTITLES",
         tabId: id,
       })) as Reply<{ subtitles: SubtitleEntry[] }>;
-      if (!response.ok) return;
+      if (!response.ok || revision !== accessRevision.current) return;
       setItems(response.subtitles);
       if (
         selected &&
         !response.subtitles.some((item) => item.id === selected)
       ) {
+        accessRevision.current += 1;
         selectionRequestId.current += 1;
         setSelected(null);
         setContent(null);
@@ -105,11 +107,23 @@ export default function App() {
         msg.tabId === tabId &&
         tabId !== null
       )
-        void refresh(tabId);
+        void refresh(tabId).catch(() => undefined);
     };
+    const onNavigation = (id: number, change: chrome.tabs.TabChangeInfo) => {
+      if (id !== tabId || (change.status !== "loading" && !change.url)) return;
+      accessRevision.current += 1;
+      selectionRequestId.current += 1;
+      setItems([]);
+      setSelected(null);
+      setContent(null);
+      setLoading(false);
+      setBusyId(null);
+    };
+    chrome.tabs.onUpdated.addListener(onNavigation);
     chrome.storage.onChanged.addListener(onChanged);
     chrome.runtime.onMessage.addListener(onMessage);
     return () => {
+      chrome.tabs.onUpdated.removeListener(onNavigation);
       chrome.storage.onChanged.removeListener(onChanged);
       chrome.runtime.onMessage.removeListener(onMessage);
     };

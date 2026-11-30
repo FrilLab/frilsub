@@ -29,9 +29,7 @@ export function originPattern(value?: string): string | null {
 
 export async function hasHostAccess(value?: string): Promise<boolean> {
   const pattern = originPattern(value);
-  return pattern
-    ? chrome.permissions.contains({ origins: [pattern] })
-    : false;
+  return pattern ? chrome.permissions.contains({ origins: [pattern] }) : false;
 }
 
 export function matchesScope(

@@ -38,6 +38,8 @@
   },
   "http500": { "message": "字幕サーバーでエラーが発生しました。" },
   "previewLabel": { "message": "字幕テキストエディター" },
+  "actionTitleOn": { "message": "FrilSub — 字幕検出 ON" },
+  "actionTitleOff": { "message": "FrilSub — 字幕検出 OFF" },
   "detectionOn": { "message": "ON" },
   "detectionOff": { "message": "OFF" },
   "detectionToggle": { "message": "字幕検出" },

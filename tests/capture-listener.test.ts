@@ -76,6 +76,14 @@ describe("optional host capture listener lifecycle", () => {
     expect(event.addListener).toHaveBeenCalledTimes(2);
   });
 
+  it("returns false if registration rejects a partially retained grant", () => {
+    const { capture, event } = setup(true);
+    event.addListener.mockImplementationOnce(() => {
+      throw new Error("host permission required");
+    });
+    expect(capture.attach()).toBe(false);
+  });
+
   it("releases an orphaned API grant after host revocation", async () => {
     const { contains, remove } = setup(true);
     contains.mockResolvedValueOnce(false).mockResolvedValueOnce(true);

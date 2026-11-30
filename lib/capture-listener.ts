@@ -12,9 +12,14 @@ export function createCaptureListener(listener: HeadersListener) {
   function attach(): boolean {
     const event = chrome.webRequest?.onHeadersReceived;
     if (!event) return false;
-    if (!event.hasListener(listener))
-      event.addListener(listener, { urls: HOST_ACCESS }, ["responseHeaders"]);
-    return true;
+    try {
+      if (!event.hasListener(listener))
+        event.addListener(listener, { urls: HOST_ACCESS }, ["responseHeaders"]);
+      return true;
+    } catch {
+      // A partially retained grant may reject registration. Reconcile OFF.
+      return false;
+    }
   }
 
   function detach() {

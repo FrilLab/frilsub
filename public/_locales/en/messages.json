@@ -38,6 +38,8 @@
   },
   "http500": { "message": "The subtitle server returned an error." },
   "previewLabel": { "message": "Subtitle text editor" },
+  "actionTitleOn": { "message": "FrilSub — detection ON" },
+  "actionTitleOff": { "message": "FrilSub — detection OFF" },
   "detectionOn": { "message": "ON" },
   "detectionOff": { "message": "OFF" },
   "detectionToggle": { "message": "Subtitle detection" },

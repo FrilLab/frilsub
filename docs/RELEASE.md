@@ -22,6 +22,9 @@ Use the synthetic local page first. Verify detection while the popup is closed, 
 
 ### Fresh installation regression gate
 
+- [ ] Gray toolbar icon on OFF and unenrolled/restricted pages; brand-color icon on enabled origins even with zero detections; existing yellow count on black for detections. Verify all open tabs refresh after global OFF or revocation, and after navigation/restart.
+- [ ] Incomplete grants on startup reset detection to OFF, clear capture metadata but preserve manually entered text and any valid in-flight consent; a subsequent explicit ON recovers.
+
 - [ ] Build and unzip the release ZIP, load it in a fresh Chrome profile (no previously granted hosts); OFF starts without the webRequest host-permission error.
 - [ ] Deny ON consent: no listener, no capture; grant on a later ON and immediately play/reload a captioned video without reloading the extension.
 - [ ] Let the service worker become idle, then trigger a single subtitle request on an already enabled site with the popup closed. Verify it is detected, including the first request that wakes the worker.

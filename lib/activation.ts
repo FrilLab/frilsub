@@ -2,7 +2,7 @@ import { webOrigin } from "./permissions";
 
 export const ACTIVATION_KEY = "pendingActivation";
 export const HOST_ACCESS = ["http://*/*", "https://*/*"];
-export const CAPTURE_ACCESS = {
+export const CAPTURE_ACCESS: chrome.permissions.Permissions = {
   permissions: ["webRequest"],
   origins: HOST_ACCESS,
 };

@@ -34,6 +34,8 @@
   "http429": { "message": "자막 서버가 요청을 일시적으로 제한하고 있습니다." },
   "http500": { "message": "자막 서버에서 오류가 발생했습니다." },
   "previewLabel": { "message": "자막 텍스트 편집기" },
+  "actionTitleOn": { "message": "FrilSub — 자막 감지 ON" },
+  "actionTitleOff": { "message": "FrilSub — 자막 감지 OFF" },
   "detectionOn": { "message": "ON" },
   "detectionOff": { "message": "OFF" },
   "detectionToggle": { "message": "자막 감지" },

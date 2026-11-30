@@ -20,8 +20,8 @@ export default defineConfig({
       128: "/icon/128.png",
     },
     action: {
-      default_title: "__MSG_extensionName__",
-      default_icon: { 16: "/icon/16.png", 32: "/icon/32.png" },
+      default_title: "__MSG_actionTitleOff__",
+      default_icon: { 16: "/icon/off-16.png", 32: "/icon/off-32.png" },
     },
   },
 });

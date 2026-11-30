@@ -7,11 +7,11 @@ import { Separator } from "../../components/ui/separator";
 import { Switch } from "../../components/ui/switch";
 import { HOST_ACCESS } from "../../lib/activation";
 import {
+  editedTextExport,
+  getSessionMemo,
   MAX_DRAFT_LENGTH,
   MAX_MEMO_LENGTH,
   type SubtitleDraft,
-  editedTextExport,
-  getSessionMemo,
   saveSessionMemo,
 } from "../../lib/editor";
 import { countCodePoints } from "../../lib/subtitles/detector";

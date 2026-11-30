@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  MAX_MEMO_LENGTH,
   editedTextExport,
   getSessionMemo,
+  MAX_MEMO_LENGTH,
   saveSessionMemo,
 } from "../lib/editor";
 

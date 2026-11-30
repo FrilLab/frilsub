@@ -94,15 +94,17 @@ body {
   gap: 8px;
 }
 .subtitle-list {
-  max-height: 196px;
-  overflow: auto;
+  --subtitle-row-height: 34px;
+  max-height: calc(var(--subtitle-row-height) * 3);
+  overflow-y: auto;
+  overflow-x: hidden;
   list-style: none;
   margin: 0;
   padding: 0;
 }
 .subtitle-row {
   min-width: 0;
-  height: 34px;
+  height: var(--subtitle-row-height);
   display: flex;
   align-items: center;
   gap: 6px;

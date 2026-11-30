@@ -27,8 +27,8 @@
 | --- | --- |
 | `webRequest` | Read authorized request URLs and response Content-Type headers to identify likely subtitle resources. It does not expose or collect response bodies. |
 | `storage` | Keep only a tab-keyed list of detected subtitle URLs and minimal display metadata in `storage.session`, allowing the list to survive service worker restarts. |
-| `tabs` | Read the active tab URL to prompt for only that site's optional origin and clear tab-scoped state on navigation/close. |
-| Optional `http://*/*` and `https://*/*` host access | Request the current page origin first. Users can separately opt in to access across HTTP and HTTPS sites so the extension can observe cross-origin subtitle requests before their destination host is known. This broad access is never required at installation. |
+| `activeTab` | Temporarily read the active page URL on explicit popup invocation to offer site-specific access; the broader tabs permission is not used. |
+| Optional `http://*/*` and `https://*/*` host access | Request the current page origin first. Users can separately opt in to access across HTTP and HTTPS sites so the extension can observe cross-origin subtitle requests before their destination host is known. This broad access is never required at installation. Capture remains limited to the activated tab and matching page/initiator origin; other tabs are ignored. |
 
 No downloads or clipboard permission is requested. Download uses a Blob URL and anchor; clipboard access follows a user click. No external server, analytics or tracking destination is used. The only content request goes to the selected subtitle URL.
 

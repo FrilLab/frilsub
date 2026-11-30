@@ -1,5 +1,13 @@
 import { isExtensionMessage } from "../lib/messaging";
 import {
+  type CaptureScope,
+  hasHostAccess,
+  isReplayable,
+  isSafeSubtitleMime,
+  matchesScope,
+  webOrigin,
+} from "../lib/permissions";
+import {
   addSubtitle,
   clearTab,
   findSubtitle,
@@ -7,46 +15,142 @@ import {
 } from "../lib/storage";
 import { detectSubtitle } from "../lib/subtitles/detector";
 import { fetchSubtitle } from "../lib/subtitles/fetcher";
+import type { ExtensionMessage } from "../types/subtitle";
+
+const SCOPE_KEY = "captureScope";
+const MAX_IN_FLIGHT = 2;
+const requests = new Map<AbortController, number>();
+let queue: Promise<void> = Promise.resolve();
+let revision = 0;
+
+function serial<T>(operation: () => Promise<T>): Promise<T> {
+  const next = queue.then(operation);
+  queue = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+async function scope(): Promise<CaptureScope | undefined> {
+  const data = await chrome.storage.session.get(SCOPE_KEY);
+  return data[SCOPE_KEY] as CaptureScope | undefined;
+}
+
+function invalidate(tabId?: number) {
+  revision += 1;
+  for (const [controller, id] of requests) {
+    if (tabId === undefined || id === tabId) controller.abort();
+  }
+}
+
+async function resetCapture() {
+  const previous = await scope();
+  if (previous) await clearTab(previous.tabId);
+  const data = await chrome.storage.session.get(null);
+  const keys = Object.keys(data).filter(
+    (key) => key === SCOPE_KEY || /^tab:\d+$/.test(key),
+  );
+  if (keys.length) await chrome.storage.session.remove(keys);
+}
+
+async function authorizedScope(tabId: number) {
+  const current = await scope();
+  if (!current || current.tabId !== tabId) return undefined;
+  const tab = await chrome.tabs.get(tabId);
+  if (
+    webOrigin(tab.url) !== current.origin ||
+    (tab.pendingUrl && webOrigin(tab.pendingUrl) !== current.origin) ||
+    !(await hasHostAccess(current.origin))
+  )
+    return undefined;
+  return current;
+}
 
 export default defineBackground(() => {
   chrome.webRequest.onHeadersReceived.addListener(
     (details): undefined => {
-      if (details.tabId < 0) return;
+      if (
+        details.tabId < 0 ||
+        !isReplayable(details.method, details.statusCode, details.type)
+      )
+        return;
       const contentType =
         details.responseHeaders?.find(
           (header) => header.name.toLowerCase() === "content-type",
         )?.value ?? "";
+      if (!isSafeSubtitleMime(contentType)) return;
       const candidate = detectSubtitle(details.url, contentType);
-      if (!candidate) return;
-      const entry = {
-        id: crypto.randomUUID(),
-        url: details.url,
-        name: candidate.name,
-        format: candidate.format,
-        contentType,
-        detectedAt: Date.now(),
-      };
-      void addSubtitle(details.tabId, entry).then((added) => {
+      if (!candidate || !webOrigin(details.url)) return;
+      const observedRevision = revision;
+      void serial(async () => {
+        const current = await authorizedScope(details.tabId);
+        if (
+          !current ||
+          !matchesScope(
+            current,
+            details.tabId,
+            current.origin,
+            details.initiator,
+          ) ||
+          !(await hasHostAccess(details.url)) ||
+          observedRevision !== revision
+        )
+          return;
+        const added = await addSubtitle(details.tabId, {
+          id: crypto.randomUUID(),
+          url: details.url,
+          name: candidate.name,
+          format: candidate.format,
+          contentType,
+          detectedAt: Date.now(),
+        });
         if (added)
           void chrome.runtime
             .sendMessage({ type: "SUBTITLE_ADDED", tabId: details.tabId })
             .catch(() => undefined);
-      });
+      }).catch(() => undefined);
     },
-    { urls: ["<all_urls>"] },
+    { urls: ["http://*/*", "https://*/*"] },
     ["responseHeaders"],
   );
 
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-    if (changeInfo.status === "loading") void clearTab(tabId);
+    if (changeInfo.status !== "loading" && !changeInfo.url) return;
+    invalidate(tabId);
+    void serial(async () => {
+      await clearTab(tabId);
+      const current = await scope();
+      if (
+        current?.tabId === tabId &&
+        changeInfo.url &&
+        webOrigin(changeInfo.url) !== current.origin
+      )
+        await chrome.storage.session.remove(SCOPE_KEY);
+    }).catch(() => undefined);
   });
   chrome.tabs.onRemoved.addListener((tabId) => {
-    void clearTab(tabId);
+    invalidate(tabId);
+    void serial(async () => {
+      await clearTab(tabId);
+      if ((await scope())?.tabId === tabId)
+        await chrome.storage.session.remove(SCOPE_KEY);
+    }).catch(() => undefined);
+  });
+  chrome.permissions.onRemoved.addListener(() => {
+    invalidate();
+    // Conservative: any revocation clears capture state and signed URLs.
+    void serial(resetCapture).catch(() => undefined);
   });
 
   chrome.runtime.onMessage.addListener(
     (message: unknown, sender, sendResponse) => {
-      if (sender.id !== chrome.runtime.id || !isExtensionMessage(message))
+      if (
+        sender.id !== chrome.runtime.id ||
+        sender.tab ||
+        sender.url !== chrome.runtime.getURL("popup.html") ||
+        !isExtensionMessage(message)
+      )
         return;
       void handle(message)
         .then(sendResponse)
@@ -62,41 +166,64 @@ export default defineBackground(() => {
 });
 
 async function handle(
-  message: import("../types/subtitle").ExtensionMessage,
+  message: ExtensionMessage,
 ): Promise<Record<string, unknown>> {
-  const tab = await chrome.tabs.get(message.tabId);
-  if (tab.id !== message.tabId) throw new Error("invalidTab");
-  if (message.type === "GET_SUBTITLES")
-    return { ok: true, subtitles: await getTabSubtitles(message.tabId) };
-  if (message.type === "GET_PERMISSION")
-    return { ok: true, granted: await currentTabPermission(tab.url) };
-  const entry = await findSubtitle(message.tabId, message.id);
-  if (!entry) throw new Error("subtitleUnavailable");
-  const url = new URL(entry.url);
-  if (url.protocol !== "https:" && url.protocol !== "http:")
-    throw new Error("invalidUrl");
-  const permissionPattern = originPattern(url.href);
-  if (!permissionPattern) throw new Error("invalidUrl");
-  const registeredPermission = await chrome.permissions.contains({
-    origins: [permissionPattern],
-  });
-  if (!registeredPermission) throw new Error("permissionDenied");
-  const content = await fetchSubtitle(entry.url, entry.name, entry.format);
-  return { ok: true, content };
-}
-
-async function currentTabPermission(tabUrl?: string): Promise<boolean> {
-  const pattern = originPattern(tabUrl);
-  return pattern ? chrome.permissions.contains({ origins: [pattern] }) : false;
-}
-
-function originPattern(value?: string): string | null {
-  if (!value) return null;
+  if (message.type === "GET_PERMISSION") {
+    return serial(async () => {
+      const tab = await chrome.tabs.get(message.tabId);
+      const origin = webOrigin(tab.url);
+      const granted = !!origin && (await hasHostAccess(origin));
+      if (granted && origin && tab.active && !tab.pendingUrl) {
+        const current = await scope();
+        if (current?.tabId !== message.tabId || current.origin !== origin) {
+          invalidate();
+          await resetCapture();
+          await chrome.storage.session.set({
+            [SCOPE_KEY]: { tabId: message.tabId, origin },
+          });
+        }
+      }
+      return { ok: true, granted };
+    });
+  }
+  if (message.type === "GET_SUBTITLES") {
+    return serial(async () => ({
+      ok: true,
+      subtitles: (await authorizedScope(message.tabId))
+        ? await getTabSubtitles(message.tabId)
+        : [],
+    }));
+  }
+  const controller = new AbortController();
   try {
-    const url = new URL(value);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return `${url.origin}/*`;
-  } catch {
-    return null;
+    const entry = await serial(async () => {
+      if (!(await authorizedScope(message.tabId)))
+        throw new Error("permissionDenied");
+      const item = await findSubtitle(message.tabId, message.id);
+      if (!item || !webOrigin(item.url))
+        throw new Error("subtitleUnavailable");
+      if (!(await hasHostAccess(item.url))) throw new Error("permissionDenied");
+      if (requests.size >= MAX_IN_FLIGHT) throw new Error("requestFailed");
+      requests.set(controller, message.tabId);
+      return item;
+    });
+    const content = await fetchSubtitle(
+      entry.url,
+      entry.name,
+      entry.format,
+      controller.signal,
+    );
+    return await serial(async () => {
+      if (
+        controller.signal.aborted ||
+        !(await authorizedScope(message.tabId)) ||
+        !(await hasHostAccess(entry.url)) ||
+        !(await findSubtitle(message.tabId, message.id))
+      )
+        throw new Error("subtitleUnavailable");
+      return { ok: true, content };
+    });
+  } finally {
+    requests.delete(controller);
   }
 }

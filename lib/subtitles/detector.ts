@@ -54,13 +54,16 @@ export function detectSubtitle(
     url.pathname.toLowerCase() === "/api/timedtext";
   const jsonOrXml = ext === "json" || ext === "xml";
   let format =
-    ext && (!jsonOrXml || knownEndpoint || youtubeTimedText)
+    ext &&
+    Object.hasOwn(extensionFormat, ext) &&
+    (!jsonOrXml || knownEndpoint || youtubeTimedText)
       ? extensionFormat[ext]
       : undefined;
 
   if (
     !format &&
     type &&
+    Object.hasOwn(contentFormat, type) &&
     !["application/json", "text/json", "application/xml", "text/xml"].includes(
       type,
     )

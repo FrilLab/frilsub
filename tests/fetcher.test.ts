@@ -61,6 +61,25 @@ describe("original subtitle fetching", () => {
     ).rejects.toThrow("responseTooLarge");
   });
 
+  it("rejects HTML and supports external cancellation", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response("<html>login</html>", {
+          headers: { "content-type": "text/html" },
+        }),
+      ),
+    );
+    await expect(
+      fetchSubtitle("https://cdn.example/a.vtt", "a", "vtt"),
+    ).rejects.toThrow("requestFailed");
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      fetchSubtitle("https://cdn.example/a.vtt", "a", "vtt", controller.signal),
+    ).rejects.toThrow("subtitleUnavailable");
+  });
+
   it("rejects non-web URLs and times out stalled requests", async () => {
     await expect(
       fetchSubtitle("file:///etc/passwd", "a", "srt"),

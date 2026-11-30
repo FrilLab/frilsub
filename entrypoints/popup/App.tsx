@@ -4,6 +4,7 @@ import { SubtitleList } from "../../components/subtitle-list";
 import { SubtitlePreview } from "../../components/subtitle-preview";
 import { Button } from "../../components/ui/button";
 import { Separator } from "../../components/ui/separator";
+import { originPattern } from "../../lib/permissions";
 import { countCodePoints } from "../../lib/subtitles/detector";
 import type { SubtitleContent, SubtitleEntry } from "../../types/subtitle";
 
@@ -41,6 +42,7 @@ export default function App() {
   const [tabOrigin, setTabOrigin] = useState<string | null>(null);
   const [hasCrossSitePermission, setHasCrossSitePermission] = useState(false);
   const selectionRequestId = useRef(0);
+  const accessRevision = useRef(0);
 
   const refresh = useCallback(
     async (id: number) => {
@@ -70,16 +72,7 @@ export default function App() {
         const id = tabs[0]?.id;
         if (id === undefined) return;
         setTabId(id);
-        try {
-          const url = new URL(tabs[0]?.url ?? "");
-          setTabOrigin(
-            url.protocol === "http:" || url.protocol === "https:"
-              ? `${url.origin}/*`
-              : null,
-          );
-        } catch {
-          setTabOrigin(null);
-        }
+        setTabOrigin(originPattern(tabs[0]?.url) ?? null);
         const permission = (await chrome.runtime.sendMessage({
           type: "GET_PERMISSION",
           tabId: id,
@@ -90,14 +83,17 @@ export default function App() {
             origins: ["http://*/*", "https://*/*"],
           }),
         );
-        await refresh(id);
       })
       .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    if (tabId !== null) void refresh(tabId).catch(() => undefined);
     const onChanged = (
       changes: Record<string, chrome.storage.StorageChange>,
     ) => {
       if (tabId === null || !changes[`tab:${tabId}`]) return;
-      void refresh(tabId);
+      void refresh(tabId).catch(() => undefined);
     };
     const onMessage = (msg: unknown) => {
       if (
@@ -134,10 +130,20 @@ export default function App() {
       });
     };
     chrome.permissions.onAdded.addListener(syncPermissions);
-    chrome.permissions.onRemoved.addListener(syncPermissions);
+    const onRemoved = () => {
+      accessRevision.current += 1;
+      selectionRequestId.current += 1;
+      setSelected(null);
+      setContent(null);
+      setItems([]);
+      setLoading(false);
+      setBusyId(null);
+      syncPermissions();
+    };
+    chrome.permissions.onRemoved.addListener(onRemoved);
     return () => {
       chrome.permissions.onAdded.removeListener(syncPermissions);
-      chrome.permissions.onRemoved.removeListener(syncPermissions);
+      chrome.permissions.onRemoved.removeListener(onRemoved);
     };
   }, [tabOrigin]);
 
@@ -149,7 +155,10 @@ export default function App() {
         origins: [tabOrigin],
       });
       setHasPermission(granted);
-      if (granted) await refresh(tabId);
+      if (granted) {
+        await chrome.runtime.sendMessage({ type: "GET_PERMISSION", tabId });
+        await refresh(tabId);
+      }
       if (!granted) toast.error(message("permissionDenied"));
     } catch {
       toast.error(message("permissionUnavailable"));
@@ -167,7 +176,10 @@ export default function App() {
       setHasCrossSitePermission(granted);
       if (granted) {
         setHasPermission(true);
-        if (tabId !== null) await refresh(tabId);
+        if (tabId !== null) {
+          await chrome.runtime.sendMessage({ type: "GET_PERMISSION", tabId });
+          await refresh(tabId);
+        }
       } else {
         toast.error(message("crossSitePermissionDenied"));
       }
@@ -179,10 +191,7 @@ export default function App() {
   };
 
   const fetchEntry = async (entry: SubtitleEntry): Promise<SubtitleContent> => {
-    const url = new URL(entry.url);
-    const origin = `${url.origin}/*`;
-    const granted = await chrome.permissions.request({ origins: [origin] });
-    if (!granted) throw new Error("permissionDenied");
+    // Background checks both previously granted origins; no extra prompt here.
     const response = (await chrome.runtime.sendMessage({
       type: "GET_CONTENT",
       tabId,
@@ -212,8 +221,10 @@ export default function App() {
   const downloadEntry = async (entry: SubtitleEntry) => {
     if (tabId === null) return;
     setBusyId(entry.id);
+    const revision = accessRevision.current;
     try {
       const fetched = await fetchEntry(entry);
+      if (revision !== accessRevision.current) return;
       const raw = atob(fetched.base64);
       const bytes = Uint8Array.from(raw, (character) =>
         character.charCodeAt(0),

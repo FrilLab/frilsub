@@ -4,31 +4,41 @@
 
 [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-FrilSub is an open-source Chrome extension project for detecting, extracting and viewing subtitle files provided by web videos.
+FrilSub is a Chrome extension that detects subtitle network responses on a page after you grant site access. Select a detected item to view its original response, copy the original text, or download the original bytes. It does not parse or transform subtitle formats.
 
-> Status: Pre-release. The extension is under development and is not yet available on the Chrome Web Store.
+Compatibility depends on the site's delivery method and browser permissions. Cross-origin subtitle hosts need their own Chrome site access; some sites restrict direct browser requests. FrilSub does not bypass those restrictions. YouTube timedtext URLs are recognized by the detector, but no YouTube compatibility claim is made without site-specific verification.
 
-## Planned features
+## Install from source
 
-- Detect subtitle requests on the current page.
-- View detected subtitle files and preview their contents.
-- Copy subtitle text and download the original file.
-- Initially target SubRip (SRT) and WebVTT (VTT).
+Requirements: Node.js 22 or newer and pnpm 12.21.0.
 
-FrilSub does not generate subtitles, download videos, or provide AI analysis. Compatibility depends on how a website delivers its subtitles.
+```sh
+pnpm install
+pnpm dev
+```
 
-## Installation
+For a production build, run `pnpm build`, then in Chrome open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select `.output/chrome-mv3`. `pnpm zip` creates a Chrome Web Store package in `.output`.
 
-Installation and build instructions will be added once a working extension is available. Follow [Releases](https://github.com/mors119/frilsub/releases) for published versions.
+## Development
 
-## Privacy
+```sh
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm zip
+```
 
-FrilSub is designed to process subtitles locally, without accounts, analytics or external processing services. See the [draft privacy policy](PRIVACY.md) for intended data handling.
+The synthetic test page is `tests/fixtures/demo.html`. Serve it with `python3 -m http.server 4173 --directory tests/fixtures`, open `http://localhost:4173/demo.html`, grant FrilSub access to localhost, and play the test clip to issue a local VTT request.
 
-## Contributing
+## Privacy and permissions
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Report bugs or suggestions through [GitHub Issues](https://github.com/mors119/frilsub/issues). Do not post private subtitle URLs, tokens or personal data.
+Subtitle URLs and minimal display metadata are held in `chrome.storage.session` by tab. Subtitle response content is requested only after selection or download. Requests go directly from Chrome to the registered subtitle origin; FrilSub has no backend, accounts, analytics or telemetry. See [PRIVACY.md](PRIVACY.md) and [docs/STORE_LISTING.md](docs/STORE_LISTING.md) for permission details.
 
-## License
+## Release
 
-[MIT](LICENSE).
+The code and package are prepared for release review. The project is not represented as Chrome Web Store approved or published. See [docs/RELEASE.md](docs/RELEASE.md) and [CHANGELOG.md](CHANGELOG.md).
+
+## Contributing and license
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Do not post private subtitle URLs, access tokens, cookies or personal data in issues. FrilSub is licensed under the [MIT License](LICENSE).

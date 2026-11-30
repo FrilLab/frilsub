@@ -1,0 +1,43 @@
+{
+  "extensionName": { "message": "FrilSub" },
+  "extensionDescription": {
+    "message": "Automatically detect, extract, and view subtitles from web videos."
+  },
+  "subtitleCount": { "message": "Subtitles: $1" },
+  "characterCount": { "message": "$1 characters" },
+  "emptyTitle": { "message": "No subtitles detected." },
+  "emptyBody": { "message": "Play a video with subtitles enabled." },
+  "permissionRequired": {
+    "message": "Allow access to this site to detect subtitle requests."
+  },
+  "grantPermission": { "message": "Grant site access" },
+  "permissionDenied": { "message": "Site access was not granted." },
+  "permissionUnavailable": {
+    "message": "Site access is unavailable on this page."
+  },
+  "loading": { "message": "Loading subtitle…" },
+  "copy": { "message": "Copy original content" },
+  "copySuccess": { "message": "Copied to clipboard." },
+  "copyFailed": { "message": "Could not copy subtitle content." },
+  "download": { "message": "Download" },
+  "downloadFailed": { "message": "Could not prepare the subtitle download." },
+  "requestFailed": {
+    "message": "Could not fetch this subtitle. It may be unavailable or restricted."
+  },
+  "timeout": { "message": "The subtitle request timed out." },
+  "responseTooLarge": {
+    "message": "This subtitle exceeds the 2 MB size limit."
+  },
+  "invalidTab": { "message": "The current tab is unavailable." },
+  "subtitleUnavailable": {
+    "message": "This subtitle is no longer available. Try again after it is detected again."
+  },
+  "invalidUrl": { "message": "This subtitle URL is not supported." },
+  "http403": { "message": "The subtitle server denied access." },
+  "http404": { "message": "This subtitle is no longer available." },
+  "http429": {
+    "message": "The subtitle server is temporarily limiting requests."
+  },
+  "http500": { "message": "The subtitle server returned an error." },
+  "previewLabel": { "message": "Original subtitle content" }
+}

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>FrilSub local subtitle test</title>
+    <style>body{font:16px system-ui,sans-serif;max-width:720px;margin:32px auto;padding:0 16px}video{max-width:100%;background:#000}</style>
+  </head>
+  <body>
+    <h1>FrilSub local subtitle test</h1>
+    <p>Grant the extension access to localhost, then play the synthetic clip with captions enabled.</p>
+    <video controls width="640" height="360">
+      <source src="test-video.webm" type="video/webm">
+      <track kind="subtitles" src="sample.vtt" srclang="en" label="English" default>
+    </video>
+  </body>
+</html>

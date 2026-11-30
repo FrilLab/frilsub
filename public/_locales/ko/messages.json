@@ -1,0 +1,39 @@
+{
+  "extensionName": { "message": "FrilSub" },
+  "extensionDescription": {
+    "message": "웹 동영상의 자막을 자동으로 감지하고 추출하여 확인합니다."
+  },
+  "subtitleCount": { "message": "자막: $1" },
+  "characterCount": { "message": "$1자" },
+  "emptyTitle": { "message": "감지된 자막이 없습니다." },
+  "emptyBody": { "message": "자막을 켜고 동영상을 재생해 보세요." },
+  "permissionRequired": {
+    "message": "이 사이트의 자막 요청을 감지하려면 사이트 접근을 허용하세요."
+  },
+  "grantPermission": { "message": "사이트 접근 허용" },
+  "permissionDenied": { "message": "사이트 접근 권한이 허용되지 않았습니다." },
+  "permissionUnavailable": {
+    "message": "이 페이지에서는 사이트 접근 권한을 요청할 수 없습니다."
+  },
+  "loading": { "message": "자막을 가져오는 중…" },
+  "copy": { "message": "원본 내용 복사" },
+  "copySuccess": { "message": "클립보드에 복사했습니다." },
+  "copyFailed": { "message": "자막 내용을 복사하지 못했습니다." },
+  "download": { "message": "다운로드" },
+  "downloadFailed": { "message": "자막 다운로드를 준비하지 못했습니다." },
+  "requestFailed": {
+    "message": "자막을 가져오지 못했습니다. 사용할 수 없거나 접근이 제한되었을 수 있습니다."
+  },
+  "timeout": { "message": "자막 요청 시간이 초과되었습니다." },
+  "responseTooLarge": { "message": "자막 크기가 2MB 제한을 초과합니다." },
+  "invalidTab": { "message": "현재 탭을 사용할 수 없습니다." },
+  "subtitleUnavailable": {
+    "message": "이 자막을 더 이상 사용할 수 없습니다. 다시 감지된 후 시도해 주세요."
+  },
+  "invalidUrl": { "message": "지원하지 않는 자막 URL입니다." },
+  "http403": { "message": "자막 서버가 접근을 거부했습니다." },
+  "http404": { "message": "자막을 더 이상 사용할 수 없습니다." },
+  "http429": { "message": "자막 서버가 요청을 일시적으로 제한하고 있습니다." },
+  "http500": { "message": "자막 서버에서 오류가 발생했습니다." },
+  "previewLabel": { "message": "원본 자막 내용" }
+}

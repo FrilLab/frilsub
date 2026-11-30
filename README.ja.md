@@ -4,29 +4,37 @@
 
 [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-FrilSub は、Web 動画で提供される字幕ファイルを検出・抽出・表示するためのオープンソースの Chrome 拡張機能です。
+FrilSub は、サイトアクセスを許可したページで字幕のネットワークリクエストを検出する Chrome 拡張機能です。検出項目を選ぶと、元のレスポンスを表示し、元のテキストをコピーするか元のバイト列をダウンロードできます。字幕形式の解析や変換は行いません。
 
-> 現在開発中です。Chrome ウェブストアではまだ公開されていません。
+互換性はサイトの配信方式とブラウザー権限によって異なります。クロスオリジンの字幕ホストには Chrome で別途サイトアクセスを許可する必要があります。サイトによってはブラウザーからの直接リクエストが制限されます。FrilSub はその制限を回避しません。YouTube timedtext URL は検出規則に含まれますが、サービスごとの検証前に YouTube 対応を保証しません。
 
-## 予定機能
+## ソースからインストール
 
-- 現在のページの字幕リクエストを検出
-- 字幕ファイルの一覧表示とプレビュー
-- 字幕テキストのコピーと元ファイルのダウンロード
-- SRT (SubRip)、VTT (WebVTT) を優先的にサポート
+Node.js 22 以上と pnpm 12.21.0 が必要です。
 
-字幕生成、動画ダウンロード、AI 分析は提供しません。対応状況は各サイトの字幕配信方式によって異なります。
+```sh
+pnpm install
+pnpm dev
+```
 
-## インストール
+本番ビルドには `pnpm build` を実行します。Chrome で `chrome://extensions` を開き、デベロッパーモードを有効にして **パッケージ化されていない拡張機能を読み込む** を選び、`.output/chrome-mv3` を指定します。`pnpm zip` は Chrome ウェブストア提出用 ZIP を `.output` に作成します。
 
-拡張機能が利用可能になり次第、インストールとビルドの手順を掲載します。公開版は [Releases](https://github.com/mors119/frilsub/releases) を参照してください。
+## 開発と検証
 
-## プライバシーとコントリビューション
+```sh
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm zip
+```
 
-アカウント、アクセス解析、外部処理サーバーを使わず、ブラウザー内で字幕を処理する設計です。[プライバシーポリシー案](PRIVACY.md)、[貢献ガイド](CONTRIBUTING.md)、[セキュリティポリシー](SECURITY.md) を参照してください。
+合成テストページは `tests/fixtures/demo.html` です。`python3 -m http.server 4173 --directory tests/fixtures` で配信し、`http://localhost:4173/demo.html` を開いて localhost へのアクセスを許可し、テスト動画を再生するとローカル VTT リクエストを確認できます。
 
-不具合や提案は [Issues](https://github.com/mors119/frilsub/issues) へ。非公開の字幕 URL、トークン、個人情報は投稿しないでください。
+## プライバシーと権限
 
-## ライセンス
+字幕 URL と一覧表示に必要な最小限の情報を、タブごとに `chrome.storage.session` へ一時保存します。字幕の内容はユーザーが選択またはダウンロードしたときだけ取得します。Chrome から元の字幕ホストへ直接リクエストし、FrilSub のバックエンド、アカウント、分析、追跡機能はありません。[PRIVACY.md](PRIVACY.md) と[ストア掲載資料](docs/STORE_LISTING.md)を参照してください。
 
-[MIT](LICENSE).
+コードと提出用パッケージはリリース審査の準備中です。Chrome ウェブストアでの承認・公開を意味しません。[リリースチェックリスト](docs/RELEASE.md)と[変更履歴](CHANGELOG.md)を確認してください。
+
+貢献方法は [CONTRIBUTING.md](CONTRIBUTING.md)、脆弱性報告は [SECURITY.md](SECURITY.md) を参照してください。非公開の字幕 URL、トークン、Cookie、個人情報を Issue に投稿しないでください。[MIT ライセンス](LICENSE)を適用します。

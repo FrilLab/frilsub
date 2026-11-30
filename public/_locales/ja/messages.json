@@ -1,0 +1,43 @@
+{
+  "extensionName": { "message": "FrilSub" },
+  "extensionDescription": {
+    "message": "ウェブ動画の字幕を自動検出、抽出して表示します。"
+  },
+  "subtitleCount": { "message": "字幕: $1" },
+  "characterCount": { "message": "$1 文字" },
+  "emptyTitle": { "message": "字幕は検出されませんでした。" },
+  "emptyBody": { "message": "字幕を有効にして動画を再生してください。" },
+  "permissionRequired": {
+    "message": "このサイトの字幕リクエストを検出するには、サイトへのアクセスを許可してください。"
+  },
+  "grantPermission": { "message": "サイトへのアクセスを許可" },
+  "permissionDenied": {
+    "message": "サイトへのアクセスが許可されませんでした。"
+  },
+  "permissionUnavailable": {
+    "message": "このページではサイトへのアクセスを要求できません。"
+  },
+  "loading": { "message": "字幕を読み込み中…" },
+  "copy": { "message": "元の内容をコピー" },
+  "copySuccess": { "message": "クリップボードにコピーしました。" },
+  "copyFailed": { "message": "字幕をコピーできませんでした。" },
+  "download": { "message": "ダウンロード" },
+  "downloadFailed": { "message": "字幕のダウンロードを準備できませんでした。" },
+  "requestFailed": {
+    "message": "字幕を取得できませんでした。利用できないか、アクセスが制限されている可能性があります。"
+  },
+  "timeout": { "message": "字幕リクエストがタイムアウトしました。" },
+  "responseTooLarge": { "message": "字幕が 2 MB の上限を超えています。" },
+  "invalidTab": { "message": "現在のタブを利用できません。" },
+  "subtitleUnavailable": {
+    "message": "この字幕は利用できなくなりました。再検出後にお試しください。"
+  },
+  "invalidUrl": { "message": "この字幕 URL はサポートされていません。" },
+  "http403": { "message": "字幕サーバーがアクセスを拒否しました。" },
+  "http404": { "message": "この字幕は利用できなくなりました。" },
+  "http429": {
+    "message": "字幕サーバーが一時的にリクエストを制限しています。"
+  },
+  "http500": { "message": "字幕サーバーでエラーが発生しました。" },
+  "previewLabel": { "message": "元の字幕内容" }
+}

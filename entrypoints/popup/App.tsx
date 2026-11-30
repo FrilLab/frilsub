@@ -6,6 +6,14 @@ import { Button } from "../../components/ui/button";
 import { Separator } from "../../components/ui/separator";
 import { Switch } from "../../components/ui/switch";
 import { HOST_ACCESS } from "../../lib/activation";
+import {
+  editedTextExport,
+  getSessionMemo,
+  MAX_DRAFT_LENGTH,
+  MAX_MEMO_LENGTH,
+  type SubtitleDraft,
+  saveSessionMemo,
+} from "../../lib/editor";
 import { countCodePoints } from "../../lib/subtitles/detector";
 import { parseSubtitle, textFilename } from "../../lib/subtitles/parser";
 import type { SubtitleContent, SubtitleEntry } from "../../types/subtitle";
@@ -45,7 +53,9 @@ export default function App() {
   const [tabId, setTabId] = useState<number | null>(null);
   const [items, setItems] = useState<SubtitleEntry[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [plainText, setPlainText] = useState<string | null>(null);
+  const [draft, setDraft] = useState<SubtitleDraft | null>(null);
+  const [memo, setMemo] = useState("");
+  const [memoReady, setMemoReady] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [state, setState] = useState<DetectionState | null>(null);
@@ -55,16 +65,52 @@ export default function App() {
   const selectedRef = useRef<string | null>(null);
   const refreshRequestId = useRef(0);
 
-  const clearPreview = useCallback(() => {
-    accessRevision.current += 1;
+  const clearSelection = useCallback(() => {
     selectionRequestId.current += 1;
     selectedRef.current = null;
     setSelected(null);
-    setPlainText(null);
-    setItems([]);
+    setDraft(null);
     setLoading(false);
-    setBusyId(null);
   }, []);
+
+  const clearPreview = useCallback(() => {
+    accessRevision.current += 1;
+    clearSelection();
+    setItems([]);
+    setBusyId(null);
+  }, [clearSelection]);
+
+  useEffect(() => {
+    let mounted = true;
+    void getSessionMemo()
+      .then((text) => {
+        if (mounted) setMemo(text);
+      })
+      .catch(() => {
+        if (mounted) toast.error(message("memoLoadFailed"));
+      })
+      .finally(() => {
+        if (mounted) setMemoReady(true);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const changeText = (text: string) => {
+    if (loading) return;
+    if (draft) {
+      setDraft({ ...draft, text: text.slice(0, MAX_DRAFT_LENGTH) });
+      return;
+    }
+    if (!memoReady) return;
+    const next = text.slice(0, MAX_MEMO_LENGTH);
+    setMemo(next);
+    // Send immediately so closing the popup cannot cancel a debounce timer.
+    void saveSessionMemo(next).catch(() => {
+      toast.error(message("memoSaveFailed"));
+    });
+  };
 
   const refresh = useCallback(
     async (id: number) => {
@@ -205,25 +251,46 @@ export default function App() {
   };
 
   const selectEntry = async (entry: SubtitleEntry) => {
-    if (selected === entry.id && plainText) return;
+    if (selectedRef.current === entry.id) {
+      clearSelection();
+      return;
+    }
     const requestId = ++selectionRequestId.current;
     selectedRef.current = entry.id;
     setSelected(entry.id);
-    setPlainText(null);
+    setDraft(null);
     setLoading(true);
     try {
       const fetched = await fetchEntry(entry);
       if (requestId === selectionRequestId.current) {
         const parsed = parseSubtitle(fetched.text, entry.format);
-        setPlainText(parsed);
-        if (parsed === null) toast.error(message("parseUnavailable"));
+        if (parsed === null) {
+          clearSelection();
+          toast.error(message("parseUnavailable"));
+        } else {
+          setDraft({ id: entry.id, text: parsed, filename: fetched.filename });
+        }
       }
     } catch (error) {
-      if (requestId === selectionRequestId.current)
+      if (requestId === selectionRequestId.current) {
+        clearSelection();
         toast.error(localizedError(error));
+      }
     } finally {
       if (requestId === selectionRequestId.current) setLoading(false);
     }
+  };
+
+  const downloadBlob = (blob: Blob, filename: string) => {
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.style.display = "none";
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
   };
 
   const downloadEntry = async (
@@ -234,34 +301,37 @@ export default function App() {
     setBusyId(entry.id);
     const revision = accessRevision.current;
     try {
+      // Export the exact local editor snapshot without a second HTTP fetch.
+      const edited = mode === "text" ? editedTextExport(draft, entry.id) : null;
+      if (edited) {
+        downloadBlob(
+          new Blob([edited.text], { type: "text/plain;charset=utf-8" }),
+          edited.filename,
+        );
+        return;
+      }
       const fetched = await fetchEntry(entry);
       if (revision !== accessRevision.current) return;
-      let blob: Blob;
-      let filename = fetched.filename;
       if (mode === "text") {
         const parsed = parseSubtitle(fetched.text, entry.format);
         if (parsed === null) {
           toast.error(message("parseUnavailable"));
           return;
         }
-        blob = new Blob([parsed], { type: "text/plain;charset=utf-8" });
-        filename = textFilename(filename);
+        downloadBlob(
+          new Blob([parsed], { type: "text/plain;charset=utf-8" }),
+          textFilename(fetched.filename),
+        );
       } else {
         const raw = atob(fetched.base64);
         const bytes = Uint8Array.from(raw, (character) =>
           character.charCodeAt(0),
         );
-        blob = new Blob([bytes], { type: "application/octet-stream" });
+        downloadBlob(
+          new Blob([bytes], { type: "application/octet-stream" }),
+          fetched.filename,
+        );
       }
-      const objectUrl = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = objectUrl;
-      anchor.download = filename;
-      anchor.style.display = "none";
-      document.body.append(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
     } catch (error) {
       toast.error(
         error instanceof Error && error.message === "permissionDenied"
@@ -273,10 +343,11 @@ export default function App() {
     }
   };
 
+  const editorText = draft?.text ?? memo;
   const copy = async () => {
-    if (!plainText) return;
+    if (!editorText) return;
     try {
-      await navigator.clipboard.writeText(plainText);
+      await navigator.clipboard.writeText(editorText);
       toast.success(message("copySuccess"));
     } catch {
       toast.error(message("copyFailed"));
@@ -343,20 +414,23 @@ export default function App() {
             onSelect={(entry) => void selectEntry(entry)}
             onDownload={(entry, mode) => void downloadEntry(entry, mode)}
           />
-          <Separator />
-          <SubtitlePreview
-            text={plainText ?? ""}
-            loading={loading}
-            onCopy={() => void copy()}
-          />
-          <div className="character-count">
-            {message(
-              "characterCount",
-              new Intl.NumberFormat().format(countCodePoints(plainText ?? "")),
-            )}
-          </div>
         </>
       )}
+      <Separator />
+      <SubtitlePreview
+        text={editorText}
+        loading={loading}
+        disabled={!memoReady && !draft}
+        maxLength={draft ? MAX_DRAFT_LENGTH : MAX_MEMO_LENGTH}
+        onChange={changeText}
+        onCopy={() => void copy()}
+      />
+      <div className="character-count">
+        {message(
+          "characterCount",
+          new Intl.NumberFormat().format(countCodePoints(editorText)),
+        )}
+      </div>
       <Toaster position="bottom-center" closeButton={false} duration={2400} />
     </main>
   );

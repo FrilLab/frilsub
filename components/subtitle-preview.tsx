@@ -6,10 +6,16 @@ import { Textarea } from "./ui/textarea";
 export function SubtitlePreview({
   text,
   loading,
+  disabled,
+  maxLength,
+  onChange,
   onCopy,
 }: {
   text: string;
   loading: boolean;
+  disabled: boolean;
+  maxLength: number;
+  onChange: (text: string) => void;
   onCopy: () => void;
 }) {
   return (
@@ -23,8 +29,11 @@ export function SubtitlePreview({
         <>
           <Textarea
             aria-label={chrome.i18n.getMessage("previewLabel")}
-            readOnly
+            placeholder={chrome.i18n.getMessage("editorPlaceholder")}
+            disabled={disabled}
+            maxLength={maxLength}
             value={text}
+            onChange={(event) => onChange(event.target.value)}
             className="preview-textarea"
           />
           <Button
@@ -33,7 +42,7 @@ export function SubtitlePreview({
             className="copy-button"
             aria-label={chrome.i18n.getMessage("copy")}
             title={chrome.i18n.getMessage("copy")}
-            disabled={!text}
+            disabled={disabled || !text}
             onClick={onCopy}
           >
             <Copy size={15} />

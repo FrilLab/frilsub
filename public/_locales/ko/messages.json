@@ -14,7 +14,7 @@
     "message": "이 페이지에서는 사이트 접근 권한을 요청할 수 없습니다."
   },
   "loading": { "message": "자막을 가져오는 중…" },
-  "copy": { "message": "추출한 텍스트 복사" },
+  "copy": { "message": "텍스트 복사" },
   "copySuccess": { "message": "클립보드에 복사했습니다." },
   "copyFailed": { "message": "자막 내용을 복사하지 못했습니다." },
   "download": { "message": "다운로드" },
@@ -33,7 +33,7 @@
   "http404": { "message": "자막을 더 이상 사용할 수 없습니다." },
   "http429": { "message": "자막 서버가 요청을 일시적으로 제한하고 있습니다." },
   "http500": { "message": "자막 서버에서 오류가 발생했습니다." },
-  "previewLabel": { "message": "추출한 자막 텍스트" },
+  "previewLabel": { "message": "자막 텍스트 편집기" },
   "detectionOn": { "message": "ON" },
   "detectionOff": { "message": "OFF" },
   "detectionToggle": { "message": "자막 감지" },
@@ -49,5 +49,12 @@
   "pauseAll": { "message": "모든 사이트 감지 중지" },
   "parseUnavailable": {
     "message": "텍스트를 추출하지 못했습니다. 원본 파일은 다운로드할 수 있습니다."
+  },
+  "editorPlaceholder": { "message": "텍스트를 입력하거나 붙여넣으세요…" },
+  "memoLoadFailed": {
+    "message": "세션 텍스트를 불러오지 못했습니다."
+  },
+  "memoSaveFailed": {
+    "message": "세션 텍스트를 저장하지 못했습니다."
   }
 }

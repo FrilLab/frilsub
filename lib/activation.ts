@@ -2,6 +2,10 @@ import { webOrigin } from "./permissions";
 
 export const ACTIVATION_KEY = "pendingActivation";
 export const HOST_ACCESS = ["http://*/*", "https://*/*"];
+export const CAPTURE_ACCESS = {
+  permissions: ["webRequest"],
+  origins: HOST_ACCESS,
+};
 const MAX_AGE_MS = 120_000;
 
 export interface Activation {
@@ -33,5 +37,5 @@ export function validActivation(
 }
 
 export function hasCrossSiteAccess() {
-  return chrome.permissions.contains({ origins: HOST_ACCESS });
+  return chrome.permissions.contains(CAPTURE_ACCESS);
 }

@@ -27,7 +27,7 @@ Use the synthetic local page first. Verify detection while the popup is closed, 
 - [ ] Let the service worker become idle, then trigger a single subtitle request on an already enabled site with the popup closed. Verify it is detected, including the first request that wakes the worker.
 - [ ] Revoke all host access while the worker is running and while it is idle; verify no subsequent capture and no new permission errors. Grant again via ON.
 
-Chrome MV3 normally requires synchronous listener registration on worker startup. Checking optional host access asynchronously avoids registering with no grant but may miss the first request that wakes a cold worker. This remains a release-blocking browser verification item; mocked unit tests alone do not prove event delivery. No experimental asynchronous-listener manifest option is used.
+Chrome MV3 requires synchronous listener registration on worker startup. The webRequest API permission is optional and requested together with the optional host grant. If Chrome exposes the API at startup, register synchronously, then reconcile permissions. After external host revocation, release the orphaned optional API permission. Test this in real Chrome, including upgrade from a prior version with mandatory webRequest and host revocation while idle: API exposure and host permissions may temporarily differ, and browser-reported registration errors are not proven absent by mocks. These are release-blocking checks. No experimental asynchronous-listener manifest option is used.
 
 ## Previous browser smoke result (before one-click activation)
 

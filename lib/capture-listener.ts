@@ -1,18 +1,26 @@
 import { HOST_ACCESS, hasCrossSiteAccess } from "./activation";
 
 type HeadersListener = (
-  details: chrome.webRequest.WebResponseHeadersDetails,
-) => void;
+  details: chrome.webRequest.OnHeadersReceivedDetails,
+) => undefined;
 
-// Keep one stable callback per worker. Do not register webRequest without
-// the optional host grant: Chromium rejects that on a clean installation.
+// webRequest itself is optional, requested together with host access.
+// At a cold worker start Chrome exposes the API only if it was granted.
 export function createCaptureListener(listener: HeadersListener) {
   let revision = 0;
 
+  function attach(): boolean {
+    const event = chrome.webRequest?.onHeadersReceived;
+    if (!event) return false;
+    if (!event.hasListener(listener))
+      event.addListener(listener, { urls: HOST_ACCESS }, ["responseHeaders"]);
+    return true;
+  }
+
   function detach() {
     revision += 1;
-    const event = chrome.webRequest.onHeadersReceived;
-    if (event.hasListener(listener)) event.removeListener(listener);
+    const event = chrome.webRequest?.onHeadersReceived;
+    if (event?.hasListener(listener)) event.removeListener(listener);
   }
 
   async function sync(): Promise<boolean> {
@@ -23,11 +31,16 @@ export function createCaptureListener(listener: HeadersListener) {
       detach();
       return false;
     }
-    const event = chrome.webRequest.onHeadersReceived;
-    if (!event.hasListener(listener))
-      event.addListener(listener, { urls: HOST_ACCESS }, ["responseHeaders"]);
-    return true;
+    return attach();
   }
 
-  return { detach, sync };
+  return { attach, detach, sync };
+}
+
+// External host revocation can leave the optional API permission behind.
+// Release it when the paired host grant is incomplete.
+export async function releaseUnpairedCaptureAccess(): Promise<void> {
+  if (await chrome.permissions.contains({ origins: HOST_ACCESS })) return;
+  if (await chrome.permissions.contains({ permissions: ["webRequest"] }))
+    await chrome.permissions.remove({ permissions: ["webRequest"] });
 }

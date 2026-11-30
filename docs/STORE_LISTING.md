@@ -25,10 +25,10 @@
 
 | Permission | Why it is used |
 | --- | --- |
-| `webRequest` | Read authorized request URLs and response Content-Type headers to identify likely subtitle resources. It does not expose or collect response bodies. |
+| Optional `webRequest` (requested with host access on ON) | Read authorized request URLs and response Content-Type headers to identify likely subtitle resources. It does not expose or collect response bodies. |
 | `storage` | Keep the ON/OFF state, enabled-site list, manually entered text and tab-keyed subtitle metadata in `storage.session` only. |
 | `activeTab` | Temporarily read the active page URL on explicit popup invocation to identify the site enabled by the ON switch; the broader tabs permission is not used. |
-| Optional `http://*/*` and `https://*/*` host access | Request both optional host patterns together only on ON when missing, so the extension can observe cross-origin subtitle requests before their destination host is known. This broad access is never required at installation. Capture is OFF by default each browser session and limited to explicitly enabled sites with matching page/initiator origins. Other sites are ignored even with broad permission. |
+| Optional `http://*/*` and `https://*/*` host access | Request both optional host patterns and webRequest together only on ON when missing, so the extension can observe cross-origin subtitle requests before their destination host is known. This broad access is never required at installation. Capture is OFF by default each browser session and limited to explicitly enabled sites with matching page/initiator origins. Other sites are ignored even with broad permission. |
 
 No downloads or clipboard permission is requested. Download uses a Blob URL and anchor; clipboard access follows a user click. No external server, analytics or tracking destination is used. The only content request goes to the selected subtitle URL.
 

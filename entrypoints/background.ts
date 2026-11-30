@@ -5,7 +5,10 @@ import {
   validActivation,
 } from "../lib/activation";
 import { setTabBadge } from "../lib/badge";
-import { createCaptureListener } from "../lib/capture-listener";
+import {
+  createCaptureListener,
+  releaseUnpairedCaptureAccess,
+} from "../lib/capture-listener";
 import {
   addSite,
   canCapture,
@@ -73,7 +76,7 @@ async function resetCapture() {
 
 async function authorizedOrigin(tabId: number): Promise<string | undefined> {
   const settings = await getDetectionSettings();
-  if (!settings.enabled) return undefined;
+  if (!settings.enabled || !(await hasCrossSiteAccess())) return undefined;
   const tab = await chrome.tabs.get(tabId);
   const origin = webOrigin(tab.url);
   if (
@@ -125,7 +128,8 @@ async function stateFor(tabId: number) {
   const tab = await chrome.tabs.get(tabId);
   const origin = webOrigin(tab.url);
   const crossSiteGranted = await hasCrossSiteAccess();
-  const granted = !!origin && (await hasHostAccess(origin));
+  const granted =
+    crossSiteGranted && !!origin && (await hasHostAccess(origin));
   const allowed = !!origin && settings.sites.includes(origin);
   const subtitles =
     settings.enabled && granted && allowed
@@ -206,6 +210,7 @@ export default defineBackground(() => {
   });
   chrome.permissions.onAdded.addListener((permission) => {
     if (
+      permission.permissions?.includes("webRequest") ||
       permission.origins?.some(
         (origin) =>
           HOST_ACCESS.includes(origin) ||
@@ -225,6 +230,7 @@ export default defineBackground(() => {
     void serial(async () => {
       await saveDetectionSettings({ enabled: false, sites: [] });
       await resetCapture();
+      await releaseUnpairedCaptureAccess();
     }).catch(() => undefined);
   });
 
@@ -249,9 +255,13 @@ export default defineBackground(() => {
     },
   );
 
-  // All non-webRequest wake-up handlers above are registered synchronously.
-  // The optional host grant must be checked before registering webRequest.
-  void serial(() => capture.sync()).catch(() => undefined);
+  // Register synchronously when the optional API is available. The first
+  // response that wakes an idle worker must not wait for a permission promise.
+  capture.attach();
+  // Reconcile externally changed grants, without delaying wake-up delivery.
+  void serial(async () => {
+    if (!(await capture.sync())) await releaseUnpairedCaptureAccess();
+  }).catch(() => undefined);
 });
 
 async function handle(

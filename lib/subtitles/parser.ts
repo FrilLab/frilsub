@@ -88,31 +88,72 @@ function jsonCues(raw: string): string[] {
           : "",
       )
       .join("");
-    if (!text.trim()) continue;
     if (event.aAppend === 1 && cues.length && event.wWinId === previousWindow)
       cues[cues.length - 1] = (cues.at(-1) ?? "") + text;
-    else cues.push(text);
+    else if (text.trim()) cues.push(text);
+    else continue;
     previousWindow = event.wWinId;
   }
   return cues;
+}
+
+// Scan each input range once. Missing terminators abort immediately instead
+// of retrying an unbounded regex at every subsequent opening delimiter.
+function* xmlTokens(raw: string): Generator<string> {
+  let cursor = 0;
+  while (cursor < raw.length) {
+    const start = cursor;
+    if (raw[start] !== "<") {
+      const end = raw.indexOf("<", start);
+      cursor = end < 0 ? raw.length : end;
+    } else {
+      const terminator = raw.startsWith("<!--", start)
+        ? "-->"
+        : raw.startsWith("<![CDATA[", start)
+          ? "]]>"
+          : raw.startsWith("<?", start)
+            ? "?>"
+            : null;
+      if (terminator) {
+        const end = raw.indexOf(terminator, start + 2);
+        if (end < 0) throw new Error("Malformed XML");
+        cursor = end + terminator.length;
+      } else {
+        let quote = "";
+        cursor = start + 1;
+        for (; cursor < raw.length; cursor += 1) {
+          const character = raw[cursor];
+          if (character === "<") throw new Error("Malformed XML");
+          if (quote) {
+            if (character === quote) quote = "";
+          } else if (character === '"' || character === "'") {
+            quote = character;
+          } else if (character === ">") {
+            break;
+          }
+        }
+        if (cursor === raw.length) throw new Error("Malformed XML");
+        cursor += 1;
+      }
+    }
+    yield raw.slice(start, cursor);
+  }
 }
 
 // Restricted XML caption reader, not an HTML renderer. No DTD/entity expansion,
 // external references, or DOM insertion. Only recognized root/cue elements.
 function xmlCues(raw: string): string[] {
   if (/<!DOCTYPE|<!ENTITY/i.test(raw)) return [];
-  const tokens =
-    /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<[^<>]*>|[^<]+|</g;
   const stack: string[] = [];
   const cues: string[] = [];
   let root = "";
   let cueDepth = 0;
   let cue = "";
-  for (const match of raw.matchAll(tokens)) {
-    const token = match[0];
+  for (const token of xmlTokens(raw)) {
     if (token.startsWith("<!--") || token.startsWith("<?")) continue;
     if (token.startsWith("<![CDATA[")) {
       if (cueDepth) cue += token.slice(9, -3);
+      else if (!stack.length) return [];
       continue;
     }
     if (!token.startsWith("<")) {

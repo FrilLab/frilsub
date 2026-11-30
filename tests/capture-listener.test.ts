@@ -18,7 +18,12 @@ function setup(granted: boolean) {
     webRequest: { onHeadersReceived: event },
   });
   const callback = vi.fn();
-  return { event, contains, callback, capture: createCaptureListener(callback) };
+  return {
+    event,
+    contains,
+    callback,
+    capture: createCaptureListener(callback),
+  };
 }
 
 afterEach(() => vi.unstubAllGlobals());

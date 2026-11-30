@@ -5,6 +5,7 @@ import {
   validActivation,
 } from "../lib/activation";
 import { setTabBadge } from "../lib/badge";
+import { createCaptureListener } from "../lib/capture-listener";
 import {
   addSite,
   canCapture,
@@ -101,7 +102,7 @@ async function completeActivation() {
     if (pending) await chrome.storage.session.remove(ACTIVATION_KEY);
     return;
   }
-  if (!(await hasCrossSiteAccess())) return;
+  if (!(await capture.sync())) return;
   const tab = await chrome.tabs.get(pending.tabId).catch(() => undefined);
   if (
     !tab?.active ||
@@ -144,52 +145,49 @@ async function stateFor(tabId: number) {
   };
 }
 
-export default defineBackground(() => {
-  chrome.webRequest.onHeadersReceived.addListener(
-    (details): undefined => {
-      if (
-        details.tabId < 0 ||
-        !isReplayable(details.method, details.statusCode, details.type)
-      )
-        return;
-      const contentType =
-        details.responseHeaders?.find(
-          (header) => header.name.toLowerCase() === "content-type",
-        )?.value ?? "";
-      if (!isSafeSubtitleMime(contentType)) return;
-      const candidate = detectSubtitle(details.url, contentType);
-      if (!candidate || !webOrigin(details.url)) return;
-      const observedRevision = revisionFor(details.tabId);
-      void serial(async () => {
-        const origin = await authorizedOrigin(details.tabId);
-        if (
-          !origin ||
-          webOrigin(details.initiator) !== origin ||
-          !(await hasHostAccess(details.url)) ||
-          observedRevision !== revisionFor(details.tabId)
-        )
-          return;
-        const added = await addSubtitle(details.tabId, {
-          id: crypto.randomUUID(),
-          url: details.url,
-          name: candidate.name,
-          format: candidate.format,
-          contentType,
-          detectedAt: Date.now(),
-          pageOrigin: origin,
-        });
-        if (added) {
-          await setTabBadge(
-            details.tabId,
-            (await getTabSubtitles(details.tabId)).length,
-          );
-        }
-      }).catch(() => undefined);
-    },
-    { urls: ["http://*/*", "https://*/*"] },
-    ["responseHeaders"],
-  );
+const capture = createCaptureListener((details): undefined => {
+  if (
+    details.tabId < 0 ||
+    !isReplayable(details.method, details.statusCode, details.type)
+  )
+    return;
+  const contentType =
+    details.responseHeaders?.find(
+      (header) => header.name.toLowerCase() === "content-type",
+    )?.value ?? "";
+  if (!isSafeSubtitleMime(contentType)) return;
+  const candidate = detectSubtitle(details.url, contentType);
+  if (!candidate || !webOrigin(details.url)) return;
+  const observedRevision = revisionFor(details.tabId);
+  void serial(async () => {
+    const origin = await authorizedOrigin(details.tabId);
+    if (
+      !origin ||
+      webOrigin(details.initiator) !== origin ||
+      !(await hasHostAccess(details.url)) ||
+      observedRevision !== revisionFor(details.tabId)
+    )
+      return;
+    const added = await addSubtitle(details.tabId, {
+      id: crypto.randomUUID(),
+      url: details.url,
+      name: candidate.name,
+      format: candidate.format,
+      contentType,
+      detectedAt: Date.now(),
+      pageOrigin: origin,
+    });
+    if (added) {
+      await setTabBadge(
+        details.tabId,
+        (await getTabSubtitles(details.tabId)).length,
+      );
+    }
+  }).catch(() => undefined);
 
+});
+
+export default defineBackground(() => {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (changeInfo.status !== "loading" && !changeInfo.url) return;
     invalidate(tabId);
@@ -216,9 +214,13 @@ export default defineBackground(() => {
           origin === "*://*/*",
       )
     )
-      void serial(completeActivation).catch(() => undefined);
+      void serial(async () => {
+        await capture.sync();
+        await completeActivation();
+      }).catch(() => undefined);
   });
   chrome.permissions.onRemoved.addListener(() => {
+    capture.detach();
     invalidate();
     // Conservative: any revocation clears capture state and signed URLs.
     void serial(async () => {
@@ -247,6 +249,10 @@ export default defineBackground(() => {
       return true;
     },
   );
+
+  // All non-webRequest wake-up handlers above are registered synchronously.
+  // The optional host grant must be checked before registering webRequest.
+  void serial(() => capture.sync()).catch(() => undefined);
 });
 
 async function handle(

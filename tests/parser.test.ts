@@ -56,7 +56,10 @@ describe("plain text extraction", () => {
       ),
     ).toBe("hello <world>");
     expect(
-      parseSubtitle('<tt><body><p data-note="a>b">hello</p></body></tt>', "ttml"),
+      parseSubtitle(
+        '<tt><body><p data-note="a>b">hello</p></body></tt>',
+        "ttml",
+      ),
     ).toBe("hello");
   });
 

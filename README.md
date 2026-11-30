@@ -6,7 +6,7 @@
 
 FrilSub is a Chrome extension that detects subtitle network responses on a page after you grant site access. Select a detected item to view its original response, copy the original text, or download the original bytes. It does not parse or transform subtitle formats.
 
-Compatibility depends on the site's delivery method and browser permissions. You can grant access to the current site, or separately opt in to access across HTTP and HTTPS sites so cross-origin subtitle requests can be detected before their host is known. Some sites restrict direct browser requests; FrilSub does not bypass those restrictions. YouTube timedtext URLs are recognized by the detector, but no YouTube compatibility claim is made without site-specific verification.
+Compatibility depends on the site's delivery method and browser permissions. Turn ON to authorize the current site for this session. If necessary, Chrome requests optional HTTP/HTTPS host access once for cross-origin subtitle servers; existing grants are reused. Detection remains limited to explicitly enabled sites. Some sites restrict direct browser requests; FrilSub does not bypass those restrictions. YouTube timedtext URLs are recognized by the detector, but no YouTube compatibility claim is made without site-specific verification.
 
 [Supported subtitle candidate formats and limits](docs/SUBTITLE_FORMATS.md)
 

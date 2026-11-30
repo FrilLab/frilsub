@@ -9,17 +9,6 @@
   "emptyBody": {
     "message": "Play a video with subtitles enabled, or reload the page."
   },
-  "permissionRequired": {
-    "message": "Enable this site for automatic detection during this browser session."
-  },
-  "grantPermission": { "message": "Grant site access" },
-  "crossSitePermissionInfo": {
-    "message": "Subtitle files may come from another site. Optional all-site access enables cross-site requests, but only enabled sites are monitored."
-  },
-  "crossSitePermission": { "message": "Allow cross-site subtitles" },
-  "crossSitePermissionDenied": {
-    "message": "Cross-site access was not granted."
-  },
   "permissionDenied": { "message": "Site access was not granted." },
   "permissionUnavailable": {
     "message": "Site access is unavailable on this page."
@@ -53,7 +42,13 @@
   "detectionOff": { "message": "OFF" },
   "detectionToggle": { "message": "Subtitle detection" },
   "detectionPaused": {
-    "message": "Detection is paused. Turn it on when needed."
+    "message": "Turn ON to detect subtitles on this site."
   },
-  "enableSite": { "message": "Enable this site" }
+  "siteInactive": {
+    "message": "Turn ON here to add this site."
+  },
+  "activationDisclosure": {
+    "message": "Chrome requests access to all websites for subtitle servers. Detection is limited to sites you turn on."
+  },
+  "pauseAll": { "message": "Pause all sites" }
 }

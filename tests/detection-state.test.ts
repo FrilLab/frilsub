@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { validActivation } from "../lib/activation";
 import { badgeText } from "../lib/badge";
 import { addSite, canCapture, normalizeSettings } from "../lib/detection-state";
 import { isExtensionMessage } from "../lib/messaging";
@@ -27,12 +28,27 @@ describe("session detection policy", () => {
   it("uses a blank badge for an empty tab and validates control messages", () => {
     expect(badgeText(0)).toBe("");
     expect(badgeText(12)).toBe("12");
-    expect(
-      isExtensionMessage({ type: "SET_ENABLED", tabId: 1, enabled: true }),
-    ).toBe(true);
-    expect(
-      isExtensionMessage({ type: "SET_ENABLED", tabId: 1, enabled: "true" }),
-    ).toBe(false);
-    expect(isExtensionMessage({ type: "ENABLE_SITE", tabId: 1 })).toBe(false);
+    expect(isExtensionMessage({ type: "STOP_DETECTION", tabId: 1 })).toBe(true);
+    expect(isExtensionMessage({ type: "BEGIN_ACTIVATION", tabId: 1 })).toBe(
+      false,
+    );
+    expect(isExtensionMessage({ type: "CANCEL_ACTIVATION", tabId: 1 })).toBe(
+      false,
+    );
+  });
+  it("bounds pending consent to the exact origin, tab and time", () => {
+    const intent = {
+      id: "intent",
+      tabId: 1,
+      origin: "https://site.test",
+      createdAt: 1000,
+    };
+    expect(validActivation(intent, 1001)).toBe(true);
+    expect(validActivation(intent, 121001)).toBe(false);
+    expect(validActivation(intent, 999)).toBe(false);
+    expect(validActivation({ ...intent, origin: "https://*/*" }, 1001)).toBe(
+      false,
+    );
+    expect(validActivation({ ...intent, tabId: -1 }, 1001)).toBe(false);
   });
 });

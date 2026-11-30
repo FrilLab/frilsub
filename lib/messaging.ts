@@ -8,15 +8,24 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
   switch (message.type) {
     case "GET_STATE":
       return true;
-    case "SET_ENABLED":
-      return typeof message.enabled === "boolean";
-    case "ENABLE_SITE":
+    case "STOP_DETECTION":
+      return true;
+    case "BEGIN_ACTIVATION":
       return (
-        typeof message.origin === "string" && message.origin.length <= 2048
+        typeof message.origin === "string" &&
+        message.origin.length <= 2048 &&
+        validId(message.id)
       );
+    case "FINISH_ACTIVATION":
+    case "CANCEL_ACTIVATION":
+      return validId(message.id);
     case "GET_CONTENT":
       return typeof message.id === "string" && message.id.length <= 128;
     default:
       return false;
   }
+}
+
+function validId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 128;
 }

@@ -14,7 +14,7 @@ export function SubtitleList({
   selectedId: string | null;
   busyId: string | null;
   onSelect: (item: SubtitleEntry) => void;
-  onDownload: (item: SubtitleEntry) => void;
+  onDownload: (item: SubtitleEntry, mode: "original" | "text") => void;
 }) {
   return (
     <ul className="subtitle-list">
@@ -40,10 +40,10 @@ export function SubtitleList({
             size="sm"
             className="download-button"
             aria-label={`${item.name} ${item.format.toUpperCase()} ${chrome.i18n.getMessage("download")}`}
-            disabled={busyId === item.id}
+            disabled={busyId !== null}
             onClick={(event) => {
               event.stopPropagation();
-              onDownload(item);
+              onDownload(item, "original");
             }}
           >
             {busyId === item.id ? (
@@ -54,6 +54,17 @@ export function SubtitleList({
                 {item.format.toUpperCase()}
               </>
             )}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="download-button"
+            aria-label={`${item.name} TXT ${chrome.i18n.getMessage("download")}`}
+            disabled={busyId !== null || item.format === "scc"}
+            onClick={() => onDownload(item, "text")}
+          >
+            <Download size={13} aria-hidden="true" />
+            TXT
           </Button>
         </li>
       ))}

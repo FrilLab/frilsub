@@ -16,7 +16,7 @@
     "message": "このページではサイトへのアクセスを要求できません。"
   },
   "loading": { "message": "字幕を読み込み中…" },
-  "copy": { "message": "元の内容をコピー" },
+  "copy": { "message": "抽出したテキストをコピー" },
   "copySuccess": { "message": "クリップボードにコピーしました。" },
   "copyFailed": { "message": "字幕をコピーできませんでした。" },
   "download": { "message": "ダウンロード" },
@@ -37,7 +37,7 @@
     "message": "字幕サーバーが一時的にリクエストを制限しています。"
   },
   "http500": { "message": "字幕サーバーでエラーが発生しました。" },
-  "previewLabel": { "message": "元の字幕内容" },
+  "previewLabel": { "message": "抽出した字幕テキスト" },
   "detectionOn": { "message": "ON" },
   "detectionOff": { "message": "OFF" },
   "detectionToggle": { "message": "字幕検出" },
@@ -50,5 +50,8 @@
   "activationDisclosure": {
     "message": "字幕サーバーのため全サイトへのアクセスを要求します。検出はオンにしたサイトに限ります。"
   },
-  "pauseAll": { "message": "すべてのサイトの検出を停止" }
+  "pauseAll": { "message": "すべてのサイトの検出を停止" },
+  "parseUnavailable": {
+    "message": "テキストを抽出できませんでした。元ファイルはダウンロードできます。"
+  }
 }

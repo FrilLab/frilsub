@@ -1,0 +1,125 @@
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 340 100"
+  role="img"
+  aria-label="FrilSub by FrilLab"
+>
+  <defs>
+    <clipPath id="suffix-clip">
+      <rect x="145" y="0" width="195" height="100" />
+    </clipPath>
+  </defs>
+
+  <style>
+    .wordmark {
+      font-family: "Arial Black", Arial, sans-serif;
+      font-size: 86px;
+      font-weight: 900;
+      letter-spacing: -5px;
+      stroke: #141414;
+      stroke-width: 3.5px;
+      stroke-linejoin: round;
+      paint-order: stroke fill;
+    }
+
+    .prefix {
+      fill: #1186ce;
+    }
+
+    .suffix {
+      fill: #ffcd49;
+    }
+
+    .sub {
+      animation: sub-motion 5.2s ease-in-out both;
+    }
+
+    .lab {
+      animation: lab-motion 5.2s ease-in-out both;
+    }
+
+    @keyframes sub-motion {
+      0%, 18% {
+        transform: translateY(0);
+        opacity: 1;
+      }
+
+      32%, 68% {
+        transform: translateY(-100px);
+        opacity: 0;
+      }
+
+      69% {
+        transform: translateY(100px);
+        opacity: 0;
+      }
+
+      84%, 100% {
+        transform: translateY(0);
+        opacity: 1;
+      }
+    }
+
+    @keyframes lab-motion {
+      0%, 18% {
+        transform: translateY(100px);
+        opacity: 0;
+      }
+
+      32%, 68% {
+        transform: translateY(0);
+        opacity: 1;
+      }
+
+      84%, 100% {
+        transform: translateY(-100px);
+        opacity: 0;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .sub {
+        animation: none;
+      }
+
+      .lab {
+        animation: none;
+        opacity: 0;
+      }
+    }
+    
+  </style>
+
+  <g class="wordmark">
+    <!-- Fixed prefix -->
+    <text
+      class="prefix"
+      x="4"
+      y="80"
+      textLength="140"
+      lengthAdjust="spacingAndGlyphs"
+    >Fril</text>
+
+    <!-- Animated suffix -->
+    <g
+      class="suffix"
+      clip-path="url(#suffix-clip)"
+    >
+      <text
+        class="sub"
+        x="145"
+        y="80"
+        textLength="178"
+        lengthAdjust="spacingAndGlyphs"
+      >Sub</text>
+
+      <text
+        class="lab"
+        x="145"
+        y="80"
+        textLength="178"
+        lengthAdjust="spacingAndGlyphs"
+      >Lab</text>
+    </g>
+  </g>
+</svg>

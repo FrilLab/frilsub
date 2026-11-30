@@ -9,8 +9,7 @@ export interface DetectionSettings {
 }
 
 export function normalizeSettings(value: unknown): DetectionSettings {
-  if (!value || typeof value !== "object")
-    return { enabled: false, sites: [] };
+  if (!value || typeof value !== "object") return { enabled: false, sites: [] };
   const data = value as Partial<DetectionSettings>;
   const sites = Array.isArray(data.sites)
     ? data.sites.filter(

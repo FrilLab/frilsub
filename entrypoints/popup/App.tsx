@@ -293,7 +293,9 @@ export default function App() {
       <header className="header">
         <strong>FrilSub</strong>
         <div className="flex items-center gap-2">
-          <span>{message(state?.enabled ? "detectionOn" : "detectionOff")}</span>
+          <span>
+            {message(state?.enabled ? "detectionOn" : "detectionOff")}
+          </span>
           <Switch
             aria-label={message("detectionToggle")}
             checked={state?.enabled ?? false}

@@ -11,7 +11,9 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
     case "SET_ENABLED":
       return typeof message.enabled === "boolean";
     case "ENABLE_SITE":
-      return typeof message.origin === "string" && message.origin.length <= 2048;
+      return (
+        typeof message.origin === "string" && message.origin.length <= 2048
+      );
     case "GET_CONTENT":
       return typeof message.id === "string" && message.id.length <= 128;
     default:

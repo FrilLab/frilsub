@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { badgeText } from "../lib/badge";
-import {
-  addSite,
-  canCapture,
-  normalizeSettings,
-} from "../lib/detection-state";
+import { addSite, canCapture, normalizeSettings } from "../lib/detection-state";
 import { isExtensionMessage } from "../lib/messaging";
 
 describe("session detection policy", () => {
@@ -23,9 +19,9 @@ describe("session detection policy", () => {
     expect(canCapture(settings, "https://site.test")).toBe(true);
     expect(canCapture(settings, "https://cdn.test")).toBe(false);
     expect(canCapture(settings, "https://site.test:8080")).toBe(false);
-    expect(canCapture({ ...settings, enabled: false }, "https://site.test")).toBe(
-      false,
-    );
+    expect(
+      canCapture({ ...settings, enabled: false }, "https://site.test"),
+    ).toBe(false);
   });
 
   it("uses a blank badge for an empty tab and validates control messages", () => {

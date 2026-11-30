@@ -32,8 +32,14 @@ export interface SubtitleEntry {
 export type ExtensionMessage =
   | { type: "GET_STATE"; tabId: number }
   | { type: "GET_CONTENT"; tabId: number; id: string }
-  | { type: "SET_ENABLED"; tabId: number; enabled: boolean }
-  | { type: "ENABLE_SITE"; tabId: number; origin: string };
+  | { type: "STOP_DETECTION"; tabId: number }
+  | {
+      type: "BEGIN_ACTIVATION";
+      tabId: number;
+      origin: string;
+      id: string;
+    }
+  | { type: "CANCEL_ACTIVATION"; tabId: number; id: string };
 
 export interface SubtitleContent {
   text: string;

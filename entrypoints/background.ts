@@ -1,3 +1,8 @@
+import {
+  ACTIVATION_KEY,
+  hasCrossSiteAccess,
+  validActivation,
+} from "../lib/activation";
 import { setTabBadge } from "../lib/badge";
 import {
   addSite,
@@ -10,7 +15,6 @@ import {
   hasHostAccess,
   isReplayable,
   isSafeSubtitleMime,
-  originPattern,
   webOrigin,
 } from "../lib/permissions";
 import {
@@ -57,7 +61,7 @@ function invalidate(tabId?: number) {
 async function resetCapture() {
   const data = await chrome.storage.session.get(null);
   const keys = Object.keys(data).filter((key) => /^tab:\d+$/.test(key));
-  await chrome.storage.session.remove([...keys, "captureScope"]);
+  await chrome.storage.session.remove([...keys, "captureScope", ACTIVATION_KEY]);
   await Promise.all(keys.map((key) => setTabBadge(Number(key.slice(4)), 0)));
 }
 
@@ -76,10 +80,46 @@ async function authorizedOrigin(tabId: number): Promise<string | undefined> {
   return origin;
 }
 
+// The popup may be destroyed when Chrome opens its native consent dialog.
+// Keep the explicit activation intent in session storage and finish it in
+// the worker when Chrome reports the grant, without a second user click.
+async function cancelPendingForTab(tabId: number) {
+  const data = await chrome.storage.session.get(ACTIVATION_KEY);
+  const pending = data[ACTIVATION_KEY];
+  if (validActivation(pending) && pending.tabId === tabId)
+    await chrome.storage.session.remove(ACTIVATION_KEY);
+}
+
+async function completeActivation() {
+  const data = await chrome.storage.session.get(ACTIVATION_KEY);
+  const pending = data[ACTIVATION_KEY];
+  if (!validActivation(pending)) {
+    if (pending) await chrome.storage.session.remove(ACTIVATION_KEY);
+    return;
+  }
+  if (!(await hasCrossSiteAccess())) return;
+  const tab = await chrome.tabs.get(pending.tabId).catch(() => undefined);
+  if (
+    !tab?.active ||
+    tab.pendingUrl ||
+    webOrigin(tab.url) !== pending.origin ||
+    !(await hasHostAccess(pending.origin))
+  ) {
+    await chrome.storage.session.remove(ACTIVATION_KEY);
+    return;
+  }
+  const settings = await getDetectionSettings();
+  await saveDetectionSettings(
+    addSite({ ...settings, enabled: true }, pending.origin),
+  );
+  await chrome.storage.session.remove(ACTIVATION_KEY);
+}
+
 async function stateFor(tabId: number) {
   const settings = await getDetectionSettings();
   const tab = await chrome.tabs.get(tabId);
   const origin = webOrigin(tab.url);
+  const crossSiteGranted = await hasCrossSiteAccess();
   const granted = !!origin && (await hasHostAccess(origin));
   const allowed = !!origin && settings.sites.includes(origin);
   const subtitles =
@@ -94,8 +134,8 @@ async function stateFor(tabId: number) {
     enabled: settings.enabled,
     allowed,
     granted,
+    crossSiteGranted,
     origin,
-    pattern: originPattern(tab.url),
     subtitles,
   };
 }
@@ -152,14 +192,19 @@ export default defineBackground(() => {
     void serial(async () => {
       await clearTab(tabId);
       await setTabBadge(tabId, 0);
+      await cancelPendingForTab(tabId);
     }).catch(() => undefined);
   });
   chrome.tabs.onRemoved.addListener((tabId) => {
     invalidate(tabId);
     void serial(async () => {
       await clearTab(tabId);
+      await cancelPendingForTab(tabId);
       tabRevisions.delete(tabId);
     }).catch(() => undefined);
+  });
+  chrome.permissions.onAdded.addListener(() => {
+    void serial(completeActivation).catch(() => undefined);
   });
   chrome.permissions.onRemoved.addListener(() => {
     invalidate();
@@ -197,43 +242,44 @@ async function handle(
 ): Promise<Record<string, unknown>> {
   if (message.type === "GET_STATE")
     return serial(() => stateFor(message.tabId));
-  if (message.type === "SET_ENABLED") {
-    if (!message.enabled) invalidate();
+  if (message.type === "STOP_DETECTION") {
+    invalidate();
     return serial(async () => {
-      let settings = await getDetectionSettings();
-      settings = { ...settings, enabled: message.enabled };
-      if (message.enabled) {
-        const tab = await chrome.tabs.get(message.tabId);
-        const origin = webOrigin(tab.url);
-        if (
-          tab.active &&
-          origin &&
-          !tab.pendingUrl &&
-          (await hasHostAccess(origin))
-        )
-          settings = addSite(settings, origin);
-      }
-      await saveDetectionSettings(settings);
-      if (!message.enabled) await resetCapture();
+      const settings = await getDetectionSettings();
+      await saveDetectionSettings({ ...settings, enabled: false });
+      await resetCapture();
       return stateFor(message.tabId);
     });
   }
-  if (message.type === "ENABLE_SITE") {
+  if (message.type === "BEGIN_ACTIVATION") {
     return serial(async () => {
-      const settings = await getDetectionSettings();
       const tab = await chrome.tabs.get(message.tabId);
       const origin = webOrigin(tab.url);
-      if (
-        !settings.enabled ||
-        !tab.active ||
-        !origin ||
-        origin !== message.origin ||
-        tab.pendingUrl ||
-        !(await hasHostAccess(origin))
-      )
+      if (!tab.active || !origin || origin !== message.origin || tab.pendingUrl)
         throw new Error("permissionDenied");
-      await saveDetectionSettings(addSite(settings, origin));
+      await chrome.storage.session.set({
+        [ACTIVATION_KEY]: {
+          id: message.id,
+          tabId: message.tabId,
+          origin,
+          createdAt: Date.now(),
+        },
+      });
+      await completeActivation();
       return stateFor(message.tabId);
+    });
+  }
+  if (message.type === "CANCEL_ACTIVATION") {
+    return serial(async () => {
+      const data = await chrome.storage.session.get(ACTIVATION_KEY);
+      const pending = data[ACTIVATION_KEY];
+      if (
+        validActivation(pending) &&
+        pending.id === message.id &&
+        pending.tabId === message.tabId
+      )
+        await chrome.storage.session.remove(ACTIVATION_KEY);
+      return { ok: true };
     });
   }
   const controller = new AbortController();

@@ -17,13 +17,13 @@ FrilSub does not send data to a FrilSub server or any analytics, advertising, tr
 - `webRequest`: inspect request URL and response Content-Type metadata to detect likely subtitles. Response bodies are not available through this API and are not collected passively.
 - `storage`: use `storage.session` for temporary tab-isolated detection entries so detection survives a service worker restart.
 - `tabs`: read the active tab's URL for a narrowly scoped site permission prompt and identify tab navigation/removal for session cleanup.
-- Optional host access `<all_urls>`: requested only per user action for the current site's origin. Chrome host access gates webRequest observation and direct subtitle fetches. A cross-origin subtitle CDN requires access to that CDN origin too. Because the CDN URL may not be observable before access is granted, users may need to manage site access from Chrome's extension settings. Chrome restricted pages and sites denying direct requests cannot be supported.
+- Optional host access `http://*/*` and `https://*/*`: FrilSub first offers access to only the current page's origin. Since Chrome may hide a cross-origin subtitle request until the subtitle host is authorized, the popup also offers a separate, optional grant for all HTTP and HTTPS sites before detection. That broader grant is never requested at installation and requires a separate user click. It allows FrilSub to inspect subtitle-related request metadata across web origins and to fetch a selected registered subtitle URL. Chrome restricted pages and sites denying direct requests cannot be supported.
 
 FrilSub does not request `downloads`, `clipboardWrite`, `clipboardRead`, `activeTab`, `scripting`, `cookies`, `history`, `debugger`, `webRequestBlocking` or `unlimitedStorage`. Download uses a temporary Blob URL and anchor click; copy uses the clipboard after an explicit click.
 
 ## User controls and retention
 
-Users grant or revoke site access using FrilSub's prompt and Chrome's extension site access settings. Revoking access stops future observation/fetches for that origin. Tab data is removed on navigation or tab close; no subtitle data is kept in persistent extension storage. A browser restart clears session storage. Copies and files saved by a user remain under the user's control.
+Users grant site access using FrilSub's prompt and can revoke it in Chrome's extension site access settings. Revoking access stops future observation/fetches for the affected origin; already detected metadata remains in session storage until that tab navigates or closes, or the browser session ends. No subtitle data is kept in persistent extension storage. Copies and files saved by a user remain under the user's control.
 
 ## Contact
 

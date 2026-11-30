@@ -4,21 +4,21 @@
 
 - Name: FrilSub
 - Short description (under 132 characters): Automatically detect, extract, and view subtitles from web videos.
-- Detailed description: FrilSub detects likely subtitle requests from sites you authorize. Select a detected item to view the original response, copy its original text, or download the original file. Subtitle data is fetched only after your action and stays in your browser. No subtitle parsing, translation, video downloads, accounts, analytics or backend are provided. Detection depends on the site's delivery method and Chrome site access; not every site or cross-origin subtitle host is supported.
+- Detailed description: FrilSub detects likely subtitle requests from sites you authorize. Select a detected item to view the original response, copy its original text, or download the original file. Subtitle data is fetched only after your action and stays in your browser. You can grant access only to the current site or separately opt in to access across HTTP and HTTPS sites to detect cross-origin subtitle hosts. No subtitle parsing, translation, video downloads, accounts, analytics or backend are provided. Detection depends on the site's delivery method and Chrome site access; not every site is supported.
 - Single purpose: Detect subtitle responses on a user-authorized page and provide local preview, copy and original download.
 
 ## 한국어
 
 - 이름: FrilSub
 - 간단한 설명: 웹 동영상의 자막을 자동으로 감지하고 추출하여 확인합니다.
-- 상세 설명: 접근을 허용한 웹사이트의 자막 요청을 감지합니다. 항목을 선택해 원본 응답을 확인하고 원본 텍스트를 복사하거나 원본 파일을 다운로드할 수 있습니다. 사용자가 동작을 선택한 경우에만 자막을 가져오며 브라우저 안에서 처리합니다. 자막 파싱, 번역, 영상 다운로드, 계정, 분석 또는 백엔드는 제공하지 않습니다. 감지 여부는 사이트 제공 방식과 Chrome 사이트 권한에 따라 달라지며 모든 사이트나 교차 출처 자막 호스트를 지원하지 않습니다.
+- 상세 설명: 접근을 허용한 웹사이트의 자막 요청을 감지합니다. 항목을 선택해 원본 응답을 확인하고 원본 텍스트를 복사하거나 원본 파일을 다운로드할 수 있습니다. 사용자가 동작을 선택한 경우에만 자막을 가져오며 브라우저 안에서 처리합니다. 현재 사이트 접근만 허용하거나, 교차 출처 자막 감지를 위해 HTTP 및 HTTPS 사이트 전체 접근을 별도로 선택할 수 있습니다. 자막 파싱, 번역, 영상 다운로드, 계정, 분석 또는 백엔드는 제공하지 않습니다. 감지 여부는 사이트 제공 방식과 Chrome 사이트 권한에 따라 달라지며 모든 사이트를 지원하지 않습니다.
 - 단일 목적: 사용자가 허용한 페이지에서 자막 응답을 감지하고 로컬 미리보기, 복사 및 원본 다운로드를 제공합니다.
 
 ## 日本語
 
 - 名前: FrilSub
 - 短い説明: ウェブ動画の字幕を自動検出、抽出して表示します。
-- 詳細説明: アクセスを許可したサイトの字幕リクエストを検出します。項目を選択すると元のレスポンスを表示し、元のテキストをコピーするか元ファイルをダウンロードできます。字幕データの取得はユーザー操作後に限り、ブラウザー内で処理します。字幕解析、翻訳、動画ダウンロード、アカウント、分析、バックエンドは提供しません。検出可否はサイトの配信方式と Chrome のサイトアクセス権限によって異なり、すべてのサイトやクロスオリジン字幕ホストに対応するものではありません。
+- 詳細説明: アクセスを許可したサイトの字幕リクエストを検出します。項目を選択すると元のレスポンスを表示し、元のテキストをコピーするか元ファイルをダウンロードできます。字幕データの取得はユーザー操作後に限り、ブラウザー内で処理します。現在のサイトだけを許可するか、クロスオリジン字幕ホストの検出に HTTP および HTTPS サイト全体へのアクセスを別途選択できます。字幕解析、翻訳、動画ダウンロード、アカウント、分析、バックエンドは提供しません。検出可否はサイトの配信方式と Chrome のサイトアクセス権限によって異なり、すべてのサイトに対応するものではありません。
 - 単一の目的: ユーザーが許可したページで字幕レスポンスを検出し、ローカルでの表示、コピー、元データのダウンロードを提供します。
 
 ## Permission justifications
@@ -28,7 +28,7 @@
 | `webRequest` | Read authorized request URLs and response Content-Type headers to identify likely subtitle resources. It does not expose or collect response bodies. |
 | `storage` | Keep only a tab-keyed list of detected subtitle URLs and minimal display metadata in `storage.session`, allowing the list to survive service worker restarts. |
 | `tabs` | Read the active tab URL to prompt for only that site's optional origin and clear tab-scoped state on navigation/close. |
-| Optional `<all_urls>` host access | Allow users to grant site and subtitle CDN origins only when needed. It is not requested as a required install-time host permission. Cross-origin hosts need their own access. |
+| Optional `http://*/*` and `https://*/*` host access | Request the current page origin first. Users can separately opt in to access across HTTP and HTTPS sites so the extension can observe cross-origin subtitle requests before their destination host is known. This broad access is never required at installation. |
 
 No downloads or clipboard permission is requested. Download uses a Blob URL and anchor; clipboard access follows a user click. No external server, analytics or tracking destination is used. The only content request goes to the selected subtitle URL.
 

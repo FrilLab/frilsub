@@ -42,6 +42,18 @@ describe("subtitle detection", () => {
     expect(detectSubtitle("https://site.example/captions.json")?.format).toBe(
       "json",
     );
+    expect(
+      detectSubtitle(
+        "https://site.example/health",
+        "text/plain; charset=utf-8",
+      ),
+    ).toBeNull();
+    expect(
+      detectSubtitle(
+        "https://site.example/timedtext",
+        "text/plain; charset=utf-8",
+      )?.format,
+    ).toBe("unknown");
   });
   it("does not treat arbitrary endpoints or non-HTTP URLs as subtitles", () => {
     expect(detectSubtitle("https://site.example/api?format=json")).toBeNull();

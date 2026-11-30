@@ -11,6 +11,13 @@
     "message": "このサイトの字幕リクエストを検出するには、サイトへのアクセスを許可してください。"
   },
   "grantPermission": { "message": "サイトへのアクセスを許可" },
+  "crossSitePermissionInfo": {
+    "message": "字幕ファイルは別のサイトから配信されることがあります。クロスサイト検出には、すべての HTTP および HTTPS サイトへの任意のアクセス許可が必要です。"
+  },
+  "crossSitePermission": { "message": "クロスサイト字幕を許可" },
+  "crossSitePermissionDenied": {
+    "message": "クロスサイトへのアクセスは許可されませんでした。"
+  },
   "permissionDenied": {
     "message": "サイトへのアクセスが許可されませんでした。"
   },

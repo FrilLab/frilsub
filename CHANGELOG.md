@@ -6,7 +6,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 - Offer optional all-HTTP/HTTPS host access for cross-origin subtitle detection before a subtitle host is known.
 - Ignore stale subtitle fetch completions after the user changes the selection, and do not classify generic `text/plain` responses as subtitles.
-- Update WXT and Vitest dependencies to patched versions; the current lockfile reports no known vulnerabilities with `pnpm audit`.
+- Update WXT, Vitest, TypeScript, Chrome types, Lucide and GitHub Actions dependencies; the current lockfile reports no known vulnerabilities with `pnpm audit`.
 
 ## [1.0.0] - 2026-11-30
 

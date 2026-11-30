@@ -1,10 +1,16 @@
+import { setTabBadge } from "../lib/badge";
+import {
+  addSite,
+  canCapture,
+  getDetectionSettings,
+  saveDetectionSettings,
+} from "../lib/detection-state";
 import { isExtensionMessage } from "../lib/messaging";
 import {
-  type CaptureScope,
   hasHostAccess,
   isReplayable,
   isSafeSubtitleMime,
-  matchesScope,
+  originPattern,
   webOrigin,
 } from "../lib/permissions";
 import {
@@ -17,7 +23,6 @@ import { detectSubtitle } from "../lib/subtitles/detector";
 import { fetchSubtitle } from "../lib/subtitles/fetcher";
 import type { ExtensionMessage } from "../types/subtitle";
 
-const SCOPE_KEY = "captureScope";
 const MAX_IN_FLIGHT = 2;
 const requests = new Map<AbortController, number>();
 let queue: Promise<void> = Promise.resolve();
@@ -38,11 +43,6 @@ function serial<T>(operation: () => Promise<T>): Promise<T> {
   return next;
 }
 
-async function scope(): Promise<CaptureScope | undefined> {
-  const data = await chrome.storage.session.get(SCOPE_KEY);
-  return data[SCOPE_KEY] as CaptureScope | undefined;
-}
-
 function invalidate(tabId?: number) {
   sequence += 1;
   if (tabId === undefined) {
@@ -55,26 +55,49 @@ function invalidate(tabId?: number) {
 }
 
 async function resetCapture() {
-  const previous = await scope();
-  if (previous) await clearTab(previous.tabId);
   const data = await chrome.storage.session.get(null);
-  const keys = Object.keys(data).filter(
-    (key) => key === SCOPE_KEY || /^tab:\d+$/.test(key),
-  );
-  if (keys.length) await chrome.storage.session.remove(keys);
+  const keys = Object.keys(data).filter((key) => /^tab:\d+$/.test(key));
+  await chrome.storage.session.remove([...keys, "captureScope"]);
+  await Promise.all(keys.map((key) => setTabBadge(Number(key.slice(4)), 0)));
 }
 
-async function authorizedScope(tabId: number) {
-  const current = await scope();
-  if (!current || current.tabId !== tabId) return undefined;
+async function authorizedOrigin(tabId: number): Promise<string | undefined> {
+  const settings = await getDetectionSettings();
+  if (!settings.enabled) return undefined;
   const tab = await chrome.tabs.get(tabId);
+  const origin = webOrigin(tab.url);
   if (
-    webOrigin(tab.url) !== current.origin ||
-    (tab.pendingUrl && webOrigin(tab.pendingUrl) !== current.origin) ||
-    !(await hasHostAccess(current.origin))
+    !origin ||
+    !canCapture(settings, origin) ||
+    (tab.pendingUrl && webOrigin(tab.pendingUrl) !== origin) ||
+    !(await hasHostAccess(origin))
   )
     return undefined;
-  return current;
+  return origin;
+}
+
+async function stateFor(tabId: number) {
+  const settings = await getDetectionSettings();
+  const tab = await chrome.tabs.get(tabId);
+  const origin = webOrigin(tab.url);
+  const granted = !!origin && (await hasHostAccess(origin));
+  const allowed = !!origin && settings.sites.includes(origin);
+  const subtitles =
+    settings.enabled && granted && allowed
+      ? (await getTabSubtitles(tabId)).filter(
+          (entry) => entry.pageOrigin === origin,
+        )
+      : [];
+  await setTabBadge(tabId, subtitles.length);
+  return {
+    ok: true,
+    enabled: settings.enabled,
+    allowed,
+    granted,
+    origin,
+    pattern: originPattern(tab.url),
+    subtitles,
+  };
 }
 
 export default defineBackground(() => {
@@ -94,15 +117,10 @@ export default defineBackground(() => {
       if (!candidate || !webOrigin(details.url)) return;
       const observedRevision = revisionFor(details.tabId);
       void serial(async () => {
-        const current = await authorizedScope(details.tabId);
+        const origin = await authorizedOrigin(details.tabId);
         if (
-          !current ||
-          !matchesScope(
-            current,
-            details.tabId,
-            current.origin,
-            details.initiator,
-          ) ||
+          !origin ||
+          webOrigin(details.initiator) !== origin ||
           !(await hasHostAccess(details.url)) ||
           observedRevision !== revisionFor(details.tabId)
         )
@@ -114,11 +132,14 @@ export default defineBackground(() => {
           format: candidate.format,
           contentType,
           detectedAt: Date.now(),
+          pageOrigin: origin,
         });
-        if (added)
-          void chrome.runtime
-            .sendMessage({ type: "SUBTITLE_ADDED", tabId: details.tabId })
-            .catch(() => undefined);
+        if (added) {
+          await setTabBadge(
+            details.tabId,
+            (await getTabSubtitles(details.tabId)).length,
+          );
+        }
       }).catch(() => undefined);
     },
     { urls: ["http://*/*", "https://*/*"] },
@@ -130,28 +151,23 @@ export default defineBackground(() => {
     invalidate(tabId);
     void serial(async () => {
       await clearTab(tabId);
-      const current = await scope();
-      if (
-        current?.tabId === tabId &&
-        changeInfo.url &&
-        webOrigin(changeInfo.url) !== current.origin
-      )
-        await chrome.storage.session.remove(SCOPE_KEY);
+      await setTabBadge(tabId, 0);
     }).catch(() => undefined);
   });
   chrome.tabs.onRemoved.addListener((tabId) => {
     invalidate(tabId);
     void serial(async () => {
       await clearTab(tabId);
-      if ((await scope())?.tabId === tabId)
-        await chrome.storage.session.remove(SCOPE_KEY);
       tabRevisions.delete(tabId);
     }).catch(() => undefined);
   });
   chrome.permissions.onRemoved.addListener(() => {
     invalidate();
     // Conservative: any revocation clears capture state and signed URLs.
-    void serial(resetCapture).catch(() => undefined);
+    void serial(async () => {
+      await saveDetectionSettings({ enabled: false, sites: [] });
+      await resetCapture();
+    }).catch(() => undefined);
   });
 
   chrome.runtime.onMessage.addListener(
@@ -179,40 +195,56 @@ export default defineBackground(() => {
 async function handle(
   message: ExtensionMessage,
 ): Promise<Record<string, unknown>> {
-  if (message.type === "GET_PERMISSION") {
+  if (message.type === "GET_STATE")
+    return serial(() => stateFor(message.tabId));
+  if (message.type === "SET_ENABLED") {
+    if (!message.enabled) invalidate();
     return serial(async () => {
-      const tab = await chrome.tabs.get(message.tabId);
-      const origin = webOrigin(tab.url);
-      const granted = !!origin && (await hasHostAccess(origin));
-      if (granted && origin && tab.active && !tab.pendingUrl) {
-        const current = await scope();
-        if (current?.tabId !== message.tabId || current.origin !== origin) {
-          invalidate();
-          await resetCapture();
-          await chrome.storage.session.set({
-            [SCOPE_KEY]: { tabId: message.tabId, origin },
-          });
-        }
+      let settings = await getDetectionSettings();
+      settings = { ...settings, enabled: message.enabled };
+      if (message.enabled) {
+        const tab = await chrome.tabs.get(message.tabId);
+        const origin = webOrigin(tab.url);
+        if (
+          tab.active &&
+          origin &&
+          !tab.pendingUrl &&
+          (await hasHostAccess(origin))
+        )
+          settings = addSite(settings, origin);
       }
-      return { ok: true, granted };
+      await saveDetectionSettings(settings);
+      if (!message.enabled) await resetCapture();
+      return stateFor(message.tabId);
     });
   }
-  if (message.type === "GET_SUBTITLES") {
-    return serial(async () => ({
-      ok: true,
-      subtitles: (await authorizedScope(message.tabId))
-        ? await getTabSubtitles(message.tabId)
-        : [],
-    }));
+  if (message.type === "ENABLE_SITE") {
+    return serial(async () => {
+      const settings = await getDetectionSettings();
+      const tab = await chrome.tabs.get(message.tabId);
+      const origin = webOrigin(tab.url);
+      if (
+        !settings.enabled ||
+        !tab.active ||
+        !origin ||
+        origin !== message.origin ||
+        tab.pendingUrl ||
+        !(await hasHostAccess(origin))
+      )
+        throw new Error("permissionDenied");
+      await saveDetectionSettings(addSite(settings, origin));
+      return stateFor(message.tabId);
+    });
   }
   const controller = new AbortController();
   const requestRevision = revisionFor(message.tabId);
   try {
     const entry = await serial(async () => {
-      if (!(await authorizedScope(message.tabId)))
-        throw new Error("permissionDenied");
+      const origin = await authorizedOrigin(message.tabId);
+      if (!origin) throw new Error("permissionDenied");
       const item = await findSubtitle(message.tabId, message.id);
-      if (!item || !webOrigin(item.url)) throw new Error("subtitleUnavailable");
+      if (!item || item.pageOrigin !== origin || !webOrigin(item.url))
+        throw new Error("subtitleUnavailable");
       if (!(await hasHostAccess(item.url))) throw new Error("permissionDenied");
       if (requestRevision !== revisionFor(message.tabId))
         throw new Error("subtitleUnavailable");
@@ -230,7 +262,7 @@ async function handle(
       if (
         controller.signal.aborted ||
         requestRevision !== revisionFor(message.tabId) ||
-        !(await authorizedScope(message.tabId)) ||
+        (await authorizedOrigin(message.tabId)) !== entry.pageOrigin ||
         !(await hasHostAccess(entry.url)) ||
         !(await findSubtitle(message.tabId, message.id))
       )

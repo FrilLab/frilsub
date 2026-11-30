@@ -14,7 +14,7 @@
     "message": "Site access is unavailable on this page."
   },
   "loading": { "message": "Loading subtitle…" },
-  "copy": { "message": "Copy original content" },
+  "copy": { "message": "Copy extracted text" },
   "copySuccess": { "message": "Copied to clipboard." },
   "copyFailed": { "message": "Could not copy subtitle content." },
   "download": { "message": "Download" },
@@ -37,7 +37,7 @@
     "message": "The subtitle server is temporarily limiting requests."
   },
   "http500": { "message": "The subtitle server returned an error." },
-  "previewLabel": { "message": "Original subtitle content" },
+  "previewLabel": { "message": "Extracted subtitle text" },
   "detectionOn": { "message": "ON" },
   "detectionOff": { "message": "OFF" },
   "detectionToggle": { "message": "Subtitle detection" },
@@ -50,5 +50,8 @@
   "activationDisclosure": {
     "message": "Chrome requests access to all websites for subtitle servers. Detection is limited to sites you turn on."
   },
-  "pauseAll": { "message": "Pause all sites" }
+  "pauseAll": { "message": "Pause all sites" },
+  "parseUnavailable": {
+    "message": "No readable text could be extracted. The original file is still available."
+  }
 }

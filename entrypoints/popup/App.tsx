@@ -7,6 +7,7 @@ import { Separator } from "../../components/ui/separator";
 import { Switch } from "../../components/ui/switch";
 import { HOST_ACCESS } from "../../lib/activation";
 import { countCodePoints } from "../../lib/subtitles/detector";
+import { parseSubtitle, textFilename } from "../../lib/subtitles/parser";
 import type { SubtitleContent, SubtitleEntry } from "../../types/subtitle";
 
 type Reply<T> = ({ ok: true } & T) | { ok: false; error?: string };
@@ -44,7 +45,7 @@ export default function App() {
   const [tabId, setTabId] = useState<number | null>(null);
   const [items, setItems] = useState<SubtitleEntry[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [content, setContent] = useState<SubtitleContent | null>(null);
+  const [plainText, setPlainText] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [state, setState] = useState<DetectionState | null>(null);
@@ -59,7 +60,7 @@ export default function App() {
     selectionRequestId.current += 1;
     selectedRef.current = null;
     setSelected(null);
-    setContent(null);
+    setPlainText(null);
     setItems([]);
     setLoading(false);
     setBusyId(null);
@@ -204,15 +205,19 @@ export default function App() {
   };
 
   const selectEntry = async (entry: SubtitleEntry) => {
-    if (selected === entry.id && content) return;
+    if (selected === entry.id && plainText) return;
     const requestId = ++selectionRequestId.current;
     selectedRef.current = entry.id;
     setSelected(entry.id);
-    setContent(null);
+    setPlainText(null);
     setLoading(true);
     try {
       const fetched = await fetchEntry(entry);
-      if (requestId === selectionRequestId.current) setContent(fetched);
+      if (requestId === selectionRequestId.current) {
+        const parsed = parseSubtitle(fetched.text, entry.format);
+        setPlainText(parsed);
+        if (parsed === null) toast.error(message("parseUnavailable"));
+      }
     } catch (error) {
       if (requestId === selectionRequestId.current)
         toast.error(localizedError(error));
@@ -221,24 +226,37 @@ export default function App() {
     }
   };
 
-  const downloadEntry = async (entry: SubtitleEntry) => {
+  const downloadEntry = async (
+    entry: SubtitleEntry,
+    mode: "original" | "text",
+  ) => {
     if (tabId === null) return;
     setBusyId(entry.id);
     const revision = accessRevision.current;
     try {
       const fetched = await fetchEntry(entry);
       if (revision !== accessRevision.current) return;
-      const raw = atob(fetched.base64);
-      const bytes = Uint8Array.from(raw, (character) =>
-        character.charCodeAt(0),
-      );
-      const blob = new Blob([bytes], {
-        type: fetched.contentType || "application/octet-stream",
-      });
+      let blob: Blob;
+      let filename = fetched.filename;
+      if (mode === "text") {
+        const parsed = parseSubtitle(fetched.text, entry.format);
+        if (parsed === null) {
+          toast.error(message("parseUnavailable"));
+          return;
+        }
+        blob = new Blob([parsed], { type: "text/plain;charset=utf-8" });
+        filename = textFilename(filename);
+      } else {
+        const raw = atob(fetched.base64);
+        const bytes = Uint8Array.from(raw, (character) =>
+          character.charCodeAt(0),
+        );
+        blob = new Blob([bytes], { type: "application/octet-stream" });
+      }
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = objectUrl;
-      anchor.download = fetched.filename;
+      anchor.download = filename;
       anchor.style.display = "none";
       document.body.append(anchor);
       anchor.click();
@@ -256,9 +274,9 @@ export default function App() {
   };
 
   const copy = async () => {
-    if (!content) return;
+    if (!plainText) return;
     try {
-      await navigator.clipboard.writeText(content.text);
+      await navigator.clipboard.writeText(plainText);
       toast.success(message("copySuccess"));
     } catch {
       toast.error(message("copyFailed"));
@@ -269,7 +287,15 @@ export default function App() {
   return (
     <main className="popup">
       <header className="header">
-        <strong>FrilSub</strong>
+        <a
+          href="https://frillab.com"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="FrilLab"
+          className="inline-flex items-center"
+        >
+          <img src="/frilsub.svg" alt="FrilSub" className="h-6 w-auto" />
+        </a>
         <div className="flex items-center gap-2">
           <span>{message(active ? "detectionOn" : "detectionOff")}</span>
           <Switch
@@ -315,20 +341,18 @@ export default function App() {
             selectedId={selected}
             busyId={busyId}
             onSelect={(entry) => void selectEntry(entry)}
-            onDownload={(entry) => void downloadEntry(entry)}
+            onDownload={(entry, mode) => void downloadEntry(entry, mode)}
           />
           <Separator />
           <SubtitlePreview
-            text={content?.text ?? ""}
+            text={plainText ?? ""}
             loading={loading}
             onCopy={() => void copy()}
           />
           <div className="character-count">
             {message(
               "characterCount",
-              new Intl.NumberFormat().format(
-                countCodePoints(content?.text ?? ""),
-              ),
+              new Intl.NumberFormat().format(countCodePoints(plainText ?? "")),
             )}
           </div>
         </>

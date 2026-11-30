@@ -184,7 +184,6 @@ const capture = createCaptureListener((details): undefined => {
       );
     }
   }).catch(() => undefined);
-
 });
 
 export default defineBackground(() => {

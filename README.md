@@ -8,6 +8,8 @@ FrilSub is a Chrome extension that detects subtitle network responses on a page 
 
 Compatibility depends on the site's delivery method and browser permissions. You can grant access to the current site, or separately opt in to access across HTTP and HTTPS sites so cross-origin subtitle requests can be detected before their host is known. Some sites restrict direct browser requests; FrilSub does not bypass those restrictions. YouTube timedtext URLs are recognized by the detector, but no YouTube compatibility claim is made without site-specific verification.
 
+[Supported subtitle candidate formats and limits](docs/SUBTITLE_FORMATS.md)
+
 ## Install from source
 
 Requirements: Node.js 22 or newer and pnpm 12.21.0.

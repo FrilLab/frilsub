@@ -1,32 +1,11 @@
 import type { SubtitleFormat } from "../../types/subtitle";
-import { isSafeSubtitleMime } from "../permissions";
-
-const extensionFormat: Record<string, SubtitleFormat> = {
-  srt: "srt",
-  vtt: "vtt",
-  ttml: "ttml",
-  dfxp: "dfxp",
-  ass: "ass",
-  ssa: "ssa",
-  json: "json",
-  xml: "xml",
-};
-const contentFormat: Record<string, SubtitleFormat> = {
-  "application/x-subrip": "srt",
-  "text/srt": "srt",
-  "application/srt": "srt",
-  "text/vtt": "vtt",
-  "application/vtt": "vtt",
-  "application/ttml+xml": "ttml",
-  "application/dfxp+xml": "dfxp",
-  "text/x-ssa": "ssa",
-  "text/x-ass": "ass",
-  "application/ass": "ass",
-  "application/json": "json",
-  "text/json": "json",
-  "application/xml": "xml",
-  "text/xml": "xml",
-};
+import {
+  contentFormat,
+  extensionFormat,
+  isSafeSubtitleMime,
+  lookupFormat,
+  mimeType,
+} from "./formats";
 
 export function detectSubtitle(
   urlString: string,
@@ -42,7 +21,7 @@ export function detectSubtitle(
   if (url.href.length > 8192) return null;
   const path = url.pathname.toLowerCase();
   const ext = path.match(/\.([a-z0-9]+)$/)?.[1];
-  const type = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  const type = mimeType(contentType);
   // A caption-related name is only a hint, never evidence of a subtitle.
   if (!isSafeSubtitleMime(contentType)) return null;
   if (
@@ -60,33 +39,31 @@ export function detectSubtitle(
   const youtubeTimedText =
     /(?:^|\.)youtube\.com$/i.test(url.hostname) &&
     url.pathname.toLowerCase() === "/api/timedtext";
-  const jsonOrXml = ext === "json" || ext === "xml";
-  let format =
-    ext &&
-    Object.hasOwn(extensionFormat, ext) &&
-    (!jsonOrXml || knownEndpoint || youtubeTimedText)
-      ? extensionFormat[ext]
-      : undefined;
+  const endpointEvidence = knownEndpoint || youtubeTimedText;
+  const byExtension = ext ? lookupFormat(extensionFormat, ext) : undefined;
+  const byMime = lookupFormat(contentFormat, type);
+  const generic = (format?: SubtitleFormat) =>
+    format === "json" || format === "xml";
 
-  if (
-    !format &&
-    type &&
-    Object.hasOwn(contentFormat, type) &&
-    !["application/json", "text/json", "application/xml", "text/xml"].includes(
-      type,
-    )
-  )
-    format = contentFormat[type];
-  if (!format && (youtubeTimedText || knownEndpoint)) {
-    if (/[?&](?:fmt|format)=json3\b/i.test(url.search)) format = "json";
-    else if (/[?&](?:fmt|format)=(?:srv\d?|ttml|xml)\b/i.test(url.search))
-      format = "xml";
-    else if (/[?&](?:fmt|format)=(?:vtt|webvtt)\b/i.test(url.search))
-      format = "vtt";
-    else if (type.includes("json") && knownEndpoint) format = "json";
-    else if (type.includes("xml") && knownEndpoint) format = "xml";
-    else if (timedTextEndpoint) format = "unknown";
+  // Only interpret format parameters on caption-related paths.
+  const parameter = (
+    url.searchParams.get("fmt") ??
+    url.searchParams.get("format") ??
+    ""
+  ).toLowerCase();
+  const byParameter = lookupFormat(extensionFormat, parameter);
+  let format =
+    byExtension && (!generic(byExtension) || endpointEvidence)
+      ? byExtension
+      : undefined;
+  if (!format && endpointEvidence) {
+    if (parameter === "webvtt") format = "vtt";
+    else if (parameter === "srv") format = "xml";
+    else if (byParameter) format = byParameter;
   }
+  if (!format && byMime && (!generic(byMime) || endpointEvidence))
+    format = byMime;
+  if (!format && timedTextEndpoint) format = "unknown";
   if (!format) return null;
   const lastSegment = url.pathname.split("/").filter(Boolean).at(-1);
   const name =
@@ -118,8 +95,7 @@ export function filenameFor(
       .slice(0, 100) || "subtitle";
   const existingExt = safe.match(/\.([a-z0-9]{1,8})$/i)?.[1]?.toLowerCase();
   if (existingExt && Object.hasOwn(extensionFormat, existingExt)) return safe;
-  const byType =
-    contentFormat[contentType.split(";")[0]?.trim().toLowerCase() ?? ""];
+  const byType = lookupFormat(contentFormat, mimeType(contentType));
   const ext = format === "unknown" ? byType : format;
   return `${safe}.${ext === "unknown" ? "txt" : (ext ?? "bin")}`;
 }

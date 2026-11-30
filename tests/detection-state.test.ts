@@ -28,13 +28,13 @@ describe("session detection policy", () => {
   it("uses a blank badge for an empty tab and validates control messages", () => {
     expect(badgeText(0)).toBe("");
     expect(badgeText(12)).toBe("12");
-    expect(
-      isExtensionMessage({ type: "STOP_DETECTION", tabId: 1 }),
-    ).toBe(true);
-    expect(
-      isExtensionMessage({ type: "BEGIN_ACTIVATION", tabId: 1 }),
-    ).toBe(false);
-    expect(isExtensionMessage({ type: "CANCEL_ACTIVATION", tabId: 1 })).toBe(false);
+    expect(isExtensionMessage({ type: "STOP_DETECTION", tabId: 1 })).toBe(true);
+    expect(isExtensionMessage({ type: "BEGIN_ACTIVATION", tabId: 1 })).toBe(
+      false,
+    );
+    expect(isExtensionMessage({ type: "CANCEL_ACTIVATION", tabId: 1 })).toBe(
+      false,
+    );
   });
   it("bounds pending consent to the exact origin, tab and time", () => {
     const intent = {

@@ -1,7 +1,7 @@
 import {
   ACTIVATION_KEY,
-  hasCrossSiteAccess,
   HOST_ACCESS,
+  hasCrossSiteAccess,
   validActivation,
 } from "../lib/activation";
 import { setTabBadge } from "../lib/badge";
@@ -62,7 +62,11 @@ function invalidate(tabId?: number) {
 async function resetCapture() {
   const data = await chrome.storage.session.get(null);
   const keys = Object.keys(data).filter((key) => /^tab:\d+$/.test(key));
-  await chrome.storage.session.remove([...keys, "captureScope", ACTIVATION_KEY]);
+  await chrome.storage.session.remove([
+    ...keys,
+    "captureScope",
+    ACTIVATION_KEY,
+  ]);
   await Promise.all(keys.map((key) => setTabBadge(Number(key.slice(4)), 0)));
 }
 
@@ -206,7 +210,10 @@ export default defineBackground(() => {
   chrome.permissions.onAdded.addListener((permission) => {
     if (
       permission.origins?.some(
-        (origin) => HOST_ACCESS.includes(origin) || origin === "<all_urls>",
+        (origin) =>
+          HOST_ACCESS.includes(origin) ||
+          origin === "<all_urls>" ||
+          origin === "*://*/*",
       )
     )
       void serial(completeActivation).catch(() => undefined);

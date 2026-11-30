@@ -6,13 +6,15 @@
   "subtitleCount": { "message": "Subtitles: $1" },
   "characterCount": { "message": "$1 characters" },
   "emptyTitle": { "message": "No subtitles detected." },
-  "emptyBody": { "message": "Play a video with subtitles enabled." },
+  "emptyBody": {
+    "message": "Play a video with subtitles enabled, or reload the page."
+  },
   "permissionRequired": {
-    "message": "Allow access to this site to detect subtitle requests."
+    "message": "Enable this site for automatic detection during this browser session."
   },
   "grantPermission": { "message": "Grant site access" },
   "crossSitePermissionInfo": {
-    "message": "Subtitle files may come from another site. Optional access to all HTTP and HTTPS sites enables cross-site detection."
+    "message": "Subtitle files may come from another site. Optional all-site access enables cross-site requests, but only enabled sites are monitored."
   },
   "crossSitePermission": { "message": "Allow cross-site subtitles" },
   "crossSitePermissionDenied": {
@@ -46,5 +48,12 @@
     "message": "The subtitle server is temporarily limiting requests."
   },
   "http500": { "message": "The subtitle server returned an error." },
-  "previewLabel": { "message": "Original subtitle content" }
+  "previewLabel": { "message": "Original subtitle content" },
+  "detectionOn": { "message": "ON" },
+  "detectionOff": { "message": "OFF" },
+  "detectionToggle": { "message": "Subtitle detection" },
+  "detectionPaused": {
+    "message": "Detection is paused. Turn it on when needed."
+  },
+  "enableSite": { "message": "Enable this site" }
 }

@@ -231,7 +231,10 @@ export function parseSubtitle(
   format: SubtitleFormat,
 ): string | null {
   if (raw.length > MAX_LENGTH) return null;
-  const text = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
+  const text = raw
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n?/g, "\n")
+    .trim();
   if (!text) return null;
   let cues: string[];
   try {
@@ -277,7 +280,10 @@ export function parseSubtitle(
   } catch {
     return null;
   }
-  const result = cues.map((cue) => cue.trim()).filter(Boolean).join("\n");
+  const result = cues
+    .map((cue) => cue.trim())
+    .filter(Boolean)
+    .join("\n");
   return result || null;
 }
 

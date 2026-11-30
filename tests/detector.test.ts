@@ -55,6 +55,30 @@ describe("subtitle detection", () => {
       )?.format,
     ).toBe("unknown");
   });
+  it("rejects caption button assets even without response headers", () => {
+    for (const path of [
+      "btn_caption.png",
+      "btn_caption_f.png",
+      "caption.svg",
+    ]) {
+      const url = `https://site.example/assets/${path}`;
+      expect(detectSubtitle(url, "image/png")).toBeNull();
+      expect(detectSubtitle(url)).toBeNull();
+      expect(detectSubtitle(url, "application/octet-stream")).toBeNull();
+    }
+    expect(
+      detectSubtitle("https://site.example/caption.js", "text/plain"),
+    ).toBeNull();
+    expect(
+      detectSubtitle("https://site.example/subtitle.vtt", "text/html"),
+    ).toBeNull();
+    expect(
+      detectSubtitle("https://site.example/caption", "text/plain"),
+    ).toBeNull();
+    expect(
+      detectSubtitle("https://caption.example/api/data", "application/json"),
+    ).toBeNull();
+  });
   it("does not treat arbitrary endpoints or non-HTTP URLs as subtitles", () => {
     expect(detectSubtitle("https://site.example/api?format=json")).toBeNull();
     expect(detectSubtitle("file:///tmp/a.srt")).toBeNull();

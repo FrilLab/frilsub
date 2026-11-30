@@ -4,7 +4,11 @@ import {
   hasCrossSiteAccess,
   validActivation,
 } from "../lib/activation";
-import { setTabBadge } from "../lib/badge";
+import { setTabAppearance } from "../lib/badge";
+import {
+  createCaptureListener,
+  releaseUnpairedCaptureAccess,
+} from "../lib/capture-listener";
 import {
   addSite,
   canCapture,
@@ -59,20 +63,22 @@ function invalidate(tabId?: number) {
   }
 }
 
-async function resetCapture() {
+async function resetCapture(clearActivation = true) {
   const data = await chrome.storage.session.get(null);
   const keys = Object.keys(data).filter((key) => /^tab:\d+$/.test(key));
   await chrome.storage.session.remove([
     ...keys,
     "captureScope",
-    ACTIVATION_KEY,
+    ...(clearActivation ? [ACTIVATION_KEY] : []),
   ]);
-  await Promise.all(keys.map((key) => setTabBadge(Number(key.slice(4)), 0)));
+  await Promise.all(
+    keys.map((key) => setTabAppearance(Number(key.slice(4)), false, 0)),
+  );
 }
 
 async function authorizedOrigin(tabId: number): Promise<string | undefined> {
   const settings = await getDetectionSettings();
-  if (!settings.enabled) return undefined;
+  if (!settings.enabled || !(await hasCrossSiteAccess())) return undefined;
   const tab = await chrome.tabs.get(tabId);
   const origin = webOrigin(tab.url);
   if (
@@ -101,7 +107,7 @@ async function completeActivation() {
     if (pending) await chrome.storage.session.remove(ACTIVATION_KEY);
     return;
   }
-  if (!(await hasCrossSiteAccess())) return;
+  if (!(await capture.sync())) return;
   const tab = await chrome.tabs.get(pending.tabId).catch(() => undefined);
   if (
     !tab?.active ||
@@ -117,6 +123,7 @@ async function completeActivation() {
     addSite({ ...settings, enabled: true }, pending.origin),
   );
   await chrome.storage.session.remove(ACTIVATION_KEY);
+  await refreshAllActions();
 }
 
 async function stateFor(tabId: number) {
@@ -124,15 +131,19 @@ async function stateFor(tabId: number) {
   const tab = await chrome.tabs.get(tabId);
   const origin = webOrigin(tab.url);
   const crossSiteGranted = await hasCrossSiteAccess();
-  const granted = !!origin && (await hasHostAccess(origin));
+  const granted =
+    crossSiteGranted &&
+    !!origin &&
+    (!tab.pendingUrl || webOrigin(tab.pendingUrl) === origin) &&
+    (await hasHostAccess(origin));
   const allowed = !!origin && settings.sites.includes(origin);
-  const subtitles =
-    settings.enabled && granted && allowed
-      ? (await getTabSubtitles(tabId)).filter(
-          (entry) => entry.pageOrigin === origin,
-        )
-      : [];
-  await setTabBadge(tabId, subtitles.length);
+  const active = settings.enabled && granted && allowed;
+  const subtitles = active
+    ? (await getTabSubtitles(tabId)).filter(
+        (entry) => entry.pageOrigin === origin,
+      )
+    : [];
+  await setTabAppearance(tabId, active, subtitles.length);
   return {
     ok: true,
     enabled: settings.enabled,
@@ -144,60 +155,85 @@ async function stateFor(tabId: number) {
   };
 }
 
-export default defineBackground(() => {
-  chrome.webRequest.onHeadersReceived.addListener(
-    (details): undefined => {
-      if (
-        details.tabId < 0 ||
-        !isReplayable(details.method, details.statusCode, details.type)
-      )
-        return;
-      const contentType =
-        details.responseHeaders?.find(
-          (header) => header.name.toLowerCase() === "content-type",
-        )?.value ?? "";
-      if (!isSafeSubtitleMime(contentType)) return;
-      const candidate = detectSubtitle(details.url, contentType);
-      if (!candidate || !webOrigin(details.url)) return;
-      const observedRevision = revisionFor(details.tabId);
-      void serial(async () => {
-        const origin = await authorizedOrigin(details.tabId);
-        if (
-          !origin ||
-          webOrigin(details.initiator) !== origin ||
-          !(await hasHostAccess(details.url)) ||
-          observedRevision !== revisionFor(details.tabId)
-        )
-          return;
-        const added = await addSubtitle(details.tabId, {
-          id: crypto.randomUUID(),
-          url: details.url,
-          name: candidate.name,
-          format: candidate.format,
-          contentType,
-          detectedAt: Date.now(),
-          pageOrigin: origin,
-        });
-        if (added) {
-          await setTabBadge(
-            details.tabId,
-            (await getTabSubtitles(details.tabId)).length,
-          );
-        }
-      }).catch(() => undefined);
-    },
-    { urls: ["http://*/*", "https://*/*"] },
-    ["responseHeaders"],
+// Refresh even tabs with zero detections; those tabs have no storage entry.
+async function refreshAllActions() {
+  const tabs = await chrome.tabs.query({});
+  await Promise.all(
+    tabs.map((tab) =>
+      tab.id === undefined
+        ? Promise.resolve()
+        : stateFor(tab.id).catch(() => undefined),
+    ),
   );
+}
 
+async function reconcileCapture() {
+  if (await capture.sync()) {
+    await completeActivation();
+  } else {
+    // Preserve in-progress consent across a cold start. Never auto-enroll.
+    invalidate();
+    const settings = await getDetectionSettings();
+    if (settings.enabled || settings.sites.length)
+      await saveDetectionSettings({ enabled: false, sites: [] });
+    await resetCapture(false);
+    const pending = await chrome.storage.session.get(ACTIVATION_KEY);
+    if (!validActivation(pending[ACTIVATION_KEY]))
+      await releaseUnpairedCaptureAccess();
+  }
+  await refreshAllActions();
+}
+
+const capture = createCaptureListener((details): undefined => {
+  if (
+    details.tabId < 0 ||
+    !isReplayable(details.method, details.statusCode, details.type)
+  )
+    return;
+  const contentType =
+    details.responseHeaders?.find(
+      (header) => header.name.toLowerCase() === "content-type",
+    )?.value ?? "";
+  if (!isSafeSubtitleMime(contentType)) return;
+  const candidate = detectSubtitle(details.url, contentType);
+  if (!candidate || !webOrigin(details.url)) return;
+  const observedRevision = revisionFor(details.tabId);
+  void serial(async () => {
+    const origin = await authorizedOrigin(details.tabId);
+    if (
+      !origin ||
+      webOrigin(details.initiator) !== origin ||
+      !(await hasHostAccess(details.url)) ||
+      observedRevision !== revisionFor(details.tabId)
+    )
+      return;
+    const added = await addSubtitle(details.tabId, {
+      id: crypto.randomUUID(),
+      url: details.url,
+      name: candidate.name,
+      format: candidate.format,
+      contentType,
+      detectedAt: Date.now(),
+      pageOrigin: origin,
+    });
+    if (added) {
+      await stateFor(details.tabId);
+    }
+  }).catch(() => undefined);
+});
+
+export default defineBackground(() => {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (changeInfo.status !== "loading" && !changeInfo.url) return;
     invalidate(tabId);
     void serial(async () => {
       await clearTab(tabId);
-      await setTabBadge(tabId, 0);
       await cancelPendingForTab(tabId);
+      await stateFor(tabId);
     }).catch(() => undefined);
+  });
+  chrome.tabs.onActivated.addListener(({ tabId }) => {
+    void serial(() => stateFor(tabId)).catch(() => undefined);
   });
   chrome.tabs.onRemoved.addListener((tabId) => {
     invalidate(tabId);
@@ -209,6 +245,7 @@ export default defineBackground(() => {
   });
   chrome.permissions.onAdded.addListener((permission) => {
     if (
+      permission.permissions?.includes("webRequest") ||
       permission.origins?.some(
         (origin) =>
           HOST_ACCESS.includes(origin) ||
@@ -216,14 +253,17 @@ export default defineBackground(() => {
           origin === "*://*/*",
       )
     )
-      void serial(completeActivation).catch(() => undefined);
+      void serial(reconcileCapture).catch(() => undefined);
   });
   chrome.permissions.onRemoved.addListener(() => {
+    capture.detach();
     invalidate();
     // Conservative: any revocation clears capture state and signed URLs.
     void serial(async () => {
       await saveDetectionSettings({ enabled: false, sites: [] });
       await resetCapture();
+      await releaseUnpairedCaptureAccess();
+      await refreshAllActions();
     }).catch(() => undefined);
   });
 
@@ -247,6 +287,12 @@ export default defineBackground(() => {
       return true;
     },
   );
+
+  // Register synchronously when the optional API is available. The first
+  // response that wakes an idle worker must not wait for a permission promise.
+  capture.attach();
+  // Reconcile externally changed grants, without delaying wake-up delivery.
+  void serial(reconcileCapture).catch(() => undefined);
 });
 
 async function handle(
@@ -260,6 +306,7 @@ async function handle(
       const settings = await getDetectionSettings();
       await saveDetectionSettings({ ...settings, enabled: false });
       await resetCapture();
+      await refreshAllActions();
       return stateFor(message.tabId);
     });
   }

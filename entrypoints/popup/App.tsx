@@ -5,7 +5,7 @@ import { SubtitlePreview } from "../../components/subtitle-preview";
 import { Button } from "../../components/ui/button";
 import { Separator } from "../../components/ui/separator";
 import { Switch } from "../../components/ui/switch";
-import { HOST_ACCESS } from "../../lib/activation";
+import { CAPTURE_ACCESS } from "../../lib/activation";
 import {
   editedTextExport,
   getSessionMemo,
@@ -209,7 +209,7 @@ export default function App() {
         }) as Promise<Reply<DetectionState>>;
         const permission = state.crossSiteGranted
           ? Promise.resolve(true)
-          : chrome.permissions.request({ origins: HOST_ACCESS });
+          : chrome.permissions.request(CAPTURE_ACCESS);
         const [response, granted] = await Promise.all([intent, permission]);
         if (!granted || !response.ok) throw new Error("permissionDenied");
         const finished = (await chrome.runtime.sendMessage({

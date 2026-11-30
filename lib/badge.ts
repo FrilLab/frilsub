@@ -16,3 +16,25 @@ export async function setTabBadge(tabId: number, count: number) {
     .setBadgeText({ tabId, text: badgeText(count) })
     .catch(() => undefined);
 }
+
+export async function setTabAppearance(
+  tabId: number,
+  active: boolean,
+  count: number,
+) {
+  const path = active
+    ? { 16: "/icon/16.png", 32: "/icon/32.png" }
+    : { 16: "/icon/off-16.png", 32: "/icon/off-32.png" };
+  await Promise.all([
+    chrome.action.setIcon({ tabId, path }).catch(() => undefined),
+    chrome.action
+      .setTitle({
+        tabId,
+        title: chrome.i18n.getMessage(
+          active ? "actionTitleOn" : "actionTitleOff",
+        ),
+      })
+      .catch(() => undefined),
+    setTabBadge(tabId, active ? count : 0),
+  ]);
+}

@@ -20,6 +20,18 @@ The release captures subtitle candidates, extracts plain text locally for suppor
 
 Use the synthetic local page first. Verify detection while the popup is closed, popup refresh while open, choosing a row, safe plain-text extraction, edit/copy with a click, edited TXT encoding and original downloaded bytes/filename, manual editor text across popup closure and ON/OFF, selected row deselection without losing manual text, light and dark theme, one-click optional all-HTTP/HTTPS host permission grant/revoke (including native prompt closure and denial), CDN origin access behavior, tab isolation/navigation/close cleanup, and service worker restart. Record browser/OS versions and results before making store compatibility claims. No live production site has been claimed as verified yet.
 
+### Fresh installation regression gate
+
+- [ ] Gray toolbar icon on OFF and unenrolled/restricted pages; brand-color icon on enabled origins even with zero detections; existing yellow count on black for detections. Verify all open tabs refresh after global OFF or revocation, and after navigation/restart.
+- [ ] Incomplete grants on startup reset detection to OFF, clear capture metadata but preserve manually entered text and any valid in-flight consent; a subsequent explicit ON recovers.
+
+- [ ] Build and unzip the release ZIP, load it in a fresh Chrome profile (no previously granted hosts); OFF starts without the webRequest host-permission error.
+- [ ] Deny ON consent: no listener, no capture; grant on a later ON and immediately play/reload a captioned video without reloading the extension.
+- [ ] Let the service worker become idle, then trigger a single subtitle request on an already enabled site with the popup closed. Verify it is detected, including the first request that wakes the worker.
+- [ ] Revoke all host access while the worker is running and while it is idle; verify no subsequent capture and no new permission errors. Grant again via ON.
+
+Chrome MV3 requires synchronous listener registration on worker startup. The webRequest API permission is optional and requested together with the optional host grant. If Chrome exposes the API at startup, register synchronously, then reconcile permissions. After external host revocation, release the orphaned optional API permission. Test this in real Chrome, including upgrade from a prior version with mandatory webRequest and host revocation while idle: API exposure and host permissions may temporarily differ, and browser-reported registration errors are not proven absent by mocks. These are release-blocking checks. No experimental asynchronous-listener manifest option is used.
+
 ## Previous browser smoke result (before one-click activation)
 
 An isolated Playwright Chromium profile loaded the unpacked extension and rendered the popup (`Subtitles: 0`). Clicking **Grant site access** opened Chrome's native localhost permission prompt. The automated environment denied macOS keystroke control, so the prompt was left unresolved; the page-scoped and new cross-site permission grants, detection, preview, copy, download, revocation, cross-origin and service-worker-restart behavior remain unverified in-browser. The user-facing page permission flow reached Chrome's native approval UI.

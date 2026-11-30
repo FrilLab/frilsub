@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { setTabBadge } from "../lib/badge";
+import { setTabAppearance, setTabBadge } from "../lib/badge";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -37,6 +37,47 @@ describe("tab badge colors", () => {
     });
     expect(action.setBadgeText).toHaveBeenNthCalledWith(2, {
       tabId: 7,
+      text: "",
+    });
+  });
+});
+
+describe("tab action appearance", () => {
+  it("distinguishes ON with zero subtitles from OFF and clears stale counts", async () => {
+    const action = {
+      setIcon: vi.fn(async () => undefined),
+      setTitle: vi.fn(async () => undefined),
+      setBadgeBackgroundColor: vi.fn(async () => undefined),
+      setBadgeText: vi.fn(async () => undefined),
+    };
+    vi.stubGlobal("chrome", {
+      action,
+      i18n: { getMessage: (key: string) => key },
+    });
+    await setTabAppearance(7, true, 0);
+    await setTabAppearance(8, false, 3);
+    expect(action.setIcon).toHaveBeenNthCalledWith(1, {
+      tabId: 7,
+      path: { 16: "/icon/16.png", 32: "/icon/32.png" },
+    });
+    expect(action.setIcon).toHaveBeenNthCalledWith(2, {
+      tabId: 8,
+      path: { 16: "/icon/off-16.png", 32: "/icon/off-32.png" },
+    });
+    expect(action.setTitle).toHaveBeenNthCalledWith(1, {
+      tabId: 7,
+      title: "actionTitleOn",
+    });
+    expect(action.setTitle).toHaveBeenNthCalledWith(2, {
+      tabId: 8,
+      title: "actionTitleOff",
+    });
+    expect(action.setBadgeText).toHaveBeenNthCalledWith(1, {
+      tabId: 7,
+      text: "",
+    });
+    expect(action.setBadgeText).toHaveBeenNthCalledWith(2, {
+      tabId: 8,
       text: "",
     });
   });

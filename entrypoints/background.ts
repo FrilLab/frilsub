@@ -21,7 +21,13 @@ const SCOPE_KEY = "captureScope";
 const MAX_IN_FLIGHT = 2;
 const requests = new Map<AbortController, number>();
 let queue: Promise<void> = Promise.resolve();
-let revision = 0;
+let sequence = 0;
+let globalRevision = 0;
+const tabRevisions = new Map<number, number>();
+
+function revisionFor(tabId: number): number {
+  return Math.max(globalRevision, tabRevisions.get(tabId) ?? 0);
+}
 
 function serial<T>(operation: () => Promise<T>): Promise<T> {
   const next = queue.then(operation);
@@ -38,7 +44,11 @@ async function scope(): Promise<CaptureScope | undefined> {
 }
 
 function invalidate(tabId?: number) {
-  revision += 1;
+  sequence += 1;
+  if (tabId === undefined) {
+    globalRevision = sequence;
+    tabRevisions.clear();
+  } else tabRevisions.set(tabId, sequence);
   for (const [controller, id] of requests) {
     if (tabId === undefined || id === tabId) controller.abort();
   }
@@ -82,7 +92,7 @@ export default defineBackground(() => {
       if (!isSafeSubtitleMime(contentType)) return;
       const candidate = detectSubtitle(details.url, contentType);
       if (!candidate || !webOrigin(details.url)) return;
-      const observedRevision = revision;
+      const observedRevision = revisionFor(details.tabId);
       void serial(async () => {
         const current = await authorizedScope(details.tabId);
         if (
@@ -94,7 +104,7 @@ export default defineBackground(() => {
             details.initiator,
           ) ||
           !(await hasHostAccess(details.url)) ||
-          observedRevision !== revision
+          observedRevision !== revisionFor(details.tabId)
         )
           return;
         const added = await addSubtitle(details.tabId, {
@@ -135,6 +145,7 @@ export default defineBackground(() => {
       await clearTab(tabId);
       if ((await scope())?.tabId === tabId)
         await chrome.storage.session.remove(SCOPE_KEY);
+      tabRevisions.delete(tabId);
     }).catch(() => undefined);
   });
   chrome.permissions.onRemoved.addListener(() => {
@@ -195,7 +206,7 @@ async function handle(
     }));
   }
   const controller = new AbortController();
-  const requestRevision = revision;
+  const requestRevision = revisionFor(message.tabId);
   try {
     const entry = await serial(async () => {
       if (!(await authorizedScope(message.tabId)))
@@ -203,7 +214,8 @@ async function handle(
       const item = await findSubtitle(message.tabId, message.id);
       if (!item || !webOrigin(item.url)) throw new Error("subtitleUnavailable");
       if (!(await hasHostAccess(item.url))) throw new Error("permissionDenied");
-      if (requestRevision !== revision) throw new Error("subtitleUnavailable");
+      if (requestRevision !== revisionFor(message.tabId))
+        throw new Error("subtitleUnavailable");
       if (requests.size >= MAX_IN_FLIGHT) throw new Error("requestFailed");
       requests.set(controller, message.tabId);
       return item;
@@ -217,7 +229,7 @@ async function handle(
     return await serial(async () => {
       if (
         controller.signal.aborted ||
-        requestRevision !== revision ||
+        requestRevision !== revisionFor(message.tabId) ||
         !(await authorizedScope(message.tabId)) ||
         !(await hasHostAccess(entry.url)) ||
         !(await findSubtitle(message.tabId, message.id))

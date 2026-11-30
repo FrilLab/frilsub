@@ -19,7 +19,7 @@ describe("subtitle detection", () => {
     expect(
       detectSubtitle("https://www.youtube.com/api/timedtext?v=abc&fmt=json3")
         ?.format,
-    ).toBe("json");
+    ).toBe("json3");
     expect(
       detectSubtitle("https://captions.example/timedtext?lang=en")?.format,
     ).toBe("unknown");
@@ -55,6 +55,66 @@ describe("subtitle detection", () => {
       )?.format,
     ).toBe("unknown");
   });
+  it("detects additional dedicated subtitle file extensions", () => {
+    for (const format of [
+      "json3",
+      "srv1",
+      "srv2",
+      "srv3",
+      "smi",
+      "sami",
+      "sbv",
+      "itt",
+      "scc",
+      "mpsub",
+      "ttml",
+      "dfxp",
+      "ass",
+      "ssa",
+    ]) {
+      expect(
+        detectSubtitle(`https://cdn.example/track.${format}?lang=ko`)?.format,
+      ).toBe(format);
+      expect(
+        detectSubtitle(`https://cdn.example/track.${format}`, "text/plain")
+          ?.format,
+      ).toBe(format);
+    }
+  });
+
+  it("preserves exact timedtext query formats and rejects unrelated APIs", () => {
+    for (const format of ["json3", "srv1", "srv2", "srv3", "ttml", "vtt"]) {
+      expect(
+        detectSubtitle(
+          `https://www.youtube.com/api/timedtext?fmt=${format}`,
+          format === "json3" ? "application/json" : "text/xml",
+        )?.format,
+      ).toBe(format);
+    }
+    expect(
+      detectSubtitle("https://site.example/api/data?fmt=json3"),
+    ).toBeNull();
+    expect(
+      detectSubtitle("https://site.example/caption.png?fmt=json3"),
+    ).toBeNull();
+    expect(
+      detectSubtitle("https://site.example/caption?fmt=constructor"),
+    ).toBeNull();
+  });
+
+  it("recognizes subtitle MIME aliases on extensionless endpoints", () => {
+    const url = "https://cdn.example/track";
+    expect(detectSubtitle(url, "text/x-subrip")?.format).toBe("srt");
+    expect(detectSubtitle(url, "application/x-ass")?.format).toBe("ass");
+    expect(detectSubtitle(url, "text/x-sami")?.format).toBe("sami");
+    expect(detectSubtitle(url, "application/x-subviewer")?.format).toBe("sbv");
+    expect(detectSubtitle(url, "application/vnd.dece.ttml+xml")?.format).toBe(
+      "ttml",
+    );
+    expect(detectSubtitle(url, "application/x-scc")?.format).toBe("scc");
+    expect(detectSubtitle(url, "application/json")).toBeNull();
+  });
+
   it("rejects caption button assets even without response headers", () => {
     for (const path of [
       "btn_caption.png",
@@ -88,6 +148,10 @@ describe("subtitle detection", () => {
 describe("file and character utilities", () => {
   it("uses safe format extensions for extensionless endpoints", () => {
     expect(filenameFor("timedtext", "json")).toBe("timedtext.json");
+    expect(filenameFor("timedtext", "json3")).toBe("timedtext.json3");
+    expect(filenameFor("timedtext", "srv3")).toBe("timedtext.srv3");
+    expect(filenameFor("track.smi", "smi")).toBe("track.smi");
+    expect(filenameFor("track.itt", "itt")).toBe("track.itt");
     expect(filenameFor("../bad:name", "vtt")).toBe("_bad_name.vtt");
   });
   it("counts Unicode code points", () => {

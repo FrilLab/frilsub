@@ -6,6 +6,16 @@ export type SubtitleFormat =
   | "ass"
   | "ssa"
   | "json"
+  | "json3"
+  | "srv1"
+  | "srv2"
+  | "srv3"
+  | "smi"
+  | "sami"
+  | "sbv"
+  | "itt"
+  | "scc"
+  | "mpsub"
   | "xml"
   | "unknown";
 

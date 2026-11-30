@@ -1,3 +1,5 @@
+export { isSafeSubtitleMime } from "./subtitles/formats";
+
 export interface CaptureScope {
   tabId: number;
   origin: string;
@@ -56,27 +58,4 @@ export function isReplayable(
     statusCode === 200 &&
     ["xmlhttprequest", "media", "other"].includes(type)
   );
-}
-
-export function isSafeSubtitleMime(contentType: string): boolean {
-  const mime = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
-  return [
-    "",
-    "application/octet-stream",
-    "text/plain",
-    "text/vtt",
-    "application/vtt",
-    "application/x-subrip",
-    "text/srt",
-    "application/srt",
-    "application/ttml+xml",
-    "application/dfxp+xml",
-    "text/x-ssa",
-    "text/x-ass",
-    "application/ass",
-    "application/json",
-    "text/json",
-    "application/xml",
-    "text/xml",
-  ].includes(mime);
 }

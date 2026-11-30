@@ -8,7 +8,8 @@ import { countCodePoints } from "../../lib/subtitles/detector";
 import type { SubtitleContent, SubtitleEntry } from "../../types/subtitle";
 
 type Reply<T> = ({ ok: true } & T) | { ok: false; error?: string };
-const message = (key: string) => chrome.i18n.getMessage(key);
+const message = (key: string, substitution?: string) =>
+  chrome.i18n.getMessage(key, substitution);
 const localizedError = (error: unknown) => {
   const key = error instanceof Error ? error.message : "";
   return message(
@@ -201,8 +202,8 @@ export default function App() {
       <header className="header">
         <strong>FrilSub</strong>
         <span>
-          {message("subtitleCount").replace(
-            "$1",
+          {message(
+            "subtitleCount",
             new Intl.NumberFormat().format(items.length),
           )}
         </span>
@@ -241,8 +242,8 @@ export default function App() {
             onCopy={() => void copy()}
           />
           <div className="character-count">
-            {message("characterCount").replace(
-              "$1",
+            {message(
+              "characterCount",
               new Intl.NumberFormat().format(
                 countCodePoints(content?.text ?? ""),
               ),

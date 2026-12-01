@@ -1,10 +1,10 @@
 {
   "name": "frilsub",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "packageManager": "pnpm@12.21.0",
   "private": true,
   "license": "MIT",
-  "description": "Automatically detect, extract, and view subtitles from web videos.",
+  "description": "Extract, edit, copy and download subtitles from web videos. Open source, no account required.",
   "scripts": {
     "dev": "wxt",
     "build": "wxt build",

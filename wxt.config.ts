@@ -6,8 +6,9 @@ export default defineConfig({
   vite: () => ({ plugins: [tailwindcss()] }),
   manifest: {
     name: "__MSG_extensionName__",
+    short_name: "FrilSub",
     description: "__MSG_extensionDescription__",
-    version: "1.0.0",
+    version: "1.0.2",
     minimum_chrome_version: "102",
     default_locale: "en",
     permissions: ["storage", "activeTab"],

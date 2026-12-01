@@ -4,6 +4,11 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ## Unreleased
 
+- Prepare version 1.0.2 with localized, descriptive extension names and summaries; retain FrilSub as the short name.
+- Add official Chrome Web Store installation links to all localized READMEs.
+- Refresh localized store listing copy with accurate feature, permission and compatibility descriptions.
+- Set package and manifest versions to 1.0.2 for the next store submission.
+
 ## [1.0.1] - 2026-12-01
 
 ### Added

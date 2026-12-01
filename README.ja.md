@@ -4,6 +4,10 @@
 
 <h1 align="center">FrilSub</h1>
 
+<p align="center">
+  <a href="https://chromewebstore.google.com/detail/frilsub/nnakjafaekccmdndoalljpedkmcmkhfe">Chrome ウェブストアからインストール</a>
+</p>
+
 <p align="center"><strong>動画の字幕を検出・抽出・編集。</strong></p>
 
 <p align="center">
@@ -66,7 +70,7 @@ pnpm zip
 
 ## プロジェクト
 
-現在のバージョン：**1.0.0**。[変更履歴](CHANGELOG.md)と[リリースチェックリスト](docs/RELEASE.md)を参照してください。
+現在のバージョン：**1.0.2**。[変更履歴](CHANGELOG.md)と[リリースチェックリスト](docs/RELEASE.md)を参照してください。
 
 [貢献方法](CONTRIBUTING.md) · [セキュリティ](SECURITY.md) · [Issue](https://github.com/FrilLab/frilsub/issues) · [FrilLab](https://frillab.com)
 

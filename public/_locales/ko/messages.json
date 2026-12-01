@@ -1,7 +1,9 @@
 {
-  "extensionName": { "message": "FrilSub" },
+  "extensionName": {
+    "message": "FrilSub - 동영상 자막 추출 및 다운로드"
+  },
   "extensionDescription": {
-    "message": "웹 동영상의 자막을 자동으로 감지하고 추출하여 확인합니다."
+    "message": "웹 동영상 자막을 추출하고 편집, 복사 및 다운로드하세요. 회원가입이 필요 없는 오픈소스 도구입니다."
   },
   "subtitleCount": { "message": "자막: $1" },
   "characterCount": { "message": "$1자" },

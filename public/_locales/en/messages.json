@@ -1,7 +1,9 @@
 {
-  "extensionName": { "message": "FrilSub" },
+  "extensionName": {
+    "message": "FrilSub - Subtitle Downloader"
+  },
   "extensionDescription": {
-    "message": "Automatically detect, extract, and view subtitles from web videos."
+    "message": "Extract, edit, copy and download subtitles from web videos. Open source, no account required."
   },
   "subtitleCount": { "message": "Subtitles: $1" },
   "characterCount": { "message": "$1 characters" },

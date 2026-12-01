@@ -55,6 +55,9 @@
     "message": "Chrome requests access to all websites for subtitle servers. Detection is limited to sites you turn on."
   },
   "pauseAll": { "message": "Pause all sites" },
+  "thumbnailExcluded": {
+    "message": "Preview thumbnails were excluded from subtitles."
+  },
   "parseUnavailable": {
     "message": "No readable text could be extracted. The original file is still available."
   },

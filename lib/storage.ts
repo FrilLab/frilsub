@@ -4,16 +4,19 @@ const key = (tabId: number) => `tab:${tabId}`;
 const MAX_ENTRIES_PER_TAB = 100;
 const MAX_ENTRIES_TOTAL = 500;
 let writeQueue: Promise<void> = Promise.resolve();
-export async function getTabSubtitles(tabId: number): Promise<SubtitleEntry[]> {
+async function readTabEntries(tabId: number): Promise<SubtitleEntry[]> {
   const data = await chrome.storage.session.get(key(tabId));
   return (data[key(tabId)] as SubtitleEntry[] | undefined) ?? [];
+}
+export async function getTabSubtitles(tabId: number): Promise<SubtitleEntry[]> {
+  return (await readTabEntries(tabId)).filter((entry) => !entry.excluded);
 }
 export async function addSubtitle(
   tabId: number,
   entry: SubtitleEntry,
 ): Promise<boolean> {
   const pending = writeQueue.then(async () => {
-    const list = await getTabSubtitles(tabId);
+    const list = await readTabEntries(tabId);
     if (
       list.length >= MAX_ENTRIES_PER_TAB ||
       list.some((item) => item.url === entry.url)
@@ -36,6 +39,25 @@ export async function addSubtitle(
     () => undefined,
   );
   return pending;
+}
+// Retain a bounded, tab-scoped tombstone to suppress repeated requests for
+// this URL. It shares the existing entry cap and navigation cleanup.
+export async function excludeSubtitle(tabId: number, id: string): Promise<void> {
+  const pending = writeQueue.then(async () => {
+    const list = await readTabEntries(tabId);
+    const entry = list.find((item) => item.id === id);
+    if (!entry || entry.excluded) return;
+    await chrome.storage.session.set({
+      [key(tabId)]: list.map((item) =>
+        item.id === id ? { ...item, excluded: true } : item,
+      ),
+    });
+  });
+  writeQueue = pending.then(
+    () => undefined,
+    () => undefined,
+  );
+  await pending;
 }
 export async function clearTab(tabId: number): Promise<void> {
   const pending = writeQueue.then(() =>

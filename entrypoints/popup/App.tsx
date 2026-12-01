@@ -15,8 +15,11 @@ import {
   saveSessionMemo,
 } from "../../lib/editor";
 import { countCodePoints } from "../../lib/subtitles/detector";
-import { parseSubtitle, textFilename } from "../../lib/subtitles/parser";
-import type { SubtitleContent, SubtitleEntry } from "../../types/subtitle";
+import { textFilename } from "../../lib/subtitles/parser";
+import type {
+  SubtitleEntry,
+  SubtitlePreviewContent,
+} from "../../types/subtitle";
 
 type Reply<T> = ({ ok: true } & T) | { ok: false; error?: string };
 type DetectionState = {
@@ -39,6 +42,7 @@ const localizedError = (error: unknown) => {
       "permissionUnavailable",
       "invalidUrl",
       "subtitleUnavailable",
+      "thumbnailExcluded",
       "http403",
       "http404",
       "http429",
@@ -239,13 +243,15 @@ export default function App() {
     }
   };
 
-  const fetchEntry = async (entry: SubtitleEntry): Promise<SubtitleContent> => {
+  const fetchEntry = async (
+    entry: SubtitleEntry,
+  ): Promise<SubtitlePreviewContent> => {
     // Background checks both previously granted origins; no extra prompt here.
     const response = (await chrome.runtime.sendMessage({
       type: "GET_CONTENT",
       tabId,
       id: entry.id,
-    })) as Reply<{ content: SubtitleContent }>;
+    })) as Reply<{ content: SubtitlePreviewContent }>;
     if (!response.ok) throw new Error(response.error ?? "requestFailed");
     return response.content;
   };
@@ -263,7 +269,7 @@ export default function App() {
     try {
       const fetched = await fetchEntry(entry);
       if (requestId === selectionRequestId.current) {
-        const parsed = parseSubtitle(fetched.text, entry.format);
+        const parsed = fetched.extractedText;
         if (parsed === null) {
           clearSelection();
           toast.error(message("parseUnavailable"));
@@ -313,7 +319,7 @@ export default function App() {
       const fetched = await fetchEntry(entry);
       if (revision !== accessRevision.current) return;
       if (mode === "text") {
-        const parsed = parseSubtitle(fetched.text, entry.format);
+        const parsed = fetched.extractedText;
         if (parsed === null) {
           toast.error(message("parseUnavailable"));
           return;
@@ -334,8 +340,9 @@ export default function App() {
       }
     } catch (error) {
       toast.error(
-        error instanceof Error && error.message === "permissionDenied"
-          ? message("permissionDenied")
+        error instanceof Error &&
+          ["permissionDenied", "thumbnailExcluded"].includes(error.message)
+          ? localizedError(error)
           : message("downloadFailed"),
       );
     } finally {

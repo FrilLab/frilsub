@@ -27,6 +27,7 @@ export interface SubtitleEntry {
   contentType: string;
   detectedAt: number;
   pageOrigin?: string;
+  excluded?: true;
 }
 
 export type ExtensionMessage =
@@ -48,3 +49,8 @@ export interface SubtitleContent {
   contentType: string;
   filename: string;
 }
+
+// Only parsed text and original bytes leave the worker after validation.
+export type SubtitlePreviewContent = Omit<SubtitleContent, "text"> & {
+  extractedText: string | null;
+};

@@ -149,15 +149,21 @@ function xmlCues(raw: string): string[] {
   let root = "";
   let cueDepth = 0;
   let cue = "";
+  const inMetadata = () =>
+    stack.some((entry) =>
+      ["metadata", "head"].includes(
+        entry.split(":").at(-1)?.toLowerCase() ?? "",
+      ),
+    );
   for (const token of xmlTokens(raw)) {
     if (token.startsWith("<!--") || token.startsWith("<?")) continue;
     if (token.startsWith("<![CDATA[")) {
-      if (cueDepth) cue += token.slice(9, -3);
+      if (cueDepth && !inMetadata()) cue += token.slice(9, -3);
       else if (!stack.length) return [];
       continue;
     }
     if (!token.startsWith("<")) {
-      if (cueDepth) cue += decodeEntities(token);
+      if (cueDepth && !inMetadata()) cue += decodeEntities(token);
       else if (!stack.length && token.trim()) return [];
       continue;
     }
@@ -179,13 +185,14 @@ function xmlCues(raw: string): string[] {
       root = name;
     }
     if (token.endsWith("/>")) {
-      if (cueDepth && name === "br") cue += "\n";
+      if (cueDepth && name === "br" && !inMetadata()) cue += "\n";
       continue;
     }
     if (stack.length >= 128) return [];
     stack.push(qualified);
     if (
       !cueDepth &&
+      !inMetadata() &&
       ((root === "tt" &&
         name === "p" &&
         stack.some((entry) => entry.split(":").at(-1) === "body")) ||
@@ -193,9 +200,25 @@ function xmlCues(raw: string): string[] {
         (root === "timedtext" && name === "p"))
     )
       cueDepth = stack.length;
-    else if (cueDepth && name === "br") cue += "\n";
+    else if (cueDepth && name === "br" && !inMetadata()) cue += "\n";
   }
   return stack.length ? [] : cues;
+}
+
+// ASS drawing mode contains vector commands rather than dialogue.
+function cleanAssCue(text: string): string {
+  let drawing = false;
+  let cursor = 0;
+  const parts: string[] = [];
+  for (const block of text.matchAll(/\{\\[^{}]*\}/g)) {
+    const index = block.index ?? 0;
+    if (!drawing) parts.push(text.slice(cursor, index));
+    for (const tag of block[0].matchAll(/\\p(\d+)(?![\d\w])/gi))
+      drawing = Number(tag[1]) > 0;
+    cursor = index + block[0].length;
+  }
+  if (!drawing) parts.push(text.slice(cursor));
+  return parts.join("").replace(/\\[Nn]/g, "\n").replace(/\\h/g, " ");
 }
 
 function assCues(raw: string): string[] {
@@ -226,13 +249,7 @@ function assCues(raw: string): string[] {
         }
         text = text.slice(comma + 1);
       }
-      if (valid)
-        cues.push(
-          text
-            .replace(/\{\\[^{}]*\}/g, "")
-            .replace(/\\[Nn]/g, "\n")
-            .replace(/\\h/g, " "),
-        );
+      if (valid) cues.push(cleanAssCue(text));
     }
   }
   return cues;
@@ -265,18 +282,30 @@ function mpsubCues(raw: string): string[] {
   return cues;
 }
 
-// Null means unsupported, malformed, or no readable dialogue.
-// Do not return arbitrary JSON fields or raw markup as extracted dialogue.
-export function parseSubtitle(
+export type SubtitleAnalysis =
+  | { kind: "text"; text: string }
+  | { kind: "thumbnail"; text: null }
+  | { kind: "unreadable"; text: null };
+
+// Require a whole cue with an image path and explicit spatial fragment.
+// A bare URL, filename, chapter title, or unsupported format is ambiguous.
+function isThumbnailCue(cue: string): boolean {
+  const reference = /^[^\s<>]+?\.(?:jpe?g|png|webp|avif|gif)(?:\?[^#\s<>]*)?#xywh=(?:pixel:|percent:)?(\d+),(\d+),(\d+),(\d+)$/i.exec(
+    cue,
+  );
+  return !!reference && Number(reference[3]) > 0 && Number(reference[4]) > 0;
+}
+
+export function analyzeSubtitle(
   raw: string,
   format: SubtitleFormat,
-): string | null {
-  if (raw.length > MAX_LENGTH) return null;
+): SubtitleAnalysis {
+  if (raw.length > MAX_LENGTH) return { kind: "unreadable", text: null };
   const text = raw
     .replace(/^\uFEFF/, "")
     .replace(/\r\n?/g, "\n")
     .trim();
-  if (!text) return null;
+  if (!text) return { kind: "unreadable", text: null };
   let cues: string[];
   try {
     switch (format) {
@@ -316,16 +345,28 @@ export function parseSubtitle(
         else cues = timedCues(text, "srt");
         break;
       default:
-        return null;
+        return { kind: "unreadable", text: null };
     }
   } catch {
-    return null;
+    return { kind: "unreadable", text: null };
   }
-  const result = cues
-    .map((cue) => cue.trim())
-    .filter(Boolean)
-    .join("\n");
-  return result || null;
+  const nonempty = cues.map((cue) => cue.trim()).filter(Boolean);
+  if (nonempty.length && nonempty.every(isThumbnailCue))
+    return { kind: "thumbnail", text: null };
+  // Preserve mixed and ambiguous cues; avoid deleting legitimate dialogue
+  // that happens to mention an image reference.
+  const result = nonempty.join("\n");
+  return result
+    ? { kind: "text", text: result }
+    : { kind: "unreadable", text: null };
+}
+
+// Keep the plain-text API for callers and parser regression tests.
+export function parseSubtitle(
+  raw: string,
+  format: SubtitleFormat,
+): string | null {
+  return analyzeSubtitle(raw, format).text;
 }
 
 export function textFilename(filename: string): string {

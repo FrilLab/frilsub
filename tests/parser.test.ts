@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseSubtitle, textFilename } from "../lib/subtitles/parser";
+import {
+  analyzeSubtitle,
+  parseSubtitle,
+  textFilename,
+} from "../lib/subtitles/parser";
 
 describe("plain text extraction", () => {
   it("extracts SRT and VTT dialogue, not cue timings or metadata", () => {
@@ -114,5 +118,53 @@ describe("plain text extraction", () => {
     expect(parseSubtitle("<html>login</html>", "unknown")).toBeNull();
     expect(parseSubtitle("{broken", "json3")).toBeNull();
     expect(textFilename("captions.json3")).toBe("captions.txt");
+  });
+});
+
+describe("non-dialogue subtitle candidates", () => {
+  const sprite = "sprite.jpg#xywh=0,0,242,136";
+  const second = "https://cdn.example/sprite.webp?key=sample#xywh=pixel:242,0,242,136";
+  it("classifies only complete thumbnail-only cue sets across formats", () => {
+    const vtt = "WEBVTT\n\n00:00.000 --> 00:01.000\n";
+    expect(
+      analyzeSubtitle(vtt + sprite + "\n\n00:01.000 --> 00:02.000\n" + second, "vtt"),
+    ).toEqual({ kind: "thumbnail", text: null });
+    expect(analyzeSubtitle(vtt + sprite, "unknown").kind).toBe("thumbnail");
+    expect(
+      analyzeSubtitle("1\n00:00:00,000 --> 00:00:01,000\n" + sprite, "srt").kind,
+    ).toBe("thumbnail");
+    expect(
+      analyzeSubtitle(JSON.stringify({ events: [{ segs: [{ utf8: sprite }] }] }), "json3").kind,
+    ).toBe("thumbnail");
+    expect(
+      analyzeSubtitle("<tt><body><p>" + sprite + "</p></body></tt>", "ttml").kind,
+    ).toBe("thumbnail");
+  });
+
+  it("preserves mixed dialogue, plain image links and ambiguous candidates", () => {
+    const vtt = "WEBVTT\n\n00:00.000 --> 00:01.000\n";
+    expect(parseSubtitle(vtt + sprite + "\n\n00:01.000 --> 00:02.000\nHello", "vtt")).toBe(sprite + "\nHello");
+    expect(parseSubtitle(vtt + "See " + sprite, "vtt")).toBe("See " + sprite);
+    expect(parseSubtitle(vtt + "photo.jpg", "vtt")).toBe("photo.jpg");
+    expect(parseSubtitle(vtt + "sprite.jpg#xywh=0,0,0,136", "vtt")).not.toBeNull();
+    expect(analyzeSubtitle("WEBVTT\n\nNOTE only", "vtt").kind).toBe("unreadable");
+    expect(analyzeSubtitle("Scenarist_SCC V1.0", "scc").kind).toBe("unreadable");
+    expect(analyzeSubtitle('{"thumbnails":["sprite.jpg"]}', "json").kind).toBe("unreadable");
+  });
+
+  it("excludes ASS vector commands while retaining text after drawing mode", () => {
+    const header = "[Events]\nFormat: Layer, Start, End, Text\nDialogue: 0,0:01,0:02,";
+    expect(parseSubtitle(header + "{\\p1}m 0 0 l 10 10{\\p0}", "ass")).toBeNull();
+    expect(parseSubtitle(header + "{\\p1}m 0 0 l 10 10{\\p0}Hello", "ssa")).toBe("Hello");
+    expect(parseSubtitle(header + "{\\pos(1,2)}Hello {world}", "ass")).toBe("Hello {world}");
+  });
+
+  it("ignores nested XML metadata and head content", () => {
+    expect(
+      parseSubtitle("<tt><head><p>not dialogue</p></head><body><metadata><p>image</p></metadata><p>Hello<metadata>internal</metadata> world</p></body></tt>", "ttml"),
+    ).toBe("Hello world");
+    expect(
+      parseSubtitle("<timedtext><head><p>metadata</p></head><body><p>Hi</p></body></timedtext>", "srv3"),
+    ).toBe("Hi");
   });
 });

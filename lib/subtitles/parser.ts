@@ -290,10 +290,15 @@ export type SubtitleAnalysis =
 // Require a whole cue with an image path and explicit spatial fragment.
 // A bare URL, filename, chapter title, or unsupported format is ambiguous.
 function isThumbnailCue(cue: string): boolean {
-  const reference = /^[^\s<>]+?\.(?:jpe?g|png|webp|avif|gif)(?:\?[^#\s<>]*)?#xywh=(?:pixel:|percent:)?(\d+),(\d+),(\d+),(\d+)$/i.exec(
-    cue,
+  if (/\s|[<>]/.test(cue)) return false;
+  const hash = cue.indexOf("#");
+  if (hash < 0) return false;
+  const path = cue.slice(0, hash).split("?", 1)[0] ?? "";
+  if (!/\.(?:jpe?g|png|webp|avif|gif)$/i.test(path)) return false;
+  const fragment = /^#xywh=(?:pixel:|percent:)?\d+,\d+,(\d+),(\d+)$/i.exec(
+    cue.slice(hash),
   );
-  return !!reference && Number(reference[3]) > 0 && Number(reference[4]) > 0;
+  return !!fragment && Number(fragment[1]) > 0 && Number(fragment[2]) > 0;
 }
 
 export function analyzeSubtitle(

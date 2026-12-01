@@ -135,7 +135,8 @@ describe("non-dialogue subtitle candidates", () => {
     ).toEqual({ kind: "thumbnail", text: null });
     expect(analyzeSubtitle(vtt + sprite, "unknown").kind).toBe("thumbnail");
     expect(
-      analyzeSubtitle(`1\n00:00:00,000 --> 00:00:01,000\n${sprite}`, "srt").kind,
+      analyzeSubtitle(`1\n00:00:00,000 --> 00:00:01,000\n${sprite}`, "srt")
+        .kind,
     ).toBe("thumbnail");
     expect(
       analyzeSubtitle(

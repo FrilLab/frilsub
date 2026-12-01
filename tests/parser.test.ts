@@ -129,13 +129,13 @@ describe("non-dialogue subtitle candidates", () => {
     const vtt = "WEBVTT\n\n00:00.000 --> 00:01.000\n";
     expect(
       analyzeSubtitle(
-        vtt + sprite + "\n\n00:01.000 --> 00:02.000\n" + second,
+        `${vtt}${sprite}\n\n00:01.000 --> 00:02.000\n${second}`,
         "vtt",
       ),
     ).toEqual({ kind: "thumbnail", text: null });
     expect(analyzeSubtitle(vtt + sprite, "unknown").kind).toBe("thumbnail");
     expect(
-      analyzeSubtitle("1\n00:00:00,000 --> 00:00:01,000\n" + sprite, "srt")
+      analyzeSubtitle(`1\n00:00:00,000 --> 00:00:01,000\n${sprite}`, "srt")
         .kind,
     ).toBe("thumbnail");
     expect(
@@ -145,20 +145,19 @@ describe("non-dialogue subtitle candidates", () => {
       ).kind,
     ).toBe("thumbnail");
     expect(
-      analyzeSubtitle("<tt><body><p>" + sprite + "</p></body></tt>", "ttml")
-        .kind,
+      analyzeSubtitle(`<tt><body><p>${sprite}</p></body></tt>`, "ttml").kind,
     ).toBe("thumbnail");
   });
 
   it("preserves mixed dialogue, plain image links and ambiguous candidates", () => {
     const vtt = "WEBVTT\n\n00:00.000 --> 00:01.000\n";
     expect(
-      parseSubtitle(vtt + sprite + "\n\n00:01.000 --> 00:02.000\nHello", "vtt"),
-    ).toBe(sprite + "\nHello");
-    expect(parseSubtitle(vtt + "See " + sprite, "vtt")).toBe("See " + sprite);
-    expect(parseSubtitle(vtt + "photo.jpg", "vtt")).toBe("photo.jpg");
+      parseSubtitle(`${vtt}${sprite}\n\n00:01.000 --> 00:02.000\nHello`, "vtt"),
+    ).toBe(`${sprite}\nHello`);
+    expect(parseSubtitle(`${vtt}See ${sprite}`, "vtt")).toBe(`See ${sprite}`);
+    expect(parseSubtitle(`${vtt}photo.jpg`, "vtt")).toBe("photo.jpg");
     expect(
-      parseSubtitle(vtt + "sprite.jpg#xywh=0,0,0,136", "vtt"),
+      parseSubtitle(`${vtt}sprite.jpg#xywh=0,0,0,136`, "vtt"),
     ).not.toBeNull();
     expect(analyzeSubtitle("WEBVTT\n\nNOTE only", "vtt").kind).toBe(
       "unreadable",
@@ -175,12 +174,12 @@ describe("non-dialogue subtitle candidates", () => {
     const header =
       "[Events]\nFormat: Layer, Start, End, Text\nDialogue: 0,0:01,0:02,";
     expect(
-      parseSubtitle(header + "{\\p1}m 0 0 l 10 10{\\p0}", "ass"),
+      parseSubtitle(`${header}{\\p1}m 0 0 l 10 10{\\p0}`, "ass"),
     ).toBeNull();
     expect(
-      parseSubtitle(header + "{\\p1}m 0 0 l 10 10{\\p0}Hello", "ssa"),
+      parseSubtitle(`${header}{\\p1}m 0 0 l 10 10{\\p0}Hello`, "ssa"),
     ).toBe("Hello");
-    expect(parseSubtitle(header + "{\\pos(1,2)}Hello {world}", "ass")).toBe(
+    expect(parseSubtitle(`${header}{\\pos(1,2)}Hello {world}`, "ass")).toBe(
       "Hello {world}",
     );
   });

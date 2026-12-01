@@ -141,7 +141,9 @@ describe("subtitle detection", () => {
   });
   it("rejects streaming manifests and media segments with misleading MIME", () => {
     for (const path of ["captions.m3u8", "captions.mpd", "captions.m4s"]) {
-      expect(detectSubtitle(`https://cdn.example/${path}`, "text/vtt")).toBeNull();
+      expect(
+        detectSubtitle(`https://cdn.example/${path}`, "text/vtt"),
+      ).toBeNull();
     }
   });
   it("does not treat arbitrary endpoints or non-HTTP URLs as subtitles", () => {

@@ -218,7 +218,10 @@ function cleanAssCue(text: string): string {
     cursor = index + block[0].length;
   }
   if (!drawing) parts.push(text.slice(cursor));
-  return parts.join("").replace(/\\[Nn]/g, "\n").replace(/\\h/g, " ");
+  return parts
+    .join("")
+    .replace(/\\[Nn]/g, "\n")
+    .replace(/\\h/g, " ");
 }
 
 function assCues(raw: string): string[] {

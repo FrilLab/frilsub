@@ -42,7 +42,10 @@ export async function addSubtitle(
 }
 // Retain a bounded, tab-scoped tombstone to suppress repeated requests for
 // this URL. It shares the existing entry cap and navigation cleanup.
-export async function excludeSubtitle(tabId: number, id: string): Promise<void> {
+export async function excludeSubtitle(
+  tabId: number,
+  id: string,
+): Promise<void> {
   const pending = writeQueue.then(async () => {
     const list = await readTabEntries(tabId);
     const entry = list.find((item) => item.id === id);

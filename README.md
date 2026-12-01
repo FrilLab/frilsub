@@ -4,6 +4,10 @@
 
 <h1 align="center">FrilSub</h1>
 
+<p align="center">
+  <a href="https://chromewebstore.google.com/detail/frilsub/nnakjafaekccmdndoalljpedkmcmkhfe">Install from the Chrome Web Store</a>
+</p>
+
 <p align="center"><strong>Detect, extract, and edit video subtitles.</strong></p>
 
 <p align="center">
@@ -66,7 +70,7 @@ Serve the synthetic test page with `python3 -m http.server 4173 --directory test
 
 ## Project
 
-Current version: **1.0.0**. See the [changelog](CHANGELOG.md) and [release checklist](docs/RELEASE.md).
+Current version: **1.0.2**. See the [changelog](CHANGELOG.md) and [release checklist](docs/RELEASE.md).
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Issues](https://github.com/FrilLab/frilsub/issues) · [FrilLab](https://frillab.com)
 

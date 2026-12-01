@@ -1,7 +1,9 @@
 {
-  "extensionName": { "message": "FrilSub" },
+  "extensionName": {
+    "message": "FrilSub - 字幕ダウンローダー"
+  },
   "extensionDescription": {
-    "message": "ウェブ動画の字幕を自動検出、抽出して表示します。"
+    "message": "ウェブ動画の字幕を抽出・編集・コピー・ダウンロード。アカウント不要のオープンソース拡張機能です。"
   },
   "subtitleCount": { "message": "字幕: $1" },
   "characterCount": { "message": "$1 文字" },

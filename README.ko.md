@@ -4,6 +4,10 @@
 
 <h1 align="center">FrilSub</h1>
 
+<p align="center">
+  <a href="https://chromewebstore.google.com/detail/frilsub/nnakjafaekccmdndoalljpedkmcmkhfe">Chrome 웹 스토어에서 설치</a>
+</p>
+
 <p align="center"><strong>동영상 자막을 감지하고 추출하며 편집하세요.</strong></p>
 
 <p align="center">
@@ -66,7 +70,7 @@ pnpm zip
 
 ## 프로젝트
 
-현재 버전: **1.0.0**. [변경 기록](CHANGELOG.md)과 [출시 체크리스트](docs/RELEASE.md)를 참고하세요.
+현재 버전: **1.0.2**. [변경 기록](CHANGELOG.md)과 [출시 체크리스트](docs/RELEASE.md)를 참고하세요.
 
 [기여 방법](CONTRIBUTING.md) · [보안 제보](SECURITY.md) · [이슈](https://github.com/FrilLab/frilsub/issues) · [FrilLab](https://frillab.com)
 

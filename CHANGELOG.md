@@ -4,6 +4,9 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ## Unreleased
 
+- Exclude confirmed thumbnail-only subtitle candidates after explicit retrieval, suppress duplicate detections until tab state resets, and refresh badge counts.
+- Omit ASS vector drawing commands and XML head/metadata from extracted text; reject streaming manifest and media segment extensions.
+
 - Prepare version 1.0.2 with localized, descriptive extension names and summaries; retain FrilSub as the short name.
 - Add official Chrome Web Store installation links to all localized READMEs.
 - Refresh localized store listing copy with accurate feature, permission and compatibility descriptions.

@@ -25,11 +25,13 @@ import {
 import {
   addSubtitle,
   clearTab,
+  excludeSubtitle,
   findSubtitle,
   getTabSubtitles,
 } from "../lib/storage";
 import { detectSubtitle } from "../lib/subtitles/detector";
 import { fetchSubtitle } from "../lib/subtitles/fetcher";
+import { analyzeSubtitle } from "../lib/subtitles/parser";
 import type { ExtensionMessage } from "../types/subtitle";
 
 const MAX_IN_FLIGHT = 2;
@@ -376,6 +378,7 @@ async function handle(
       entry.format,
       controller.signal,
     );
+    const analysis = analyzeSubtitle(content.text, entry.format);
     return await serial(async () => {
       if (
         controller.signal.aborted ||
@@ -385,7 +388,20 @@ async function handle(
         !(await findSubtitle(message.tabId, message.id))
       )
         throw new Error("subtitleUnavailable");
-      return { ok: true, content };
+      if (analysis.kind === "thumbnail") {
+        await excludeSubtitle(message.tabId, entry.id);
+        await stateFor(message.tabId);
+        return { ok: false, error: "thumbnailExcluded" };
+      }
+      return {
+        ok: true,
+        content: {
+          base64: content.base64,
+          contentType: content.contentType,
+          filename: content.filename,
+          extractedText: analysis.text,
+        },
+      };
     });
   } finally {
     requests.delete(controller);

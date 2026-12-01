@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addSubtitle,
   clearTab,
+  excludeSubtitle,
   findSubtitle,
   getTabSubtitles,
 } from "../lib/storage";
@@ -54,6 +55,20 @@ describe("tab-scoped session state", () => {
     expect((await getTabSubtitles(1)).map((item) => item.id)).toEqual(["a"]);
     expect((await getTabSubtitles(2)).map((item) => item.id)).toEqual(["c"]);
     expect((await findSubtitle(1, "a"))?.url).toBe("https://a.test/a.vtt");
+  });
+
+  it("hides confirmed thumbnails, suppresses repeat URLs and resets on navigation", async () => {
+    const url = "https://a.test/sprite.vtt";
+    await addSubtitle(1, testEntry("a", url));
+    await addSubtitle(1, testEntry("b", "https://a.test/caption.vtt"));
+    await addSubtitle(2, testEntry("c", url));
+    await excludeSubtitle(1, "a");
+    expect((await getTabSubtitles(1)).map((item) => item.id)).toEqual(["b"]);
+    expect(await findSubtitle(1, "a")).toBeUndefined();
+    expect(await addSubtitle(1, testEntry("repeat", url))).toBe(false);
+    expect((await getTabSubtitles(2)).map((item) => item.id)).toEqual(["c"]);
+    await clearTab(1);
+    expect(await addSubtitle(1, testEntry("new", url))).toBe(true);
   });
 
   it("clears a tab on navigation or tab removal", async () => {

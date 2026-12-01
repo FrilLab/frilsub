@@ -139,6 +139,13 @@ describe("subtitle detection", () => {
       detectSubtitle("https://caption.example/api/data", "application/json"),
     ).toBeNull();
   });
+  it("rejects streaming manifests and media segments with misleading MIME", () => {
+    for (const path of ["captions.m3u8", "captions.mpd", "captions.m4s"]) {
+      expect(
+        detectSubtitle(`https://cdn.example/${path}`, "text/vtt"),
+      ).toBeNull();
+    }
+  });
   it("does not treat arbitrary endpoints or non-HTTP URLs as subtitles", () => {
     expect(detectSubtitle("https://site.example/api?format=json")).toBeNull();
     expect(detectSubtitle("file:///tmp/a.srt")).toBeNull();

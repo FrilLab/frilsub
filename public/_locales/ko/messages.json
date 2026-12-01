@@ -51,6 +51,9 @@
     "message": "다른 자막 서버를 위해 전체 사이트 접근을 요청합니다. 감지는 ON으로 설정한 사이트로 제한됩니다."
   },
   "pauseAll": { "message": "모든 사이트 감지 중지" },
+  "thumbnailExcluded": {
+    "message": "탐색 미리보기 이미지를 자막 목록에서 제외했습니다."
+  },
   "parseUnavailable": {
     "message": "텍스트를 추출하지 못했습니다. 원본 파일은 다운로드할 수 있습니다."
   },

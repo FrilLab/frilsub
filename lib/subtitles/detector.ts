@@ -26,7 +26,7 @@ export function detectSubtitle(
   if (!isSafeSubtitleMime(contentType)) return null;
   if (
     ext &&
-    /^(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|css|m?js|cjs|woff2?|ttf|otf|eot|mp[34]|webm|m4[av]|wav|ogg|pdf|zip|html?)$/.test(
+    /^(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|css|m?js|cjs|woff2?|ttf|otf|eot|mp[34]|webm|m4[avs]|m3u8|mpd|wav|ogg|pdf|zip|html?)$/.test(
       ext,
     )
   )

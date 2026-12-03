@@ -4,13 +4,26 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ## Unreleased
 
+## [1.0.2] - 2026-12-04
+
+### Added
+
+- Add official Chrome Web Store installation links to all localized READMEs.
+- Add store screenshot assets under `docs/assets/` and localized messages with regression tests for thumbnail track filtering, non-dialogue exclusion and storage state updates.
+
+### Fixed
+
 - Exclude confirmed thumbnail-only subtitle candidates after explicit retrieval, suppress duplicate detections until tab state resets, and refresh badge counts.
-- Omit ASS vector drawing commands and XML head/metadata from extracted text; reject streaming manifest and media segment extensions.
+- Omit ASS vector drawing commands and XML `<head>`/metadata from extracted text; reject streaming manifest and media segment extensions.
+
+### Changed
 
 - Prepare version 1.0.2 with localized, descriptive extension names and summaries; retain FrilSub as the short name.
-- Add official Chrome Web Store installation links to all localized READMEs.
 - Refresh localized store listing copy with accurate feature, permission and compatibility descriptions.
 - Set package and manifest versions to 1.0.2 for the next store submission.
+- Add `merge_group` triggers to CI, dependency review, lockfile audit and secret scan workflows, and reduce Dependabot update frequency.
+
+Source snapshot: [`ec7f626`](https://github.com/FrilLab/frilsub/commit/ec7f626570ca0547465ed128ec08646c84e7c8e0). Store publication and site compatibility remain separate from source release tracking.
 
 ## [1.0.1] - 2026-12-01
 

@@ -49,6 +49,8 @@ import {
 } from "../../lib/subtitles/serializer";
 import {
   buildOverlayCues,
+  isGeneratedSubtitleTrack,
+  overlayTrackLabel,
   startVideoOverlay,
   stopVideoOverlay,
 } from "../../lib/video/overlay";
@@ -639,13 +641,27 @@ export default function App() {
       : droppedTimedEdits ||
         (draft.originalText !== undefined && draft.text !== draft.originalText)
     : false;
+  const generatedMeta =
+    draft?.track?.generated ?? draft?.originalTrack?.generated;
+  const isGenerated =
+    isGeneratedSubtitleTrack(draft?.track) ||
+    isGeneratedSubtitleTrack(draft?.originalTrack);
   const sourceTrack =
     draft?.track && draft.track.plainText === editorText && !hasCueTimingErrors
       ? draft.track
       : createUntimedSubtitleTrack({
           id: draft?.id ?? "manual-track",
           text: editorText,
+          origin: isGenerated ? "generated" : "manual",
           language: sourceLanguage,
+          ...(generatedMeta
+            ? {
+                generated: {
+                  ...generatedMeta,
+                  timingProvenance: "unavailable",
+                },
+              }
+            : {}),
         });
   const translatedTrack = translation?.track;
   const bilingualText = translatedTrack
@@ -666,14 +682,22 @@ export default function App() {
         : editorText;
   const provenanceKey =
     view === "translated" && translatedTrack
-      ? "provenanceTranslated"
+      ? isGenerated
+        ? "provenanceGeneratedTranslated"
+        : "provenanceTranslated"
       : view === "bilingual" && translatedTrack
-        ? "provenanceBilingual"
+        ? isGenerated
+          ? "provenanceGeneratedBilingual"
+          : "provenanceBilingual"
         : !draft
           ? "provenanceManual"
-          : isEdited
-            ? "provenanceEdited"
-            : "provenanceOriginal";
+          : isGenerated
+            ? isEdited
+              ? "provenanceGeneratedEdited"
+              : "provenanceGenerated"
+            : isEdited
+              ? "provenanceEdited"
+              : "provenanceOriginal";
   useEffect(
     () => () => {
       languageJob.current?.abort();
@@ -845,12 +869,13 @@ export default function App() {
   }, [active, tabId]);
   const overlayTrack =
     view === "translated" && translatedTrack ? translatedTrack : sourceTrack;
+  const overlaySecondary = view === "bilingual" ? translatedTrack : undefined;
   const overlayCues = hasCueTimingErrors
     ? null
-    : buildOverlayCues(
-        overlayTrack,
-        view === "bilingual" ? translatedTrack : undefined,
-      );
+    : buildOverlayCues(overlayTrack, overlaySecondary);
+  const overlayLabel = overlayTrackLabel(overlayTrack, overlaySecondary);
+  const overlayIsApproximate =
+    overlayTrack.generated?.timingProvenance === "approximate";
   const handleSeekToCue = async (startMs: number) => {
     if (!active || tabId === null || !state?.origin || !playerId) return;
     try {
@@ -876,7 +901,7 @@ export default function App() {
           state.origin,
           playerId,
           overlayCues,
-          "FrilSub",
+          overlayLabel,
         ))
       )
         throw new Error("subtitleUnavailable");
@@ -1233,6 +1258,11 @@ export default function App() {
           )}
         </div>
       </div>
+      {sourceTrack.generated && (
+        <p className="m-0 text-xs text-muted" role="status">
+          {`${message(`timingProvenance_${sourceTrack.generated.timingProvenance}`)} · ${message(`timingBasis_${sourceTrack.generated.timingBasis.replace(/-/g, "_")}`)}`}
+        </p>
+      )}
       {droppedTimedEdits && view === "original" && (
         <p className="m-0 text-xs text-muted" role="status">
           {message("untimedTextEditNotice")}
@@ -1354,7 +1384,9 @@ export default function App() {
               value={view}
               onChange={(event) => setView(event.target.value as typeof view)}
             >
-              <option value="original">{message("viewOriginal")}</option>
+              <option value="original">
+                {message(isGenerated ? "viewGenerated" : "viewOriginal")}
+              </option>
               <option value="translated">{message("viewTranslated")}</option>
               <option value="bilingual">{message("viewBilingual")}</option>
             </select>
@@ -1445,6 +1477,11 @@ export default function App() {
           )}
           {overlayActive && (
             <span role="status">{message("overlayStarted")}</span>
+          )}
+          {overlayCues && overlayIsApproximate && (
+            <span className="text-muted">
+              {message("overlayApproximateNotice")}
+            </span>
           )}
           {!overlayCues && (
             <span className="text-muted">{message("timingUnavailable")}</span>

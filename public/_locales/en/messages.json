@@ -403,5 +403,38 @@
   },
   "sttGenerated": {
     "message": "Generated local subtitle track."
+  },
+  "provenanceGenerated": {
+    "message": "Generated"
+  },
+  "provenanceGeneratedEdited": {
+    "message": "Generated · Edited"
+  },
+  "provenanceGeneratedTranslated": {
+    "message": "Generated · Translated"
+  },
+  "provenanceGeneratedBilingual": {
+    "message": "Generated · Bilingual"
+  },
+  "viewGenerated": {
+    "message": "Generated"
+  },
+  "timingProvenance_accurate": {
+    "message": "Accurate timing"
+  },
+  "timingProvenance_approximate": {
+    "message": "Approximate timing"
+  },
+  "timingProvenance_unavailable": {
+    "message": "Timing unavailable"
+  },
+  "timingBasis_media_time": {
+    "message": "media timeline"
+  },
+  "timingBasis_local_file_time": {
+    "message": "local file timeline"
+  },
+  "overlayApproximateNotice": {
+    "message": "Overlay uses approximate generated timestamps."
   }
 }

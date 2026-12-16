@@ -20,4 +20,14 @@ for (const feature of ["ai", "stt"]) {
   assert.equal(existsSync(join(root, page)), expected, `${page} inclusion`);
   assert.equal(source.includes(page), expected, `${page} popup link`);
 }
-console.log(`PoC page/link inclusion verified: ${mode}`);
+const assets = readdirSync(join(root, "assets"));
+const includeStt = mode === "both" || mode === "stt";
+for (const fixture of [
+  /^en-short-.*\.wav$/,
+  /^en-short-.*\.mp3$/,
+  /^ko-short-.*\.mp3$/,
+  /^ja-short-.*\.mp3$/,
+]) {
+  assert.equal(assets.some((name) => fixture.test(name)), includeStt, `Speech fixture ${fixture} inclusion`);
+}
+console.log(`PoC page/link and speech fixture inclusion verified: ${mode}`);

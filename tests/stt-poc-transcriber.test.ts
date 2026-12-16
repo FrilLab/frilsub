@@ -243,6 +243,30 @@ describe("stt-poc session setup, chunk transcription, edge cases, and timestamp 
     );
   });
 
+  it("does not fabricate subtitle text when the model returns an empty result or fails", async () => {
+    const tone = createSyntheticToneFixture({
+      durationSec: 3,
+      segments: [
+        { startSec: 0, endSec: 1 },
+        { startSec: 2, endSec: 3 },
+      ],
+    });
+    const chunks = segmentAudioBuffer(tone.samples, tone.sampleRate);
+    const prompt = vi
+      .fn()
+      .mockResolvedValueOnce("   ")
+      .mockRejectedValueOnce(new Error("Audio input rejected"));
+    const cues = await transcribeAudioChunks(chunks, {
+      session: { prompt, destroy: vi.fn() },
+      language: "en",
+    });
+    expect(cues.some((cue) => cue.status === "ok" && !cue.text)).toBe(true);
+    expect(cues.some((cue) => cue.status === "failed")).toBe(true);
+    const vtt = formatCuesAsVtt(cues);
+    expect(vtt).toContain("timestampPrecision: none");
+    expect(vtt).not.toContain("-->");
+  });
+
   it("distinguishes unverified model-estimated [MM:SS] text markers from exact engine timestamps and evaluates them separately", async () => {
     const markers = parseModelEstimatedTimestampMarkers(
       "[00:01.200] First line\n[00:04.500] Second line\n[09:99] Clamped",

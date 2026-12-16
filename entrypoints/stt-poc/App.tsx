@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   createSyntheticToneFixture,
   decodeAndSegmentAudio,
+  encodeWavPcm16,
   MAX_AUDIO_INPUT_BYTES,
 } from "../../lib/stt-poc/audio";
 import { probeSttEnvironment } from "../../lib/stt-poc/probe";
@@ -51,6 +52,7 @@ export function App() {
   const [onLine, setOnLine] = useState<boolean>(() => navigator.onLine);
   const [probe, setProbe] = useState<SttEnvironmentProbe | null>(null);
   const [probeBusy, setProbeBusy] = useState(false);
+  const [probeError, setProbeError] = useState<string | null>(null);
 
   const [audioLabel, setAudioLabel] = useState<string>("No audio loaded");
   const [decodeSummary, setDecodeSummary] =
@@ -59,16 +61,26 @@ export function App() {
   const [decodeHeapDelta, setDecodeHeapDelta] = useState<number | null>(null);
   const [decodeError, setDecodeError] = useState<string | null>(null);
   const [decodeBusy, setDecodeBusy] = useState(false);
+  const [decodeStage, setDecodeStage] = useState("idle");
+  const [decodeRunId, setDecodeRunId] = useState(0);
+  const [decodeFailedStage, setDecodeFailedStage] = useState<string | null>(
+    null,
+  );
+  const [audioSource, setAudioSource] = useState("none");
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const previewRef = useRef<string | null>(null);
 
   const [targetChunkMs, setTargetChunkMs] = useState<number>(15_000);
+  const [silenceThreshold, setSilenceThreshold] = useState(0.008);
   const [language, setLanguage] = useState<string>("en");
   const [skipSilence, setSkipSilence] = useState<boolean>(true);
   const [requestModelTimestamps, setRequestModelTimestamps] =
     useState<boolean>(false);
   const [injectFailureChunk, setInjectFailureChunk] = useState<string>("");
 
-  const [sessionState, setSessionState] =
-    useState<CapabilityState>("unsupported");
+  const [sessionState, setSessionState] = useState<
+    CapabilityState | "not-prepared"
+  >("not-prepared");
   const [sessionDetail, setSessionDetail] = useState<string>(
     "Idle — click Prepare Prompt API Audio Session to test explicit user-gesture setup.",
   );
@@ -79,6 +91,7 @@ export function App() {
 
   const [cues, setCues] = useState<TranscribedCue[]>([]);
   const [transcribeBusy, setTranscribeBusy] = useState(false);
+  const [transcribeError, setTranscribeError] = useState<string | null>(null);
   const [transcribeElapsedMs, setTranscribeElapsedMs] = useState<number | null>(
     null,
   );
@@ -100,6 +113,8 @@ export function App() {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
       abortRef.current?.abort();
+      if (previewRef.current) URL.revokeObjectURL(previewRef.current);
+      previewRef.current = null;
       safeDestroySession(sessionRef.current);
       sessionRef.current = null;
     };
@@ -107,38 +122,72 @@ export function App() {
 
   const handleProbe = async () => {
     setProbeBusy(true);
+    setProbeError(null);
     try {
       const result = await probeSttEnvironment();
       setProbe(result);
-      const audioRow = result.promptApiMatrix.find(
-        (m) => m.id === `audio_${language}`,
-      );
-      if (audioRow) {
-        setSessionState(audioRow.state);
-      }
       appendLog(
         `probe complete: LanguageModel=${result.hasLanguageModel} audio_en=${
           result.promptApiMatrix.find((m) => m.id === "audio_en")?.state ??
           "n/a"
         } WebGPU=${result.webGpu.available}`,
       );
+    } catch (error) {
+      setProbe(null);
+      setProbeError(error instanceof Error ? error.name : "Error");
+      appendLog("capability probe failed");
     } finally {
       setProbeBusy(false);
     }
   };
 
-  const runDecodeBuffer = async (label: string, buffer: ArrayBuffer) => {
-    setDecodeBusy(true);
-    setDecodeError(null);
+  const clearAudio = () => {
+    if (previewRef.current) URL.revokeObjectURL(previewRef.current);
+    previewRef.current = null;
+    setPreviewUrl(null);
+    setDecodeSummary(null);
+    setChunks([]);
+    setDecodeHeapDelta(null);
     setCues([]);
     setQuality(null);
+    setTranscribeError(null);
+    setTranscribeElapsedMs(null);
+    setReferenceJson("");
+  };
+
+  const loadAudio = async (
+    label: string,
+    source: "local-file" | "speech-fixture" | "tone-fixture",
+    read: () => Promise<ArrayBuffer>,
+  ) => {
+    clearAudio();
+    setAudioLabel(label);
+    setAudioSource(source);
+    setDecodeBusy(true);
+    setDecodeRunId((previous) => previous + 1);
+    setDecodeFailedStage(null);
+    setDecodeError(null);
+    let stage = "read";
+    setDecodeStage(stage);
     const heapBefore = readJsHeapBytes();
     try {
+      const buffer = await read();
       const result = await decodeAndSegmentAudio(buffer, {
-        chunking: { targetChunkMs },
+        chunking: { targetChunkMs, silenceThresholdRms: silenceThreshold },
+        onStage: (nextStage) => {
+          stage = nextStage;
+          setDecodeStage(stage);
+        },
       });
+      stage = "preview";
+      const wav = encodeWavPcm16(
+        result.monoSamples,
+        result.summary.targetSampleRate,
+      );
+      const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+      previewRef.current = url;
+      setPreviewUrl(url);
       const heapAfter = readJsHeapBytes();
-      setAudioLabel(label);
       setDecodeSummary(result.summary);
       setChunks(result.chunks);
       setDecodeHeapDelta(
@@ -146,39 +195,58 @@ export function App() {
           ? heapAfter - heapBefore
           : null,
       );
-      const spoken = result.chunks.filter((c) => !c.isSilence).length;
-      const silent = result.chunks.length - spoken;
+      setDecodeStage("ready");
+      const active = result.chunks.filter((c) => !c.isSilence).length;
       appendLog(
-        `decoded "${label}": ${result.summary.durationMs} ms -> ${result.chunks.length} chunks (${spoken} spoken, ${silent} silence) in ${(result.summary.decodeElapsedMs + result.summary.resampleElapsedMs + result.summary.chunkingElapsedMs).toFixed(1)} ms`,
+        `decoded ${source}: ${result.summary.durationMs} ms -> ${active} active / ${result.chunks.length - active} silence chunks`,
       );
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setDecodeError(message);
-      appendLog(`decode error for "${label}": ${message}`);
+      const message = error instanceof Error ? error.message : "Unknown error";
+      setDecodeError(`${stage}: ${message}`);
+      setDecodeStage("failure");
+      setDecodeFailedStage(stage);
+      // Do not include filenames, URLs, or arbitrary error messages in reports.
+      appendLog(
+        `audio ${stage} failed (${error instanceof Error ? error.name : "Error"})`,
+      );
     } finally {
       setDecodeBusy(false);
     }
   };
 
+  const runDecodeBuffer = (label: string, buffer: ArrayBuffer) =>
+    loadAudio(label, "tone-fixture", async () => buffer);
+
   const handleFileChange = async (
     event: React.ChangeEvent<HTMLInputElement>,
   ) => {
     const file = event.target.files?.[0];
+    // Permit selecting the same file again after an error or threshold change.
+    event.target.value = "";
     if (!file) return;
-    if (file.size === 0) {
-      const message = "Audio input file is empty";
-      setDecodeError(message);
-      appendLog(`decode rejected for "${file.name}": ${message}`);
-      return;
-    }
-    if (file.size > MAX_AUDIO_INPUT_BYTES) {
-      const message = `Audio input exceeds ${Math.round(MAX_AUDIO_INPUT_BYTES / (1024 * 1024))} MiB spike limit`;
-      setDecodeError(message);
-      appendLog(`decode rejected for "${file.name}": ${message}`);
-      return;
-    }
-    const buffer = await file.arrayBuffer();
-    await runDecodeBuffer(file.name, buffer);
+    await loadAudio(file.name, "local-file", async () => {
+      if (!file.size) throw new Error("Audio input file is empty");
+      if (file.size > MAX_AUDIO_INPUT_BYTES) {
+        throw new Error(
+          `Audio input exceeds ${Math.round(MAX_AUDIO_INPUT_BYTES / (1024 * 1024))} MiB spike limit`,
+        );
+      }
+      return file.arrayBuffer();
+    });
+  };
+
+  const handleSpeechFixture = async (fixture: {
+    label: string;
+    url: URL;
+    language: string;
+  }) => {
+    if (fixture.language !== language) changeLanguage(fixture.language);
+    await loadAudio(fixture.label, "speech-fixture", async () => {
+      const response = await fetch(fixture.url);
+      if (!response.ok)
+        throw new Error("Bundled speech fixture could not be read");
+      return response.arrayBuffer();
+    });
   };
 
   const handleSyntheticFixture = async (
@@ -230,6 +298,7 @@ export function App() {
     setSessionBusy(true);
     setDownloadProgress(null);
     setSessionState("downloading");
+    setTranscribeError(null);
     setSessionDetail("Requesting Prompt API audio session from user click...");
 
     const result = await preparePromptAudioSession({
@@ -239,9 +308,15 @@ export function App() {
     });
 
     sessionRef.current = result.session;
-    setSessionState(result.state);
+    setSessionState(
+      result.session
+        ? "ready"
+        : result.state === "ready"
+          ? "not-prepared"
+          : result.state,
+    );
     setSessionDetail(
-      result.state === "ready"
+      result.session
         ? `Session ready for language="${language}" in ${formatMs(result.elapsedMs)} (online=${navigator.onLine}).`
         : `${result.errorCode ?? result.state}: ${result.errorMessage ?? "Unavailable"}`,
     );
@@ -259,8 +334,26 @@ export function App() {
   const handleDestroySession = () => {
     safeDestroySession(sessionRef.current);
     sessionRef.current = null;
-    setSessionDetail("Session destroyed.");
+    setSessionState("not-prepared");
+    setDownloadProgress(null);
+    setSessionDetail(
+      "Session destroyed. Prepare a session before transcription.",
+    );
     appendLog("session destroyed");
+  };
+
+  const changeLanguage = (nextLanguage: string) => {
+    if (nextLanguage === language) return;
+    safeDestroySession(sessionRef.current);
+    sessionRef.current = null;
+    setLanguage(nextLanguage);
+    setSessionState("not-prepared");
+    setDownloadProgress(null);
+    setSessionDetail("Language changed. Prepare a new audio session.");
+    setCues([]);
+    setTranscribeElapsedMs(null);
+    setTranscribeError(null);
+    setQuality(null);
   };
 
   const handleTranscribe = async () => {
@@ -268,6 +361,8 @@ export function App() {
     const controller = new AbortController();
     abortRef.current = controller;
     setTranscribeBusy(true);
+    setTranscribeError(null);
+    setTranscribeElapsedMs(null);
     setCues([]);
     setQuality(null);
     const start = performance.now();
@@ -291,34 +386,74 @@ export function App() {
         : {}),
     };
 
-    const completed = await transcribeAudioChunks(chunks, transcribeOpts);
-    const elapsed = Math.max(0, performance.now() - start);
-    setTranscribeElapsedMs(elapsed);
-    setTranscribeBusy(false);
-
-    if (referenceJson.trim()) {
-      try {
-        const parsed = JSON.parse(referenceJson) as ReferenceSegment[];
-        if (Array.isArray(parsed)) {
-          setQuality(evaluateTranscriptQuality(parsed, completed));
-        }
-      } catch (error) {
-        appendLog(
-          `reference JSON parse error: ${error instanceof Error ? error.message : String(error)}`,
+    try {
+      const completed = await transcribeAudioChunks(chunks, transcribeOpts);
+      const elapsed = Math.max(0, performance.now() - start);
+      setTranscribeElapsedMs(elapsed);
+      const successful = completed.filter(
+        (cue) => cue.status === "ok" && cue.text.trim(),
+      ).length;
+      if (controller.signal.aborted) {
+        setTranscribeError(
+          "Transcription cancelled; output may be incomplete.",
+        );
+      } else if (!successful) {
+        setTranscribeError(
+          "No subtitle text generated. Inspect the per-chunk results below.",
         );
       }
+      if (referenceJson.trim()) {
+        try {
+          const parsed = JSON.parse(referenceJson) as ReferenceSegment[];
+          if (Array.isArray(parsed)) {
+            setQuality(evaluateTranscriptQuality(parsed, completed));
+          }
+        } catch {
+          appendLog("Reference JSON could not be evaluated");
+        }
+      }
+      appendLog(
+        `batch transcription finished: ${successful} text cues / ${completed.length} processed chunks in ${elapsed.toFixed(1)} ms`,
+      );
+    } catch (error) {
+      setTranscribeError(
+        error instanceof Error ? error.message : "Transcription failed",
+      );
+      appendLog("batch transcription failed");
+    } finally {
+      setTranscribeBusy(false);
     }
-
-    appendLog(
-      `batch transcription finished: ${completed.length} chunks in ${elapsed.toFixed(1)} ms (online=${navigator.onLine})`,
-    );
   };
+
+  const operationBusy = decodeBusy || sessionBusy || transcribeBusy;
+  const selectedAudioCapability = probe?.promptApiMatrix.find(
+    (entry) => entry.id === `audio_${language}`,
+  );
+  const textCueCount = cues.filter(
+    (cue) => cue.status === "ok" && cue.text.trim(),
+  ).length;
+  const transcribeBlockedReason = decodeBusy
+    ? "Audio decoding is in progress."
+    : !decodeSummary
+      ? "Load and decode an audio file first."
+      : sessionBusy
+        ? "Model preparation is in progress."
+        : !sessionRef.current
+          ? sessionState === "unavailable" ||
+            sessionState === "unsupported" ||
+            selectedAudioCapability?.state === "unavailable" ||
+            selectedAudioCapability?.state === "unsupported"
+            ? "Chrome's native audio model is unavailable for this language; audio decoding works independently, but subtitles cannot be generated."
+            : "Click Prepare Prompt API Audio Session first. A capability probe alone does not prepare a session."
+          : skipSilence && chunks.every((chunk) => chunk.isSilence)
+            ? "No active audio above the silence threshold. Try a speech fixture or lower the threshold and reload."
+            : null;
 
   const sanitizedSummary = {
     probe,
     audio: decodeSummary
       ? {
-          label: audioLabel,
+          source: audioSource,
           ...decodeSummary,
           decodeAndChunkTotalMs:
             decodeSummary.decodeElapsedMs +
@@ -337,12 +472,20 @@ export function App() {
           heapDeltaBytes: decodeHeapDelta,
         }
       : null,
+    decodeStage,
+    decodeRunId,
+    decodeFailedStage,
     transcription: {
       language,
+      audioCapability: selectedAudioCapability?.state ?? "not-checked",
+      textCueCount,
       sessionState,
       transcribeElapsedMs,
       cueCount: cues.length,
       failedCount: cues.filter((c) => c.status === "failed").length,
+      abortedCount: cues.filter((c) => c.status === "aborted").length,
+      emptyResultCount: cues.filter((c) => c.status === "ok" && !c.text.trim())
+        .length,
       skippedSilenceCount: cues.filter((c) => c.status === "skipped-silence")
         .length,
       timestampPrecisions: [...new Set(cues.map((c) => c.timestampPrecision))],
@@ -377,7 +520,7 @@ export function App() {
             type="button"
             className="poc-btn poc-btn-primary"
             onClick={handleProbe}
-            disabled={probeBusy}
+            disabled={probeBusy || operationBusy}
           >
             {probeBusy ? "Probing..." : "Run capability probe"}
           </button>
@@ -386,6 +529,9 @@ export function App() {
           Read-only check (`LanguageModel.availability()` only). Starts zero
           downloads on load or probe.
         </p>
+        {probeError && (
+          <p role="alert">Capability probe failed: {probeError}</p>
+        )}
         {probe && (
           <>
             <div className="poc-row">
@@ -457,7 +603,7 @@ export function App() {
               type="file"
               accept="audio/wav,audio/mpeg,audio/mp3,audio/*"
               onChange={handleFileChange}
-              disabled={decodeBusy}
+              disabled={operationBusy}
             />
           </label>
           <label>
@@ -467,21 +613,123 @@ export function App() {
               className="poc-input"
               style={{ width: 90 }}
               min={3000}
-              max={60000}
+              max={20000}
               step={1000}
               value={targetChunkMs}
+              disabled={operationBusy}
               onChange={(e) =>
-                setTargetChunkMs(Number.parseInt(e.target.value, 10) || 15_000)
+                setTargetChunkMs(
+                  Math.min(
+                    20_000,
+                    Math.max(
+                      3_000,
+                      Number.parseInt(e.target.value, 10) || 15_000,
+                    ),
+                  ),
+                )
               }
             />
           </label>
+        </div>
+        <p className="poc-muted">
+          Choose a bundled speech sample to test transcription. Tone/silence
+          fixtures only test signal processing. Files must be complete audio
+          files (up to 50 MiB / 30 min).
+        </p>
+        <div className="poc-row">
+          <button
+            type="button"
+            className="poc-btn poc-btn-primary"
+            disabled={operationBusy}
+            onClick={() =>
+              handleSpeechFixture({
+                label: "English speech WAV",
+                language: "en",
+                url: new URL(
+                  "../../tests/fixtures/stt/en-short.wav",
+                  import.meta.url,
+                ),
+              })
+            }
+          >
+            English speech (WAV)
+          </button>
+          <button
+            type="button"
+            className="poc-btn"
+            disabled={operationBusy}
+            onClick={() =>
+              handleSpeechFixture({
+                label: "English speech MP3",
+                language: "en",
+                url: new URL(
+                  "../../tests/fixtures/stt/en-short.mp3",
+                  import.meta.url,
+                ),
+              })
+            }
+          >
+            English speech (MP3)
+          </button>
+          <button
+            type="button"
+            className="poc-btn"
+            disabled={operationBusy}
+            onClick={() =>
+              handleSpeechFixture({
+                label: "Korean speech MP3",
+                language: "ko",
+                url: new URL(
+                  "../../tests/fixtures/stt/ko-short.mp3",
+                  import.meta.url,
+                ),
+              })
+            }
+          >
+            Korean speech (MP3)
+          </button>
+          <button
+            type="button"
+            className="poc-btn"
+            disabled={operationBusy}
+            onClick={() =>
+              handleSpeechFixture({
+                label: "Japanese speech MP3",
+                language: "ja",
+                url: new URL(
+                  "../../tests/fixtures/stt/ja-short.mp3",
+                  import.meta.url,
+                ),
+              })
+            }
+          >
+            Japanese speech (MP3)
+          </button>
+        </div>
+        <div className="poc-row">
+          <label>
+            Silence threshold (RMS):{" "}
+            <select
+              className="poc-select"
+              disabled={operationBusy}
+              value={silenceThreshold}
+              onChange={(e) => setSilenceThreshold(Number(e.target.value))}
+            >
+              <option value={0.002}>0.002 (quiet audio)</option>
+              <option value={0.008}>0.008 (default)</option>
+              <option value={0.02}>0.020 (noisy audio)</option>
+            </select>
+          </label>
+          <span className="poc-muted">
+            Reload audio to apply. Energy detection is not speech recognition.
+          </span>
         </div>
         <div className="poc-row">
           <button
             type="button"
             className="poc-btn"
             onClick={() => handleSyntheticFixture("silence-4s")}
-            disabled={decodeBusy}
+            disabled={operationBusy}
           >
             Run 4s silence WAV
           </button>
@@ -489,7 +737,7 @@ export function App() {
             type="button"
             className="poc-btn"
             onClick={() => handleSyntheticFixture("multi-24s")}
-            disabled={decodeBusy}
+            disabled={operationBusy}
           >
             Run 24s multi-segment WAV
           </button>
@@ -497,20 +745,41 @@ export function App() {
             type="button"
             className="poc-btn"
             onClick={() => handleSyntheticFixture("stress-60s")}
-            disabled={decodeBusy}
+            disabled={operationBusy}
           >
             Run 60s stress WAV
           </button>
         </div>
+        <p role="status" className="poc-muted">
+          Audio: {audioLabel} — {decodeStage}
+        </p>
+        <button
+          type="button"
+          className="poc-btn"
+          disabled={operationBusy || decodeStage === "idle"}
+          onClick={() => {
+            clearAudio();
+            setAudioLabel("No audio loaded");
+            setAudioSource("none");
+            setDecodeStage("idle");
+            setDecodeError(null);
+            setDecodeFailedStage(null);
+          }}
+        >
+          Clear audio
+        </button>
         {decodeError && (
-          <p className="poc-badge poc-badge-failure">{decodeError}</p>
+          <p role="alert" className="poc-badge poc-badge-failure">
+            {decodeError}
+          </p>
         )}
         {decodeSummary && (
           <>
             <p className="poc-muted">
               <strong>{audioLabel}</strong> — duration:{" "}
-              {decodeSummary.durationMs} ms ({decodeSummary.originalSampleRate}{" "}
-              Hz, {decodeSummary.originalChannels} ch -&gt;{" "}
+              {decodeSummary.durationMs} ms (decoded:{" "}
+              {decodeSummary.decodedSampleRate} Hz,{" "}
+              {decodeSummary.originalChannels} ch -&gt;{" "}
               {decodeSummary.targetSampleRate} Hz mono) | decode:{" "}
               {formatMs(decodeSummary.decodeElapsedMs)} | resample:{" "}
               {formatMs(decodeSummary.resampleElapsedMs)} | chunk:{" "}
@@ -524,6 +793,24 @@ export function App() {
               x | silence ratio: {(decodeSummary.silenceRatio * 100).toFixed(1)}
               % | heap delta: {formatBytes(decodeHeapDelta)}
             </p>
+            {previewUrl && (
+              <div className="poc-row">
+                {/* biome-ignore lint/a11y/useMediaCaption: diagnostic preview of audio before experimental captions exist */}
+                <audio
+                  controls
+                  preload="none"
+                  src={previewUrl}
+                  aria-label="Decoded mono audio preview"
+                />
+                <a
+                  className="poc-btn"
+                  href={previewUrl}
+                  download="frilsub-decoded.wav"
+                >
+                  Download decoded WAV
+                </a>
+              </div>
+            )}
             <table className="poc-table">
               <thead>
                 <tr>
@@ -560,9 +847,11 @@ export function App() {
           <label>
             Language:{" "}
             <select
+              id="stt-language"
               className="poc-select"
               value={language}
-              onChange={(e) => setLanguage(e.target.value)}
+              disabled={operationBusy}
+              onChange={(e) => changeLanguage(e.target.value)}
             >
               <option value="en">en (English)</option>
               <option value="ko">ko (Korean)</option>
@@ -573,7 +862,7 @@ export function App() {
             type="button"
             className="poc-btn poc-btn-primary"
             onClick={handlePrepareSession}
-            disabled={sessionBusy}
+            disabled={operationBusy || probeBusy}
           >
             Prepare Prompt API Audio Session
           </button>
@@ -589,7 +878,7 @@ export function App() {
             type="button"
             className="poc-btn"
             onClick={handleDestroySession}
-            disabled={!sessionRef.current}
+            disabled={operationBusy || !sessionRef.current}
           >
             Destroy session
           </button>
@@ -597,6 +886,11 @@ export function App() {
             {sessionState}
           </span>
         </div>
+        <p role="status" className="poc-muted">
+          Audio model capability ({language}):{" "}
+          {selectedAudioCapability?.state ?? "not checked"}. Session:{" "}
+          {sessionState}.
+        </p>
         <p className="poc-muted">
           {sessionDetail}
           {downloadProgress !== null
@@ -608,6 +902,7 @@ export function App() {
           <label>
             <input
               type="checkbox"
+              disabled={operationBusy}
               checked={skipSilence}
               onChange={(e) => setSkipSilence(e.target.checked)}
             />{" "}
@@ -616,6 +911,7 @@ export function App() {
           <label>
             <input
               type="checkbox"
+              disabled={operationBusy}
               checked={requestModelTimestamps}
               onChange={(e) => setRequestModelTimestamps(e.target.checked)}
             />{" "}
@@ -628,6 +924,7 @@ export function App() {
               className="poc-input"
               style={{ width: 64 }}
               placeholder="none"
+              disabled={operationBusy}
               value={injectFailureChunk}
               onChange={(e) => setInjectFailureChunk(e.target.value)}
             />
@@ -636,14 +933,20 @@ export function App() {
             type="button"
             className="poc-btn poc-btn-primary"
             onClick={handleTranscribe}
-            disabled={
-              transcribeBusy || !sessionRef.current || chunks.length === 0
-            }
+            disabled={operationBusy || transcribeBlockedReason !== null}
           >
             {transcribeBusy ? "Transcribing..." : "Transcribe decoded chunks"}
           </button>
         </div>
 
+        {transcribeBlockedReason && (
+          <p className="poc-muted">{transcribeBlockedReason}</p>
+        )}
+        {transcribeError && (
+          <p role="alert" className="poc-badge poc-badge-failure">
+            {transcribeError}
+          </p>
+        )}
         <label className="poc-muted">
           Optional reference segments JSON (from{" "}
           <code>tests/fixtures/stt/manifest.json</code>) for WER/CER &amp;
@@ -664,9 +967,62 @@ export function App() {
               {transcribeElapsedMs !== null
                 ? formatMs(transcribeElapsedMs)
                 : "running"}{" "}
-              | Cues: {cues.length}
+              | Text cues: {textCueCount} / processed: {cues.length} / total:{" "}
+              {chunks.length}
             </p>
-            <pre className="poc-pre">{formatCuesAsVtt(cues)}</pre>
+            <table className="poc-table">
+              <thead>
+                <tr>
+                  <th>Chunk</th>
+                  <th>Result</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody>
+                {cues.map((cue) => (
+                  <tr key={cue.index}>
+                    <td>{cue.chunkIndex}</td>
+                    <td>
+                      {cue.status === "ok" && !cue.text.trim()
+                        ? "empty"
+                        : cue.status}
+                    </td>
+                    <td>
+                      {cue.errorCode ?? ""} {cue.errorMessage ?? ""}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {textCueCount > 0 && (
+              <>
+                <p className="poc-muted">
+                  Experimental text; timestamps are approximate, not verified
+                  acoustic alignment. Failed or skipped chunks are omitted.
+                </p>
+                <pre className="poc-pre">{formatCuesAsVtt(cues)}</pre>
+                {!transcribeBusy && (
+                  <button
+                    type="button"
+                    className="poc-btn"
+                    onClick={() => {
+                      const url = URL.createObjectURL(
+                        new Blob([formatCuesAsVtt(cues)], {
+                          type: "text/vtt;charset=utf-8",
+                        }),
+                      );
+                      const anchor = document.createElement("a");
+                      anchor.href = url;
+                      anchor.download = "frilsub-experimental.vtt";
+                      anchor.click();
+                      setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    }}
+                  >
+                    Download experimental VTT
+                  </button>
+                )}
+              </>
+            )}
           </>
         )}
       </section>

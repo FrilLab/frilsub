@@ -210,7 +210,8 @@ export interface AudioChunkWindow {
 }
 
 export interface DecodedAudioSummary {
-  originalSampleRate: number;
+  /** Web Audio decodeAudioData may already resample to its context rate. */
+  decodedSampleRate: number;
   originalChannels: number;
   targetSampleRate: number;
   durationMs: number;
@@ -226,6 +227,8 @@ export interface DecodedAudioSummary {
 export interface DecodedAudioBatchResult {
   summary: DecodedAudioSummary;
   chunks: AudioChunkWindow[];
+  /** Full decoded mono signal (no overlapping chunk reconstruction). */
+  monoSamples: Float32Array;
 }
 
 export interface ParsedModelTimestampMarker {

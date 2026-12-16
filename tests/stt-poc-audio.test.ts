@@ -51,6 +51,43 @@ describe("stt-poc audio encoding, decoding, and chunk segmentation", () => {
     expect(computeSilenceRatio(decoded.samples, decoded.sampleRate)).toBe(1);
   });
 
+  it("never treats entirely silent short clips as active audio", () => {
+    const silent = new Float32Array(1600);
+    const chunks = segmentAudioBuffer(silent, 16000);
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toMatchObject({
+      isSilence: true,
+      sourceStartMs: 0,
+      sourceEndMs: 100,
+    });
+  });
+
+  it("bounds long silence when the user elects not to skip it", () => {
+    const chunks = segmentAudioBuffer(new Float32Array(16000 * 3), 16000, {
+      targetChunkMs: 1000,
+      maxChunkMs: 1000,
+    });
+    expect(chunks).toHaveLength(3);
+    expect(
+      chunks.every((chunk) => chunk.isSilence && chunk.durationMs === 1000),
+    ).toBe(true);
+    expect(chunks.at(-1)?.sourceEndMs).toBe(3000);
+  });
+
+  it("keeps forced active chunk splits within the configured maximum", () => {
+    const sampleRate = 16000;
+    const samples = new Float32Array(sampleRate * 5).fill(0.3);
+    const chunks = segmentAudioBuffer(samples, sampleRate, {
+      targetChunkMs: 1000,
+      maxChunkMs: 1000,
+      minChunkMs: 1000,
+      overlapMs: 100,
+    });
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.every((chunk) => chunk.durationMs <= 1000)).toBe(true);
+    expect(chunks.at(-1)?.sourceEndMs).toBe(5000);
+  });
+
   it("segments synthetic en-short.wav into leading/mid/trailing silence and two spoken chunks", () => {
     const manifest = JSON.parse(
       readFileSync(resolve(FIXTURE_DIR, "manifest.json"), "utf8"),
@@ -126,7 +163,9 @@ describe("stt-poc audio encoding, decoding, and chunk segmentation", () => {
       ],
     });
 
+    const stages: string[] = [];
     const result = await decodeAndSegmentAudio(synth.wavBuffer, {
+      onStage: (stage) => stages.push(stage),
       adapter: {
         async decodeAudioData(buf) {
           const wav = decodePcm16WavToMono(buf);
@@ -144,7 +183,12 @@ describe("stt-poc audio encoding, decoding, and chunk segmentation", () => {
       },
     });
 
+    expect(stages).toEqual(["decode", "resample", "segment"]);
     expect(result.summary.durationMs).toBe(6000);
+    expect(result.summary.decodedSampleRate).toBe(16000);
+    expect(result.monoSamples.length).toBe(96000);
+    const preview = encodeWavPcm16(result.monoSamples, 16000);
+    expect(parseWavHeader(preview).durationMs).toBe(6000);
     expect(result.chunks.filter((c) => !c.isSilence)).toHaveLength(2);
 
     // Reject empty and oversized buffers

@@ -158,6 +158,12 @@ node scripts/run-stt-poc-chrome.mjs --include-long --with-experimental-flags
    Verify `.output/chrome-mv3/manifest.json` still has `"version": "1.0.2"`, `"minimum_chrome_version": "102"`, and unchanged permissions, and `.output/chrome-mv3/stt-poc.html` exists.
 2. Open Chrome Stable -> `chrome://extensions` -> enable **Developer mode** -> **Load unpacked** -> select `.output/chrome-mv3` (or click **Reload** if the unpacked extension is already loaded from that path).
 3. Open the FrilSub popup and click **Audio / STT test** under **Development tests** (available even with detection off). The test opens in a new tab; the manual URL `chrome-extension://<EXTENSION_ID>/stt-poc.html` also works.
+   - Use the bundled **English speech (WAV)**, **English speech (MP3)**, **Korean speech (MP3)** or **Japanese speech (MP3)** button. These are actual synthetic spoken sentences, unlike the tone fixtures which only exercise energy-based segmentation.
+   - The audio status progresses through read → decode → resample → segment → ready. On failure, record the failed stage from the sanitized report; the old audio/chunks/transcript must be cleared. Reload a file using a different silence threshold if speech is too quiet.
+   - Play the decoded mono WAV using the local audio controls or click **Download decoded WAV** to check that the audio is audible and the duration is unchanged. No playback is required for decoding.
+   - Capability availability and prepared-session state are distinct. If the selected audio model is unavailable/unsupported, transcription is blocked even when decode works; this does not mean extraction failed. Changing the language destroys the prior session. Inspect per-chunk statuses (including empty responses and errors); download experimental VTT only when there are nonempty text cues and note the approximate timing.
+   - This UI is local-file/synthetic-fixture testing, not web-video extraction (#71), and does not change the NO-GO decision.
+
    - **Expected:** Zero network activity or model downloads on page load.
 4. Click **Run capability probe** (Section 1).
    - **Expected:** Displays real Chrome `LanguageModel` text/image/audio EN/KO/JA availability, WebGPU adapter, `OfflineAudioContext`, WebCodecs `AudioDecoder`, and Web Speech API batch-ineligibility note.

@@ -196,9 +196,7 @@ async function runDecodeFixture(send, sessionId, filePath) {
   );
   if (!nodeId) throw new Error("File input not found on stt-poc.html");
 
-  const prevMs =
-    (await readReport(send, sessionId))?.audio?.decodeAndChunkTotalMs ?? null;
-  const prevLabel = (await readReport(send, sessionId))?.audio?.label ?? null;
+  const previousRun = (await readReport(send, sessionId))?.decodeRunId ?? 0;
   // Reset input value so re-selecting the same filename still fires onChange.
   await evalJson(
     send,
@@ -215,13 +213,19 @@ async function runDecodeFixture(send, sessionId, filePath) {
       sessionId,
       `Boolean(document.querySelector('input[type="file"]')?.disabled)`,
     );
-    if (
-      !busy &&
-      report?.audio &&
-      (report.audio.label !== prevLabel ||
-        report.audio.decodeAndChunkTotalMs !== prevMs)
-    ) {
-      return report.audio;
+    if (!busy && report?.decodeRunId > previousRun) {
+      if (report.decodeStage === "failure") {
+        throw new Error(`Fixture decode failed at stage: ${report.decodeFailedStage}`);
+      }
+      if (report.decodeStage === "ready" && report.audio) {
+        const canPreview = await evalJson(
+          send,
+          sessionId,
+          'Boolean(document.querySelector("audio")?.getAttribute("src")?.startsWith("blob:"))',
+        );
+        if (!canPreview) throw new Error("Decoded WAV preview was not created");
+        return report.audio;
+      }
     }
   }
   throw new Error(`Timed out decoding fixture: ${filePath}`);
@@ -356,19 +360,35 @@ async function main() {
             send,
             pocSess,
             `(() => {
-              const sel = document.querySelector("select");
+              const sel = document.querySelector("#stt-language");
               sel.value = ${JSON.stringify(lang)};
               sel.dispatchEvent(new Event("change", { bubbles: true }));
             })()`,
           );
           await sleep(100);
+          const selected = await readReport(send, pocSess);
+          if (selected.transcription.language !== lang) {
+            throw new Error(`STT language selection failed: ${lang}`);
+          }
           await clickButtonByText(
             send,
             pocSess,
             "Prepare Prompt API Audio Session",
           );
-          await sleep(500);
-          const rep = await readReport(send, pocSess);
+          let rep;
+          for (let i = 0; i < 200; i += 1) {
+            await sleep(150);
+            rep = await readReport(send, pocSess);
+            const busy = await evalJson(
+              send,
+              pocSess,
+              'Boolean([...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Prepare Prompt API Audio Session")?.disabled)',
+            );
+            if (!busy) break;
+          }
+          if (!rep || rep.transcription.sessionState === "downloading") {
+            throw new Error(`Timed out preparing STT session: ${lang}`);
+          }
           prepareResults[lang] = rep.transcription.sessionState;
         }
 

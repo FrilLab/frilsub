@@ -189,12 +189,31 @@ export default function App() {
     setLanguageStatus(null);
     setSourceLanguage("");
     if (draft) {
+      const nextText = text.slice(0, MAX_DRAFT_LENGTH);
+      // Restore the original timed track if the user undoes back to exact original text.
+      if (
+        draft.originalTrack &&
+        draft.originalText !== undefined &&
+        nextText === draft.originalText
+      ) {
+        setDraft({
+          ...draft,
+          text: nextText,
+          track: draft.originalTrack,
+        });
+        setCueSession(
+          draft.originalTrack.timing === "timed"
+            ? createCueEditorSession(draft.originalTrack)
+            : null,
+        );
+        return;
+      }
       // Editing plain text directly drops cue-level timing rather than inventing timestamps.
       setCueSession(null);
       const { track: _dropped, ...rest } = draft;
       setDraft({
         ...rest,
-        text: text.slice(0, MAX_DRAFT_LENGTH),
+        text: nextText,
       });
       return;
     }
@@ -530,10 +549,14 @@ export default function App() {
     [cueSession],
   );
   const hasCueTimingErrors = Boolean(cueValidation?.hasErrors);
+  const droppedTimedEdits = Boolean(
+    draft?.originalTrack?.timing === "timed" && !cueSession,
+  );
   const isEdited = draft
     ? cueSession
       ? hasCueEdits(cueSession)
-      : draft.originalText !== undefined && draft.text !== draft.originalText
+      : droppedTimedEdits ||
+        (draft.originalText !== undefined && draft.text !== draft.originalText)
     : false;
   const sourceTrack =
     draft?.track && draft.track.plainText === editorText && !hasCueTimingErrors
@@ -570,9 +593,6 @@ export default function App() {
           : isEdited
             ? "provenanceEdited"
             : "provenanceOriginal";
-  const droppedTimedEdits = Boolean(
-    draft?.originalTrack?.timing === "timed" && !cueSession,
-  );
   useEffect(
     () => () => {
       languageJob.current?.abort();

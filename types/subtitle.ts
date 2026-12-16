@@ -161,6 +161,7 @@ export interface SubtitleTrackBase {
   readonly language?: string;
   readonly sourceLanguage?: string;
   readonly sourceTrackId?: string;
+  readonly translationRoute?: "direct" | "pivot-en";
   readonly original?: SubtitleOriginalRef;
   readonly generated?: GeneratedSubtitleMetadata;
   readonly plainText: string;

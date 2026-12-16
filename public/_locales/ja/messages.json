@@ -493,5 +493,23 @@
   },
   "sttRequestedLanguage": {
     "message": "選択言語: $1"
+  },
+  "translationRouteDirect": {
+    "message": "直接翻訳: $1"
+  },
+  "translationRoutePivotEn": {
+    "message": "英語経由: $1"
+  },
+  "translationRouteUnavailable": {
+    "message": "この言語ペアで利用できるローカル翻訳ルートがありません。"
+  },
+  "translationRouteSameLanguage": {
+    "message": "元の言語と翻訳先の言語が同じです。"
+  },
+  "translationDownloadAndRun": {
+    "message": "モデルをダウンロードして翻訳"
+  },
+  "translationDownloadPivotAndRun": {
+    "message": "英語経由モデルをダウンロードして翻訳"
   }
 }

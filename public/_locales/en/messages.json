@@ -493,5 +493,23 @@
   },
   "sttRequestedLanguage": {
     "message": "Source: $1"
+  },
+  "translationRouteDirect": {
+    "message": "Direct: $1"
+  },
+  "translationRoutePivotEn": {
+    "message": "Via English: $1"
+  },
+  "translationRouteUnavailable": {
+    "message": "No local translation route available for this pair."
+  },
+  "translationRouteSameLanguage": {
+    "message": "Source and target languages are the same."
+  },
+  "translationDownloadAndRun": {
+    "message": "Download model & translate"
+  },
+  "translationDownloadPivotAndRun": {
+    "message": "Download via English & translate"
   }
 }

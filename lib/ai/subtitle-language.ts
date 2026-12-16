@@ -1,4 +1,4 @@
-import { normalizeLanguageTag, primaryLanguageSubtag } from "./capability";
+import { normalizeTranslationLanguageTag } from "./languages";
 import {
   detectTextLanguage,
   prepareLanguageDetector,
@@ -54,11 +54,9 @@ export async function detectSubtitleLanguage(
     });
     if (options.signal.aborted) return null;
     const best = candidates[0];
-    const tag =
-      best && best.confidence >= 0.5
-        ? normalizeLanguageTag(best.language)
-        : null;
-    return tag ? primaryLanguageSubtag(tag) : null;
+    return best && best.confidence >= 0.5
+      ? normalizeTranslationLanguageTag(best.language)
+      : null;
   } finally {
     safeDestroy(prepared.instance);
   }

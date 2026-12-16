@@ -44,7 +44,14 @@ import {
   saveSessionMemo,
 } from "../../lib/editor";
 import { getDefaultLocalSttEngine } from "../../lib/stt/engine";
-import type { GeneratedTranscriptRecord } from "../../lib/stt/history";
+import {
+  computeAudioFingerprint,
+  computeTrackContentRevision,
+  findMatchingCachedTranslation,
+  findMatchingGeneratedCache,
+  type GeneratedCacheIdentity,
+  type GeneratedTranscriptRecord,
+} from "../../lib/stt/history";
 import {
   formatWhisperLanguageLabel,
   WHISPER_AUTO_LANGUAGE,
@@ -54,6 +61,7 @@ import {
   type ProgressiveJobSnapshot,
   runProgressiveSubtitleJob,
 } from "../../lib/stt/progressive-pipeline";
+import { WHISPER_BASE_Q8_REVISION } from "../../lib/stt/whisper-model";
 import {
   buildEditedTimedTrack,
   type CueEditorSession,
@@ -221,6 +229,8 @@ export default function App() {
   const [translationStatus, setTranslationStatus] =
     useState<CapabilityStatus | null>(null);
   const [progress, setProgress] = useState("");
+  const [translationReusedFromCache, setTranslationReusedFromCache] =
+    useState(false);
   const translationJob = useRef<AbortController | null>(null);
   const resetTranslation = useCallback(() => {
     translationJob.current?.abort();
@@ -228,6 +238,7 @@ export default function App() {
     setTranslation(null);
     setTranslating(false);
     setTranslationStatus(null);
+    setTranslationReusedFromCache(false);
     setProgress("");
     setView("original");
   }, []);
@@ -931,18 +942,114 @@ export default function App() {
     },
     [],
   );
-  const startTranslation = async () => {
+  const saveCachedTranslation = useCallback(
+    (
+      recordId: string,
+      activeSource: typeof sourceTrack,
+      result: TranslationJobResult,
+      coveredThroughMs?: number,
+    ) => {
+      if (tabId === null) return;
+      const revision = computeTrackContentRevision(activeSource);
+      const lastEndMs =
+        coveredThroughMs ??
+        (result.track.timing === "timed"
+          ? result.track.cues.reduce(
+              (max, c) => Math.max(max, c.endMs ?? c.startMs),
+              0,
+            )
+          : 0);
+      void (
+        chrome.runtime.sendMessage({
+          type: "SAVE_GENERATED_TRANSLATION",
+          tabId,
+          revision: tabRevisionRef.current,
+          id: recordId,
+          entry: {
+            sourceTrackRevision: revision,
+            sourceLanguage:
+              result.track.sourceLanguage ??
+              activeSource.language ??
+              sourceLanguage,
+            targetLanguage: result.track.language ?? targetLanguage,
+            routeKind: result.routeKind,
+            status:
+              result.cancelled || result.failedIds.length > 0
+                ? "partial"
+                : "complete",
+            coveredThroughMs: lastEndMs,
+            failedIds: result.failedIds,
+            translatedTrack: result.track,
+            ...(result.intermediateEnglishTrack
+              ? { intermediateEnglishTrack: result.intermediateEnglishTrack }
+              : {}),
+            updatedAt: Date.now(),
+          },
+        }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
+      )
+        .then((res) => {
+          if (res.ok) setGeneratedRecords(res.records);
+        })
+        .catch(() => undefined);
+    },
+    [sourceLanguage, tabId, targetLanguage],
+  );
+
+  const startTranslation = async (options?: {
+    forceFresh?: boolean;
+    overrideSource?: typeof sourceTrack;
+    overrideSourceLang?: string;
+    overrideTargetLang?: string;
+    overrideRecordId?: string | null;
+  }) => {
+    const activeSource = options?.overrideSource ?? sourceTrack;
+    const activeSrcLang = options?.overrideSourceLang ?? sourceLanguage;
+    const activeTargetLang = options?.overrideTargetLang ?? targetLanguage;
+    const activeRecordId =
+      options?.overrideRecordId !== undefined
+        ? options.overrideRecordId
+        : selectedGeneratedId;
+
+    if (!options?.forceFresh && activeRecordId) {
+      const record = generatedRecords.find((r) => r.id === activeRecordId);
+      if (record) {
+        const cached = findMatchingCachedTranslation(
+          record,
+          activeSource,
+          activeTargetLang,
+        );
+        if (cached && cached.status === "complete") {
+          setTranslation({
+            track: cached.translatedTrack,
+            failedIds: cached.failedIds,
+            cancelled: false,
+            routeKind: cached.routeKind,
+            ...(cached.intermediateEnglishTrack
+              ? { intermediateEnglishTrack: cached.intermediateEnglishTrack }
+              : {}),
+          });
+          setTranslationReusedFromCache(true);
+          setView("translated");
+          return;
+        }
+      }
+    }
+
     resetTranslation();
     const controller = new AbortController();
     translationJob.current = controller;
     setTranslating(true);
     try {
       const result = await translateSubtitleTrack(
-        sourceTrack,
-        { sourceLanguage, targetLanguage },
+        activeSource,
+        { sourceLanguage: activeSrcLang, targetLanguage: activeTargetLang },
         {
           signal: controller.signal,
-          ...(translationRoutePlan ? { routePlan: translationRoutePlan } : {}),
+          ...(!options?.overrideSourceLang &&
+          !options?.overrideTargetLang &&
+          translationRoutePlan
+            ? { routePlan: translationRoutePlan }
+            : {}),
           onRouteResolved: (plan) => {
             if (translationJob.current === controller) {
               setTranslationRoutePlan(plan);
@@ -960,9 +1067,16 @@ export default function App() {
       );
       if (translationJob.current === controller && !controller.signal.aborted) {
         setTranslation(result);
+        setTranslationReusedFromCache(false);
         setView("translated");
+        if (activeRecordId) {
+          saveCachedTranslation(activeRecordId, activeSource, result);
+        }
         // Refresh route status now that any downloaded leg is cached locally.
-        void resolveTranslationRoute({ sourceLanguage, targetLanguage })
+        void resolveTranslationRoute({
+          sourceLanguage: activeSrcLang,
+          targetLanguage: activeTargetLang,
+        })
           .then((plan) => setTranslationRoutePlan(plan))
           .catch(() => undefined);
       }
@@ -1266,9 +1380,146 @@ export default function App() {
     return Boolean(actualOutput && sttLanguage !== actualOutput);
   }, [draft, extractedAudio, sttLanguage]);
 
-  const runProgressiveFromExtractedAudio = async (mode: ProgressiveJobMode) => {
+  const extractedAudioFingerprint = useMemo(
+    () => (extractedAudio ? computeAudioFingerprint(extractedAudio) : null),
+    [extractedAudio],
+  );
+
+  const matchedCachedRecord = useMemo(() => {
+    if (!extractedAudio || !extractedAudioFingerprint) return null;
+    return findMatchingGeneratedCache(generatedRecords, {
+      sourceType: extractedAudio.sourceType,
+      pageOrigin: extractedAudio.pageOrigin,
+      audioFingerprint: extractedAudioFingerprint,
+      durationMs: extractedAudio.durationMs,
+      timelineOffsetMs: extractedAudio.timelineOffsetMs,
+      modelRevision: WHISPER_BASE_Q8_REVISION,
+      requestedLanguage: sttLanguage,
+    });
+  }, [
+    extractedAudio,
+    extractedAudioFingerprint,
+    generatedRecords,
+    sttLanguage,
+  ]);
+
+  const cachedAudioStatus = useMemo(() => {
+    if (!matchedCachedRecord) return null;
+    return {
+      kind: matchedCachedRecord.status === "partial" ? "partial" : "complete",
+      coveredThroughMs:
+        matchedCachedRecord.coveredThroughMs ?? extractedAudio?.durationMs ?? 0,
+    } as const;
+  }, [extractedAudio, matchedCachedRecord]);
+
+  const runProgressiveFromExtractedAudio = async (
+    mode: ProgressiveJobMode,
+    forceFresh = false,
+  ) => {
     const source = extractedAudioRef.current;
     if (!source) return;
+    const fingerprint = computeAudioFingerprint(source);
+
+    // Warm session cache reuse: avoid redoing STT for complete cached matches,
+    // or resume only remaining chunks for partial matches.
+    const cachedMatch =
+      !forceFresh && fingerprint
+        ? findMatchingGeneratedCache(generatedRecords, {
+            sourceType: source.sourceType,
+            pageOrigin: source.pageOrigin,
+            audioFingerprint: fingerprint,
+            durationMs: source.durationMs,
+            timelineOffsetMs: source.timelineOffsetMs,
+            modelRevision: WHISPER_BASE_Q8_REVISION,
+            requestedLanguage: sttLanguage,
+          })
+        : null;
+
+    if (cachedMatch && cachedMatch.status !== "partial") {
+      const activeTrack =
+        cachedMatch.editedTrack ?? cachedMatch.recognizedTrack;
+      const resolvedSrcLang =
+        normalizeTranslationLanguageTag(
+          activeTrack.language ??
+            cachedMatch.cacheIdentity?.outputLanguage ??
+            "",
+        ) ?? "";
+      selectedRef.current = null;
+      setSelected(null);
+      selectedGeneratedIdRef.current = cachedMatch.id;
+      selectedGeneratedSourceRef.current = source.sourceType;
+      setSelectedGeneratedId(cachedMatch.id);
+      setDraft({
+        id: cachedMatch.id,
+        text: activeTrack.plainText,
+        originalText: cachedMatch.recognizedTrack.plainText,
+        filename: cachedMatch.filename,
+        track: activeTrack,
+        originalTrack: cachedMatch.recognizedTrack,
+      });
+      if (
+        cachedMatch.recognizedTrack.timing === "timed" &&
+        activeTrack.timing === "timed"
+      ) {
+        let session = createCueEditorSession(cachedMatch.recognizedTrack);
+        if (cachedMatch.editedTrack?.timing === "timed") {
+          for (const cue of cachedMatch.editedTrack.cues) {
+            session = updateCueField(
+              session,
+              cue.id,
+              "startText",
+              formatEditableTimestamp(cue.startMs),
+            );
+            session = updateCueField(
+              session,
+              cue.id,
+              "endText",
+              formatEditableTimestamp(cue.endMs),
+            );
+            session = updateCueField(session, cue.id, "text", cue.text);
+          }
+        }
+        setCueSession(session);
+      } else {
+        setCueSession(null);
+        setEditorMode("text");
+      }
+      setSourceLanguage(resolvedSrcLang);
+      if (mode === "generate-and-translate" && resolvedSrcLang) {
+        const cachedTr = findMatchingCachedTranslation(
+          cachedMatch,
+          activeTrack,
+          targetLanguage,
+        );
+        if (cachedTr && cachedTr.status === "complete") {
+          setTranslation({
+            track: cachedTr.translatedTrack,
+            failedIds: cachedTr.failedIds,
+            cancelled: false,
+            routeKind: cachedTr.routeKind,
+            ...(cachedTr.intermediateEnglishTrack
+              ? { intermediateEnglishTrack: cachedTr.intermediateEnglishTrack }
+              : {}),
+          });
+          setTranslationReusedFromCache(true);
+          setView("translated");
+          toast.success(message("cacheReusedNotice"));
+          return;
+        }
+        // Reuse cached recognized transcript and translate only (0 ms STT).
+        await startTranslation({
+          overrideSource: activeTrack,
+          overrideSourceLang: resolvedSrcLang,
+          overrideTargetLang: targetLanguage,
+          overrideRecordId: cachedMatch.id,
+        });
+        return;
+      }
+      resetTranslation();
+      toast.success(message("cacheReusedNotice"));
+      return;
+    }
+
     sttJob.current?.abort();
     const controller = new AbortController();
     sttJob.current = controller;
@@ -1285,6 +1536,28 @@ export default function App() {
     const activeOrigin = state?.origin ?? null;
     const activePlayerId = playerId;
     const jobRevision = accessRevision.current;
+    const resumePartial =
+      cachedMatch?.status === "partial" &&
+      cachedMatch.recognizedTrack.timing === "timed" &&
+      Array.isArray(cachedMatch.completedChunkIndices) &&
+      cachedMatch.completedChunkIndices.length > 0
+        ? cachedMatch
+        : null;
+    const cachedPartialTr = resumePartial
+      ? findMatchingCachedTranslation(
+          resumePartial,
+          resumePartial.recognizedTrack,
+          targetLanguage,
+        )
+      : null;
+    const initialTranslations =
+      cachedPartialTr?.translatedTrack.timing === "timed"
+        ? new Map(
+            cachedPartialTr.translatedTrack.cues
+              .filter((c) => c.text.trim().length > 0)
+              .map((c) => [c.id, c.text]),
+          )
+        : undefined;
 
     const applySnapshotToUi = (snap: ProgressiveJobSnapshot) => {
       if (sttJob.current !== controller) return;
@@ -1377,6 +1650,13 @@ export default function App() {
         mode,
         sourceLanguage: sttLanguage,
         targetLanguage,
+        ...(resumePartial && resumePartial.recognizedTrack.timing === "timed"
+          ? {
+              initialCues: resumePartial.recognizedTrack.cues,
+              skipChunkIndices: new Set(resumePartial.completedChunkIndices),
+              ...(initialTranslations ? { initialTranslations } : {}),
+            }
+          : {}),
         signal: controller.signal,
         onSttStateChange: (capability) => {
           if (sttJob.current === controller) {
@@ -1432,19 +1712,54 @@ export default function App() {
       setSourceLanguage(result.outputLanguage);
 
       if (tabId !== null) {
-        void (
-          chrome.runtime.sendMessage({
+        const cacheIdentity: GeneratedCacheIdentity | undefined = fingerprint
+          ? {
+              sourceType: source.sourceType,
+              ...(source.pageOrigin ? { pageOrigin: source.pageOrigin } : {}),
+              sourceAudioId: source.id,
+              audioFingerprint: fingerprint,
+              timelineOffsetMs: source.timelineOffsetMs,
+              durationMs: source.durationMs,
+              engineId: result.track.generated?.engineId ?? "whisper-base-q8",
+              modelRevision: WHISPER_BASE_Q8_REVISION,
+              requestedLanguage: result.requestedLanguage,
+              outputLanguage: result.outputLanguage,
+            }
+          : undefined;
+        const savedRes = (await chrome.runtime
+          .sendMessage({
             type: "SAVE_GENERATED_TRANSCRIPT",
             tabId,
             revision: tabRevisionRef.current,
             track: result.track,
             filename: generatedFilename,
-          }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
-        )
-          .then((res) => {
-            if (res.ok) setGeneratedRecords(res.records);
+            ...(cacheIdentity ? { cacheIdentity } : {}),
+            status: result.isPartial ? "partial" : "complete",
+            coveredThroughMs: result.snapshot.generatedThroughMs,
+            completedChunkIndices: result.completedChunkIndices,
+            failedChunkIndices: result.failedSttChunkIndices,
           })
-          .catch(() => undefined);
+          .catch(() => ({ ok: false }))) as Reply<{
+          records: GeneratedTranscriptRecord[];
+        }>;
+        if (savedRes.ok) setGeneratedRecords(savedRes.records);
+
+        if (result.translatedTrack && result.routeKind) {
+          saveCachedTranslation(
+            result.track.id,
+            result.track,
+            {
+              track: result.translatedTrack,
+              failedIds: result.failedTranslationCueIds,
+              cancelled: result.cancelled,
+              routeKind: result.routeKind,
+              ...(result.intermediateEnglishTrack
+                ? { intermediateEnglishTrack: result.intermediateEnglishTrack }
+                : {}),
+            },
+            result.snapshot.translatedThroughMs,
+          );
+        }
       }
       if (result.failedSttChunkIndices.length > 0) {
         setSttError(
@@ -1533,6 +1848,43 @@ export default function App() {
             "")
         : "",
     );
+    const cachedTarget = findMatchingCachedTranslation(
+      record,
+      activeTrack,
+      targetLanguage,
+    );
+    if (cachedTarget) {
+      setTranslation({
+        track: cachedTarget.translatedTrack,
+        failedIds: cachedTarget.failedIds,
+        cancelled: false,
+        routeKind: cachedTarget.routeKind,
+        ...(cachedTarget.intermediateEnglishTrack
+          ? { intermediateEnglishTrack: cachedTarget.intermediateEnglishTrack }
+          : {}),
+      });
+      setTranslationReusedFromCache(true);
+      setView("translated");
+    }
+  };
+
+  const handleClearGeneratedRecords = () => {
+    if (tabId === null) return;
+    if (selectedGeneratedId !== null) clearSelection();
+    void (
+      chrome.runtime.sendMessage({
+        type: "CLEAR_GENERATED_TRANSCRIPTS",
+        tabId,
+        revision: tabRevisionRef.current,
+      }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
+    )
+      .then((res) => {
+        if (res.ok) {
+          setGeneratedRecords([]);
+          toast.success(message("sessionCacheCleared"));
+        }
+      })
+      .catch(() => undefined);
   };
 
   const handleRemoveGeneratedRecord = (id: string) => {
@@ -1741,6 +2093,7 @@ export default function App() {
         sttLanguageStale={sttLanguageStale}
         targetLanguage={targetLanguage}
         progressiveSnapshot={progressiveSnapshot}
+        cachedStatus={cachedAudioStatus}
         transcribing={transcribing}
         downloadingModel={downloadingModel}
         sttCapability={sttCapability}
@@ -1755,10 +2108,13 @@ export default function App() {
         onDownloadModel={() => void downloadSttModel()}
         onDeleteModel={() => void deleteSttModel()}
         onGenerateSubtitles={() =>
-          void runProgressiveFromExtractedAudio("generate-only")
+          void runProgressiveFromExtractedAudio("generate-only", false)
         }
         onGenerateAndTranslate={() =>
-          void runProgressiveFromExtractedAudio("generate-and-translate")
+          void runProgressiveFromExtractedAudio("generate-and-translate", false)
+        }
+        onForceRegenerate={() =>
+          void runProgressiveFromExtractedAudio("generate-only", true)
         }
         onCancelTranscription={cancelTranscription}
         onOpenWorkspaceTab={openWorkspaceTab}
@@ -1768,6 +2124,7 @@ export default function App() {
         selectedId={selectedGeneratedId}
         onSelect={selectGeneratedRecord}
         onRemove={handleRemoveGeneratedRecord}
+        onClearAll={handleClearGeneratedRecords}
       />
       <Separator />
       <div className="editor-toolbar">
@@ -1933,9 +2290,42 @@ export default function App() {
             value={targetLanguage}
             onChange={(event) => {
               const nextTarget = event.target.value;
-              resetTranslation();
               setTargetLanguage(nextTarget);
               void saveSessionTargetLanguage(nextTarget);
+              // Switching target language never reruns STT, and reuses cached target if valid.
+              if (selectedGeneratedId) {
+                const record = generatedRecords.find(
+                  (r) => r.id === selectedGeneratedId,
+                );
+                if (record) {
+                  const cached = findMatchingCachedTranslation(
+                    record,
+                    sourceTrack,
+                    nextTarget,
+                  );
+                  if (cached) {
+                    translationJob.current?.abort();
+                    translationJob.current = null;
+                    setTranslating(false);
+                    setTranslation({
+                      track: cached.translatedTrack,
+                      failedIds: cached.failedIds,
+                      cancelled: false,
+                      routeKind: cached.routeKind,
+                      ...(cached.intermediateEnglishTrack
+                        ? {
+                            intermediateEnglishTrack:
+                              cached.intermediateEnglishTrack,
+                          }
+                        : {}),
+                    });
+                    setTranslationReusedFromCache(true);
+                    setView("translated");
+                    return;
+                  }
+                }
+              }
+              resetTranslation();
             }}
           >
             {TRANSLATION_CATALOG_LANGUAGES.map((tag) => (
@@ -1967,19 +2357,30 @@ export default function App() {
                 translationRoutePlan.kind !== "pivot-en"))
           }
           onClick={() =>
-            translating ? resetTranslation() : void startTranslation()
+            translating
+              ? resetTranslation()
+              : void startTranslation({
+                  forceFresh: translationReusedFromCache,
+                })
           }
         >
           {message(
             translating
               ? "cancelAi"
-              : translationRoutePlan?.requiresDownload
-                ? translationRoutePlan.kind === "pivot-en"
-                  ? "translationDownloadPivotAndRun"
-                  : "translationDownloadAndRun"
-                : "translateSubtitles",
+              : translationReusedFromCache
+                ? "retranslateSubtitles"
+                : translationRoutePlan?.requiresDownload
+                  ? translationRoutePlan.kind === "pivot-en"
+                    ? "translationDownloadPivotAndRun"
+                    : "translationDownloadAndRun"
+                  : "translateSubtitles",
           )}
         </Button>
+        {translationReusedFromCache && !translating && (
+          <span className="text-muted" role="status">
+            {message("cacheTranslationReused")}
+          </span>
+        )}
         {translationStatus && (
           <span role="status">
             {message(`aiState_${translationStatus.state}`)}{" "}

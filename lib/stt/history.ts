@@ -1,10 +1,43 @@
+import type { ExtractedAudioSource } from "../../types/audio";
 import type { SubtitleTrack } from "../../types/subtitle";
+import { normalizeTranslationLanguageTag } from "../ai/languages";
+import { isAutoSpeechLanguage, normalizeWhisperLanguage } from "./languages";
 
 export const MAX_GENERATED_PER_TAB = 10;
 export const MAX_GENERATED_TRACK_CHARS = 128_000;
+export const MAX_CACHED_TRANSLATIONS_PER_RECORD = 6;
+export const MAX_GLOBAL_GENERATED_BYTES = 2 * 1024 * 1024;
 
 const keyForTab = (tabId: number) => `generatedTab:${tabId}`;
+const GENERATED_TAB_KEY_RE = /^generatedTab:\d+$/;
 let writeQueue: Promise<void> = Promise.resolve();
+
+export interface GeneratedCacheIdentity {
+  readonly sourceType: "detected-resource" | "local-file";
+  readonly pageOrigin?: string;
+  readonly sourceAudioId: string;
+  /** Non-reversible fingerprint of sampled PCM + media metadata (never raw audio or signed URL). */
+  readonly audioFingerprint: string;
+  readonly timelineOffsetMs: number;
+  readonly durationMs: number;
+  readonly engineId: string;
+  readonly modelRevision: string;
+  readonly requestedLanguage: string;
+  readonly outputLanguage: string;
+}
+
+export interface CachedTranslationEntry {
+  readonly sourceTrackRevision: string;
+  readonly sourceLanguage: string;
+  readonly targetLanguage: string;
+  readonly routeKind: "direct" | "pivot-en";
+  readonly status: "complete" | "partial";
+  readonly coveredThroughMs: number;
+  readonly failedIds: readonly string[];
+  readonly translatedTrack: SubtitleTrack;
+  readonly intermediateEnglishTrack?: SubtitleTrack;
+  readonly updatedAt: number;
+}
 
 export interface GeneratedTranscriptRecord {
   readonly id: string;
@@ -15,6 +48,178 @@ export interface GeneratedTranscriptRecord {
   readonly recognizedTrack: SubtitleTrack;
   /** Optional derived edited subtitle track kept separately from recognizedTrack. */
   readonly editedTrack?: SubtitleTrack;
+  /** Safe session cache identity for reuse validation (no URL-only keys, no raw audio). */
+  readonly cacheIdentity?: GeneratedCacheIdentity;
+  /** Distinguishes complete cached tracks from partial/cancelled runs. */
+  readonly status?: "complete" | "partial";
+  readonly coveredThroughMs?: number;
+  readonly completedChunkIndices?: readonly number[];
+  readonly failedChunkIndices?: readonly number[];
+  /** Cached derived translations keyed by normalized target language tag. */
+  readonly translations?: Readonly<Record<string, CachedTranslationEntry>>;
+}
+
+export interface SaveGeneratedTranscriptOptions {
+  readonly cacheIdentity?: GeneratedCacheIdentity;
+  readonly status?: "complete" | "partial";
+  readonly coveredThroughMs?: number;
+  readonly completedChunkIndices?: readonly number[];
+  readonly failedChunkIndices?: readonly number[];
+  readonly preserveTranslations?: boolean;
+}
+
+function fnv1a64Hex(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5 ^ 0x9e3779b9;
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return (
+    (h1 >>> 0).toString(16).padStart(8, "0") +
+    (h2 >>> 0).toString(16).padStart(8, "0")
+  );
+}
+
+/**
+ * Computes a deterministic, non-reversible fingerprint for an extracted audio
+ * buffer using media metadata and strided quantized sample points. Never
+ * persists raw audio samples or signed URLs. Returns null if safe identity
+ * cannot be established.
+ */
+export function computeAudioFingerprint(
+  audio: Pick<
+    ExtractedAudioSource,
+    | "sourceType"
+    | "pageOrigin"
+    | "format"
+    | "durationMs"
+    | "timelineOffsetMs"
+    | "sampleRate"
+    | "byteLength"
+    | "samples"
+  >,
+): string | null {
+  if (
+    !audio.samples ||
+    audio.samples.length === 0 ||
+    !Number.isFinite(audio.durationMs) ||
+    audio.durationMs <= 0 ||
+    !Number.isFinite(audio.sampleRate) ||
+    audio.sampleRate <= 0
+  ) {
+    return null;
+  }
+  const strideCount = Math.min(64, audio.samples.length);
+  const step = Math.max(1, Math.floor(audio.samples.length / strideCount));
+  const quantized: number[] = [];
+  for (
+    let i = 0;
+    i < audio.samples.length && quantized.length < 64;
+    i += step
+  ) {
+    quantized.push(Math.round((audio.samples[i] ?? 0) * 1000));
+  }
+  const summary = [
+    audio.sourceType,
+    audio.pageOrigin ?? "",
+    audio.format,
+    Math.round(audio.durationMs),
+    Math.round(audio.timelineOffsetMs),
+    Math.round(audio.sampleRate),
+    audio.byteLength,
+    audio.samples.length,
+    quantized.join(","),
+  ].join("|");
+  return fnv1a64Hex(summary);
+}
+
+/**
+ * Computes a deterministic content+timing revision hash for a subtitle track.
+ * Editing any cue text or timestamp changes the revision, selectively
+ * invalidating derived cached translations without touching `recognizedTrack`.
+ */
+export function computeTrackContentRevision(track: SubtitleTrack): string {
+  const parts: string[] = [
+    track.timing,
+    track.language ?? "",
+    track.generated?.timingProvenance ?? "source",
+  ];
+  if (track.timing === "timed") {
+    for (const cue of track.cues) {
+      parts.push(`${cue.id}:${cue.startMs}:${cue.endMs ?? "na"}:${cue.text}`);
+    }
+  } else {
+    parts.push(track.plainText);
+  }
+  return fnv1a64Hex(parts.join("\n"));
+}
+
+/**
+ * Finds a safe session-cached generated record matching exact media identity,
+ * origin, model revision, and requested/output speech language.
+ */
+export function findMatchingGeneratedCache(
+  records: readonly GeneratedTranscriptRecord[],
+  query: {
+    readonly sourceType: "detected-resource" | "local-file";
+    readonly pageOrigin?: string | undefined;
+    readonly audioFingerprint: string | null;
+    readonly durationMs: number;
+    readonly timelineOffsetMs: number;
+    readonly modelRevision: string;
+    readonly requestedLanguage: string;
+  },
+): GeneratedTranscriptRecord | null {
+  if (!query.audioFingerprint) return null;
+  const autoReq = isAutoSpeechLanguage(query.requestedLanguage);
+  const normalizedManual = autoReq
+    ? null
+    : normalizeWhisperLanguage(query.requestedLanguage);
+  if (!autoReq && !normalizedManual) return null;
+
+  for (const record of records) {
+    const id = record.cacheIdentity;
+    if (!id) continue;
+    if (id.sourceType !== query.sourceType) continue;
+    if (query.sourceType === "detected-resource") {
+      if (!query.pageOrigin || id.pageOrigin !== query.pageOrigin) continue;
+    }
+    if (id.audioFingerprint !== query.audioFingerprint) continue;
+    if (id.durationMs !== query.durationMs) continue;
+    if (id.timelineOffsetMs !== query.timelineOffsetMs) continue;
+    if (id.modelRevision !== query.modelRevision) continue;
+
+    if (autoReq) {
+      if (isAutoSpeechLanguage(id.requestedLanguage)) return record;
+    } else if (id.outputLanguage === normalizedManual) {
+      return record;
+    }
+  }
+  return null;
+}
+
+/**
+ * Looks up a cached translation for a record's active track (recognized or
+ * edited) and target language. Returns null if the active source content/timing
+ * revision changed (selective invalidation on cue edit).
+ */
+export function findMatchingCachedTranslation(
+  record: GeneratedTranscriptRecord,
+  activeSourceTrack: SubtitleTrack,
+  targetLanguage: string,
+): CachedTranslationEntry | null {
+  const normalizedTarget =
+    normalizeTranslationLanguageTag(targetLanguage) ?? targetLanguage.trim();
+  if (!normalizedTarget || !record.translations) return null;
+  const entry = record.translations[normalizedTarget];
+  if (!entry) return null;
+  const currentRevision = computeTrackContentRevision(activeSourceTrack);
+  if (entry.sourceTrackRevision !== currentRevision) return null;
+  return entry;
 }
 
 function trackCharCount(track: SubtitleTrack): number {
@@ -26,10 +231,18 @@ function trackCharCount(track: SubtitleTrack): number {
 }
 
 function stripOriginalBytes(track: SubtitleTrack): SubtitleTrack {
-  // Generated tracks must never carry original file bytes or raw audio.
+  // Generated/cached tracks must never carry original file bytes or raw audio.
   if (!track.original) return track;
   const { original: _omitted, ...rest } = track;
   return rest;
+}
+
+function estimateBytes(value: unknown): number {
+  try {
+    return JSON.stringify(value).length * 2;
+  } catch {
+    return MAX_GLOBAL_GENERATED_BYTES;
+  }
 }
 
 async function readRecords(
@@ -50,6 +263,98 @@ function enqueue<T>(work: () => Promise<T>): Promise<T> {
   return next;
 }
 
+async function enforceGlobalBudgetAndWrite(
+  targetTabId: number,
+  targetRecords: GeneratedTranscriptRecord[],
+): Promise<boolean> {
+  const targetKey = keyForTab(targetTabId);
+  const allEntries = new Map<string, GeneratedTranscriptRecord[]>();
+
+  try {
+    const allData = (await chrome.storage.session.get(null)) ?? {};
+    for (const [k, v] of Object.entries(allData)) {
+      if (GENERATED_TAB_KEY_RE.test(k) && Array.isArray(v)) {
+        allEntries.set(k, v as GeneratedTranscriptRecord[]);
+      }
+    }
+  } catch {
+    // Ignore global read fallback in simplified test mocks.
+  }
+
+  allEntries.set(targetKey, [...targetRecords]);
+
+  const computeTotalBytes = () => {
+    let total = 0;
+    for (const list of allEntries.values()) {
+      total += estimateBytes(list);
+    }
+    return total;
+  };
+
+  // Deterministic LRU eviction when exceeding global byte budget:
+  // drop oldest records (excluding the newest record of targetTabId).
+  while (computeTotalBytes() > MAX_GLOBAL_GENERATED_BYTES) {
+    let oldestKey: string | null = null;
+    let oldestIdx = -1;
+    let oldestTs = Number.POSITIVE_INFINITY;
+
+    for (const [k, list] of allEntries.entries()) {
+      for (let i = 0; i < list.length; i += 1) {
+        if (k === targetKey && i === 0) continue;
+        const ts = list[i]?.updatedAt ?? 0;
+        if (ts < oldestTs) {
+          oldestTs = ts;
+          oldestKey = k;
+          oldestIdx = i;
+        }
+      }
+    }
+
+    if (!oldestKey || oldestIdx < 0) break;
+    const list = allEntries.get(oldestKey);
+    if (!list) break;
+    list.splice(oldestIdx, 1);
+    if (list.length === 0) {
+      allEntries.delete(oldestKey);
+    }
+  }
+
+  const writeAll = async () => {
+    const toSet: Record<string, GeneratedTranscriptRecord[]> = {};
+    const toRemove: string[] = [];
+    for (const [k, list] of allEntries.entries()) {
+      if (list.length === 0) toRemove.push(k);
+      else toSet[k] = list;
+    }
+    if (!allEntries.has(targetKey)) {
+      toRemove.push(targetKey);
+    }
+    if (Object.keys(toSet).length > 0) {
+      await chrome.storage.session.set(toSet);
+    }
+    if (toRemove.length > 0) {
+      await chrome.storage.session.remove(toRemove);
+    }
+  };
+
+  try {
+    await writeAll();
+    return true;
+  } catch {
+    // Graceful quota-exceeded fallback: keep only the newest record for targetTabId.
+    const trimmed = targetRecords.slice(0, 1).map((rec) => {
+      const { translations: _dropTr, ...minimal } = rec;
+      return minimal;
+    });
+    try {
+      await chrome.storage.session.set({ [targetKey]: trimmed });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 export async function getTabGeneratedTranscripts(
   tabId: number,
 ): Promise<GeneratedTranscriptRecord[]> {
@@ -58,12 +363,13 @@ export async function getTabGeneratedTranscripts(
 
 /**
  * Stores a newly recognized generated track in bounded tab-scoped session
- * history. Returns false if the track exceeds session text limits.
+ * history. Returns null if the track exceeds session text limits.
  */
 export async function saveGeneratedTranscript(
   tabId: number,
   recognizedTrack: SubtitleTrack,
   filename: string,
+  options: SaveGeneratedTranscriptOptions = {},
 ): Promise<GeneratedTranscriptRecord | null> {
   if (recognizedTrack.origin !== "generated") return null;
   const sanitized = stripOriginalBytes(recognizedTrack);
@@ -71,26 +377,45 @@ export async function saveGeneratedTranscript(
 
   return enqueue(async () => {
     const existing = await readRecords(tabId);
+    const prev = existing.find((item) => item.id === sanitized.id);
     const now = Date.now();
     const record: GeneratedTranscriptRecord = {
       id: sanitized.id,
       filename,
-      createdAt: now,
+      createdAt: prev?.createdAt ?? now,
       updatedAt: now,
       recognizedTrack: sanitized,
+      ...(options.cacheIdentity
+        ? { cacheIdentity: options.cacheIdentity }
+        : {}),
+      ...(options.status ? { status: options.status } : {}),
+      ...(options.coveredThroughMs !== undefined
+        ? { coveredThroughMs: options.coveredThroughMs }
+        : {}),
+      ...(options.completedChunkIndices
+        ? { completedChunkIndices: [...options.completedChunkIndices] }
+        : {}),
+      ...(options.failedChunkIndices
+        ? { failedChunkIndices: [...options.failedChunkIndices] }
+        : {}),
+      ...(options.preserveTranslations && prev?.translations
+        ? { translations: prev.translations }
+        : {}),
     };
     const next = [
       record,
       ...existing.filter((item) => item.id !== record.id),
     ].slice(0, MAX_GENERATED_PER_TAB);
-    await chrome.storage.session.set({ [keyForTab(tabId)]: next });
-    return record;
+    const ok = await enforceGlobalBudgetAndWrite(tabId, next);
+    return ok ? record : null;
   });
 }
 
 /**
  * Saves derived edits alongside the immutable recognized track without
- * mutating or overwriting `recognizedTrack`.
+ * mutating or overwriting `recognizedTrack`. Existing cached translations
+ * keyed to `recognizedTrack`'s revision remain intact so reverting edits
+ * restores warm translation reuse cleanly.
  */
 export async function updateGeneratedTranscriptEdit(
   tabId: number,
@@ -119,8 +444,77 @@ export async function updateGeneratedTranscriptEdit(
       return updated;
     });
     if (!updated) return null;
-    await chrome.storage.session.set({ [keyForTab(tabId)]: next });
-    return updated;
+    const ok = await enforceGlobalBudgetAndWrite(tabId, next);
+    return ok ? updated : null;
+  });
+}
+
+/**
+ * Caches a derived translation entry on an existing generated transcript
+ * record, bounded per record and globally with deterministic LRU eviction.
+ */
+export async function saveGeneratedTranslation(
+  tabId: number,
+  id: string,
+  entry: CachedTranslationEntry,
+): Promise<GeneratedTranscriptRecord | null> {
+  const sanitizedTrack = stripOriginalBytes(entry.translatedTrack);
+  if (trackCharCount(sanitizedTrack) > MAX_GENERATED_TRACK_CHARS) {
+    return null;
+  }
+  const sanitizedIntermediate = entry.intermediateEnglishTrack
+    ? stripOriginalBytes(entry.intermediateEnglishTrack)
+    : undefined;
+  if (
+    sanitizedIntermediate &&
+    trackCharCount(sanitizedIntermediate) > MAX_GENERATED_TRACK_CHARS
+  ) {
+    return null;
+  }
+  const normalizedTarget =
+    normalizeTranslationLanguageTag(entry.targetLanguage) ??
+    entry.targetLanguage.trim();
+  if (!normalizedTarget) return null;
+
+  const cleanEntry: CachedTranslationEntry = {
+    sourceTrackRevision: entry.sourceTrackRevision,
+    sourceLanguage: entry.sourceLanguage,
+    targetLanguage: normalizedTarget,
+    routeKind: entry.routeKind,
+    status: entry.status,
+    coveredThroughMs: entry.coveredThroughMs,
+    failedIds: [...entry.failedIds],
+    translatedTrack: sanitizedTrack,
+    ...(sanitizedIntermediate
+      ? { intermediateEnglishTrack: sanitizedIntermediate }
+      : {}),
+    updatedAt: entry.updatedAt || Date.now(),
+  };
+
+  return enqueue(async () => {
+    const existing = await readRecords(tabId);
+    let updated: GeneratedTranscriptRecord | null = null;
+    const next = existing.map((record) => {
+      if (record.id !== id) return record;
+      const mergedEntries: Array<[string, CachedTranslationEntry]> =
+        Object.entries(record.translations ?? {}).filter(
+          ([lang]) => lang !== normalizedTarget,
+        );
+      mergedEntries.push([normalizedTarget, cleanEntry]);
+      mergedEntries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+      const bounded = Object.fromEntries(
+        mergedEntries.slice(0, MAX_CACHED_TRANSLATIONS_PER_RECORD),
+      );
+      updated = {
+        ...record,
+        updatedAt: Date.now(),
+        translations: bounded,
+      };
+      return updated;
+    });
+    if (!updated) return null;
+    const ok = await enforceGlobalBudgetAndWrite(tabId, next);
+    return ok ? updated : null;
   });
 }
 
@@ -142,6 +536,30 @@ export async function removeGeneratedTranscript(
       await chrome.storage.session.remove(keyForTab(tabId));
     } else {
       await chrome.storage.session.set({ [keyForTab(tabId)]: next });
+    }
+  });
+}
+
+/**
+ * Clears only detected-resource cached transcripts for a tab (used when
+ * site detection is turned OFF, keeping user-imported local-file transcripts
+ * untouched until explicit clear or navigation/tab close).
+ */
+export async function clearDetectedGeneratedTranscripts(
+  tabId: number,
+): Promise<void> {
+  await enqueue(async () => {
+    const existing = await readRecords(tabId);
+    const remaining = existing.filter(
+      (record) =>
+        (record.cacheIdentity?.sourceType ??
+          record.recognizedTrack.generated?.sourceType) === "local-file",
+    );
+    if (remaining.length === existing.length) return;
+    if (remaining.length === 0) {
+      await chrome.storage.session.remove(keyForTab(tabId));
+    } else {
+      await chrome.storage.session.set({ [keyForTab(tabId)]: remaining });
     }
   });
 }

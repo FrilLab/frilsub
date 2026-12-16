@@ -30,6 +30,32 @@ export interface SubtitleEntry {
   excluded?: true;
 }
 
+export interface CachedTranslationPayload {
+  readonly sourceTrackRevision: string;
+  readonly sourceLanguage: string;
+  readonly targetLanguage: string;
+  readonly routeKind: "direct" | "pivot-en";
+  readonly status: "complete" | "partial";
+  readonly coveredThroughMs: number;
+  readonly failedIds: readonly string[];
+  readonly translatedTrack: SubtitleTrack;
+  readonly intermediateEnglishTrack?: SubtitleTrack;
+  readonly updatedAt: number;
+}
+
+export interface GeneratedCacheIdentityPayload {
+  readonly sourceType: "detected-resource" | "local-file";
+  readonly pageOrigin?: string;
+  readonly sourceAudioId: string;
+  readonly audioFingerprint: string;
+  readonly timelineOffsetMs: number;
+  readonly durationMs: number;
+  readonly engineId: string;
+  readonly modelRevision: string;
+  readonly requestedLanguage: string;
+  readonly outputLanguage: string;
+}
+
 export type ExtensionMessage =
   | { type: "GET_STATE"; tabId: number }
   | { type: "GET_CONTENT"; tabId: number; id: string }
@@ -40,6 +66,11 @@ export type ExtensionMessage =
       revision: number;
       track: SubtitleTrack;
       filename: string;
+      cacheIdentity?: GeneratedCacheIdentityPayload;
+      status?: "complete" | "partial";
+      coveredThroughMs?: number;
+      completedChunkIndices?: readonly number[];
+      failedChunkIndices?: readonly number[];
     }
   | {
       type: "UPDATE_GENERATED_EDIT";
@@ -49,10 +80,22 @@ export type ExtensionMessage =
       editedTrack: SubtitleTrack | null;
     }
   | {
+      type: "SAVE_GENERATED_TRANSLATION";
+      tabId: number;
+      revision: number;
+      id: string;
+      entry: CachedTranslationPayload;
+    }
+  | {
       type: "REMOVE_GENERATED_TRANSCRIPT";
       tabId: number;
       revision: number;
       id: string;
+    }
+  | {
+      type: "CLEAR_GENERATED_TRANSCRIPTS";
+      tabId: number;
+      revision: number;
     }
   | { type: "STOP_DETECTION"; tabId: number }
   | {

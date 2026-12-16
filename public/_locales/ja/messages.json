@@ -535,5 +535,29 @@
   },
   "progressiveStrategyPipelined": {
     "message": "段階的パイプラインモード"
+  },
+  "cacheReusedNotice": {
+    "message": "セッションキャッシュから再利用済み (再文字起こしなし)。"
+  },
+  "cachePartialNotice": {
+    "message": "部分字幕がキャッシュ済み ($1) — 残りの音声を続けて処理できます。"
+  },
+  "cacheTranslationReused": {
+    "message": "キャッシュ済み翻訳を再利用しました。"
+  },
+  "clearSessionCache": {
+    "message": "セッションキャッシュを削除"
+  },
+  "sessionCacheCleared": {
+    "message": "タブのセッションキャッシュを削除しました。"
+  },
+  "retranslateSubtitles": {
+    "message": "再翻訳"
+  },
+  "resumeRemaining": {
+    "message": "残りを再開"
+  },
+  "cachedTargetsSummary": {
+    "message": "キャッシュ: $1"
   }
 }

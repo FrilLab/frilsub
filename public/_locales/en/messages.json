@@ -535,5 +535,29 @@
   },
   "progressiveStrategyPipelined": {
     "message": "Progressive pipelined mode"
+  },
+  "cacheReusedNotice": {
+    "message": "Reused from session cache (no re-transcription)."
+  },
+  "cachePartialNotice": {
+    "message": "Cached partial transcript ($1) — resume to process remaining audio."
+  },
+  "cacheTranslationReused": {
+    "message": "Reused cached translation."
+  },
+  "clearSessionCache": {
+    "message": "Clear session cache"
+  },
+  "sessionCacheCleared": {
+    "message": "Cleared tab session cache."
+  },
+  "retranslateSubtitles": {
+    "message": "Retranslate"
+  },
+  "resumeRemaining": {
+    "message": "Resume remaining"
+  },
+  "cachedTargetsSummary": {
+    "message": "Cached: $1"
   }
 }

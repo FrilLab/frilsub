@@ -38,10 +38,12 @@ import {
   getTabSubtitles,
 } from "../lib/storage";
 import {
+  clearDetectedGeneratedTranscripts,
   clearTabGeneratedTranscripts,
   getTabGeneratedTranscripts,
   removeGeneratedTranscript,
   saveGeneratedTranscript,
+  saveGeneratedTranslation,
   updateGeneratedTranscriptEdit,
 } from "../lib/stt/history";
 import { detectSubtitle } from "../lib/subtitles/detector";
@@ -81,7 +83,7 @@ function invalidate(tabId?: number) {
   }
 }
 
-async function resetCapture(clearActivation = true) {
+async function resetCapture(clearActivation = true, clearAllGenerated = true) {
   const tabs = await chrome.tabs.query({});
   await Promise.all(
     tabs.map((tab) =>
@@ -99,10 +101,17 @@ async function resetCapture(clearActivation = true) {
   await chrome.storage.session.remove([
     ...subtitleKeys,
     ...audioKeys,
-    ...generatedKeys,
+    ...(clearAllGenerated ? generatedKeys : []),
     "captureScope",
     ...(clearActivation ? [ACTIVATION_KEY] : []),
   ]);
+  if (!clearAllGenerated) {
+    await Promise.all(
+      generatedKeys.map((key) =>
+        clearDetectedGeneratedTranscripts(Number(key.slice(13))),
+      ),
+    );
+  }
   await Promise.all(
     subtitleKeys.map((key) => setTabAppearance(Number(key.slice(4)), false, 0)),
   );
@@ -394,7 +403,7 @@ async function handle(
     return serial(async () => {
       const settings = await getDetectionSettings();
       await saveDetectionSettings({ ...settings, enabled: false });
-      await resetCapture();
+      await resetCapture(true, false);
       await refreshAllActions();
       return stateFor(message.tabId);
     });
@@ -452,6 +461,21 @@ async function handle(
         message.tabId,
         message.track,
         message.filename,
+        {
+          ...(message.cacheIdentity
+            ? { cacheIdentity: message.cacheIdentity }
+            : {}),
+          ...(message.status ? { status: message.status } : {}),
+          ...(message.coveredThroughMs !== undefined
+            ? { coveredThroughMs: message.coveredThroughMs }
+            : {}),
+          ...(message.completedChunkIndices
+            ? { completedChunkIndices: message.completedChunkIndices }
+            : {}),
+          ...(message.failedChunkIndices
+            ? { failedChunkIndices: message.failedChunkIndices }
+            : {}),
+        },
       );
       return {
         ok: saved !== null,
@@ -475,6 +499,22 @@ async function handle(
       };
     });
   }
+  if (message.type === "SAVE_GENERATED_TRANSLATION") {
+    return serial(async () => {
+      if (message.revision !== revisionFor(message.tabId)) {
+        return { ok: false, error: "staleRevision" };
+      }
+      const saved = await saveGeneratedTranslation(
+        message.tabId,
+        message.id,
+        message.entry,
+      );
+      return {
+        ok: saved !== null,
+        records: await getTabGeneratedTranscripts(message.tabId),
+      };
+    });
+  }
   if (message.type === "REMOVE_GENERATED_TRANSCRIPT") {
     return serial(async () => {
       if (message.revision !== revisionFor(message.tabId)) {
@@ -484,6 +524,18 @@ async function handle(
       return {
         ok: true,
         records: await getTabGeneratedTranscripts(message.tabId),
+      };
+    });
+  }
+  if (message.type === "CLEAR_GENERATED_TRANSCRIPTS") {
+    return serial(async () => {
+      if (message.revision !== revisionFor(message.tabId)) {
+        return { ok: false, error: "staleRevision" };
+      }
+      await clearTabGeneratedTranscripts(message.tabId);
+      return {
+        ok: true,
+        records: [],
       };
     });
   }

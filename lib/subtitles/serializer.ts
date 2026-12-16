@@ -363,7 +363,11 @@ export function serializeSubtitleTrack(
     };
   }
 
-  if (track.timing !== "timed") {
+  if (
+    track.timing !== "timed" ||
+    track.generated?.timingProvenance === "unavailable" ||
+    secondary?.generated?.timingProvenance === "unavailable"
+  ) {
     return {
       ok: false,
       format,
@@ -443,10 +447,15 @@ export function serializeSubtitleTrack(
   if (options?.includeVttLanguageHeader !== false && safeLanguage) {
     headerLines.push(`Language: ${safeLanguage}`);
   }
+  const generatedMeta = track.generated ?? secondary?.generated;
+  const noteBlock =
+    generatedMeta && generatedMeta.timingProvenance === "approximate"
+      ? `NOTE FrilSub generated subtitles (approximate timing, ${generatedMeta.timingBasis})\n\n`
+      : "";
   return {
     ok: true,
     format: "vtt",
-    content: `${headerLines.join("\n")}\n\n${blocks.join("\n\n")}\n`,
+    content: `${headerLines.join("\n")}\n\n${noteBlock}${blocks.join("\n\n")}\n`,
     mimeType: "text/vtt;charset=utf-8",
   };
 }

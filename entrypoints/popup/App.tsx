@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
 import { AudioPanel } from "../../components/audio-panel";
 import { CueEditor } from "../../components/cue-editor";
+import { GeneratedList } from "../../components/generated-list";
 import { SubtitleList } from "../../components/subtitle-list";
 import { SubtitlePreview } from "../../components/subtitle-preview";
 import { Button } from "../../components/ui/button";
@@ -29,11 +30,20 @@ import {
   type SubtitleDraft,
   saveSessionMemo,
 } from "../../lib/editor";
+import {
+  type GeneratedTranscriptRecord,
+  getTabGeneratedTranscripts,
+  removeGeneratedTranscript,
+  revertGeneratedTranscriptEdit,
+  saveGeneratedTranscript,
+  updateGeneratedTranscriptEdit,
+} from "../../lib/stt/history";
 import { runBatchTranscriptionJob } from "../../lib/stt/pipeline";
 import {
   buildEditedTimedTrack,
   type CueEditorSession,
   createCueEditorSession,
+  formatEditableTimestamp,
   hasCueEdits,
   revertAllCues,
   revertCue,
@@ -120,6 +130,12 @@ export default function App() {
   const [tabId, setTabId] = useState<number | null>(null);
   const [items, setItems] = useState<SubtitleEntry[]>([]);
   const [audioItems, setAudioItems] = useState<AudioResourceSummary[]>([]);
+  const [generatedRecords, setGeneratedRecords] = useState<
+    GeneratedTranscriptRecord[]
+  >([]);
+  const [selectedGeneratedId, setSelectedGeneratedId] = useState<string | null>(
+    null,
+  );
   const [extractedAudio, setExtractedAudio] =
     useState<ExtractedAudioSource | null>(null);
   const [extractingAudioId, setExtractingAudioId] = useState<string | null>(
@@ -191,6 +207,7 @@ export default function App() {
     selectionRequestId.current += 1;
     selectedRef.current = null;
     setSelected(null);
+    setSelectedGeneratedId(null);
     setDraft(null);
     setCueSession(null);
     setEditorMode("text");
@@ -230,6 +247,7 @@ export default function App() {
     clearExtractedAudio(true);
     setItems([]);
     setAudioItems([]);
+    setGeneratedRecords([]);
     setPlayers([]);
     setPlayerId("");
     setPlayerSearched(false);
@@ -265,10 +283,37 @@ export default function App() {
       // Editing plain text directly drops cue-level timing rather than inventing timestamps.
       setCueSession(null);
       const { track: _dropped, ...rest } = draft;
+      const nextText = text.slice(0, MAX_DRAFT_LENGTH);
       setDraft({
         ...rest,
-        text: text.slice(0, MAX_DRAFT_LENGTH),
+        text: nextText,
       });
+      if (tabId !== null && selectedGeneratedId === draft.id) {
+        const baseMeta = draft.originalTrack?.generated;
+        const editedUntimed = createUntimedSubtitleTrack({
+          id: draft.id,
+          text: nextText,
+          origin: "generated",
+          ...(draft.originalTrack?.language
+            ? { language: draft.originalTrack.language }
+            : {}),
+          ...(baseMeta
+            ? {
+                generated: {
+                  ...baseMeta,
+                  timingProvenance: "unavailable",
+                },
+              }
+            : {}),
+        });
+        void updateGeneratedTranscriptEdit(tabId, draft.id, {
+          ...editedUntimed,
+          edited: true,
+        })
+          .then(() => getTabGeneratedTranscripts(tabId))
+          .then(setGeneratedRecords)
+          .catch(() => undefined);
+      }
       return;
     }
     if (!memoReady) return;
@@ -291,6 +336,16 @@ export default function App() {
         text: built.track.plainText,
         track: built.track,
       });
+      if (tabId !== null && selectedGeneratedId === draft.id) {
+        void updateGeneratedTranscriptEdit(
+          tabId,
+          draft.id,
+          built.edited ? built.track : null,
+        )
+          .then(() => getTabGeneratedTranscripts(tabId))
+          .then(setGeneratedRecords)
+          .catch(() => undefined);
+      }
     } else {
       const nextText = nextSession.cues
         .map((cue) => cue.text.trim())
@@ -340,6 +395,12 @@ export default function App() {
       setEditorMode("text");
     }
     setSourceLanguage(originalTrack?.language?.split("-")[0] ?? "");
+    if (tabId !== null && selectedGeneratedId === draft.id) {
+      void revertGeneratedTranscriptEdit(tabId, draft.id)
+        .then(() => getTabGeneratedTranscripts(tabId))
+        .then(setGeneratedRecords)
+        .catch(() => undefined);
+    }
   };
 
   const refresh = useCallback(
@@ -367,6 +428,13 @@ export default function App() {
       setState(response);
       setItems(response.subtitles);
       setAudioItems(response.audioResources ?? []);
+      const history = await getTabGeneratedTranscripts(id).catch(() => []);
+      if (
+        requestId === refreshRequestId.current &&
+        revision === accessRevision.current
+      ) {
+        setGeneratedRecords(history);
+      }
     },
     [clearPreview],
   );
@@ -393,6 +461,7 @@ export default function App() {
         area === "session" &&
         (changes[`tab:${tabId}`] ||
           changes[`audioTab:${tabId}`] ||
+          changes[`generatedTab:${tabId}`] ||
           changes.detectionSettings)
       ) {
         if (changes.detectionSettings) clearPreview();
@@ -493,6 +562,7 @@ export default function App() {
     const requestId = ++selectionRequestId.current;
     selectedRef.current = entry.id;
     setSelected(entry.id);
+    setSelectedGeneratedId(null);
     resetTranslation();
     languageJob.current?.abort();
     setDetectingLanguage(false);
@@ -768,21 +838,32 @@ export default function App() {
       subtitleExportFilename(
         draft?.filename ?? "subtitle",
         format,
-        view === "original"
-          ? isEdited
-            ? "edited"
-            : "original"
-          : view === "translated"
-            ? targetLanguage
-            : `${sourceLanguage}-${targetLanguage}`,
+        isGenerated
+          ? view === "original"
+            ? isEdited
+              ? "generated-edited"
+              : "generated"
+            : view === "translated"
+              ? `generated-${targetLanguage}`
+              : `generated-${sourceLanguage}-${targetLanguage}`
+          : view === "original"
+            ? isEdited
+              ? "edited"
+              : "original"
+            : view === "translated"
+              ? targetLanguage
+              : `${sourceLanguage}-${targetLanguage}`,
       ),
     );
   };
   const canExportTimed =
     !hasCueTimingErrors &&
     sourceTrack.timing === "timed" &&
+    sourceTrack.generated?.timingProvenance !== "unavailable" &&
     sourceTrack.cues.length > 0 &&
     sourceTrack.cues.every((cue) => cue.endMs !== null);
+  const exportIsApproximate =
+    canExportTimed && sourceTrack.generated?.timingProvenance === "approximate";
   const canExport =
     !loading &&
     !hasCueTimingErrors &&
@@ -949,11 +1030,13 @@ export default function App() {
       setLanguageStatus(null);
       selectedRef.current = null;
       setSelected(null);
+      const generatedFilename = `${source.name}.vtt`;
+      setSelectedGeneratedId(result.track.id);
       setDraft({
         id: result.track.id,
         text: result.track.plainText,
         originalText: result.track.plainText,
-        filename: `${source.name}.vtt`,
+        filename: generatedFilename,
         track: result.track,
         originalTrack: result.track,
       });
@@ -964,6 +1047,12 @@ export default function App() {
         setEditorMode("text");
       }
       setSourceLanguage(result.track.language?.split("-")[0] ?? sttLanguage);
+      if (tabId !== null) {
+        void saveGeneratedTranscript(tabId, result.track, generatedFilename)
+          .then(() => getTabGeneratedTranscripts(tabId))
+          .then(setGeneratedRecords)
+          .catch(() => undefined);
+      }
       if (result.failedChunkIndices.length > 0) {
         setSttError(
           message(
@@ -983,6 +1072,67 @@ export default function App() {
         setTranscribing(false);
       }
     }
+  };
+
+  const selectGeneratedRecord = (record: GeneratedTranscriptRecord) => {
+    if (selectedGeneratedId === record.id) {
+      clearSelection();
+      return;
+    }
+    selectionRequestId.current += 1;
+    selectedRef.current = null;
+    setSelected(null);
+    setSelectedGeneratedId(record.id);
+    resetTranslation();
+    languageJob.current?.abort();
+    setDetectingLanguage(false);
+    setLanguageStatus(null);
+    const activeTrack = record.editedTrack ?? record.recognizedTrack;
+    setDraft({
+      id: record.id,
+      text: activeTrack.plainText,
+      originalText: record.recognizedTrack.plainText,
+      filename: record.filename,
+      track: activeTrack,
+      originalTrack: record.recognizedTrack,
+    });
+    if (
+      record.recognizedTrack.timing === "timed" &&
+      activeTrack.timing === "timed"
+    ) {
+      let session = createCueEditorSession(record.recognizedTrack);
+      if (record.editedTrack?.timing === "timed") {
+        for (const cue of record.editedTrack.cues) {
+          session = updateCueField(
+            session,
+            cue.id,
+            "startText",
+            formatEditableTimestamp(cue.startMs),
+          );
+          session = updateCueField(
+            session,
+            cue.id,
+            "endText",
+            formatEditableTimestamp(cue.endMs),
+          );
+          session = updateCueField(session, cue.id, "text", cue.text);
+        }
+      }
+      setCueSession(session);
+    } else {
+      setCueSession(null);
+      setEditorMode("text");
+    }
+    setSourceLanguage(record.recognizedTrack.language?.split("-")[0] ?? "");
+  };
+
+  const handleRemoveGeneratedRecord = (id: string) => {
+    if (tabId === null) return;
+    if (selectedGeneratedId === id) clearSelection();
+    void removeGeneratedTranscript(tabId, id)
+      .then(() => getTabGeneratedTranscripts(tabId))
+      .then(setGeneratedRecords)
+      .catch(() => undefined);
   };
 
   const extractDetectedAudio = async (resource: AudioResourceSummary) => {
@@ -1173,6 +1323,12 @@ export default function App() {
         onChangeSttLanguage={setSttLanguage}
         onGenerateSubtitles={() => void generateFromExtractedAudio()}
         onCancelTranscription={cancelTranscription}
+      />
+      <GeneratedList
+        records={generatedRecords}
+        selectedId={selectedGeneratedId}
+        onSelect={selectGeneratedRecord}
+        onRemove={handleRemoveGeneratedRecord}
       />
       <Separator />
       <div className="editor-toolbar">
@@ -1382,8 +1538,15 @@ export default function App() {
             {format.toUpperCase()}
           </Button>
         ))}
+        {exportIsApproximate && (
+          <span className="text-muted">
+            {message("exportApproximateNotice")}
+          </span>
+        )}
         {!canExportTimed && (
-          <span className="text-muted">{message("timingUnavailable")}</span>
+          <span className="text-muted">
+            {message(isGenerated ? "exportUntimedUseTxt" : "timingUnavailable")}
+          </span>
         )}
       </div>
       {active && (

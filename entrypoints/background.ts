@@ -37,6 +37,7 @@ import {
   findSubtitle,
   getTabSubtitles,
 } from "../lib/storage";
+import { clearTabGeneratedTranscripts } from "../lib/stt/history";
 import { detectSubtitle } from "../lib/subtitles/detector";
 import { fetchSubtitle } from "../lib/subtitles/fetcher";
 import { parseSubtitleTrack } from "../lib/subtitles/parser";
@@ -86,9 +87,13 @@ async function resetCapture(clearActivation = true) {
   const audioKeys = Object.keys(data).filter((key) =>
     /^audioTab:\d+$/.test(key),
   );
+  const generatedKeys = Object.keys(data).filter((key) =>
+    /^generatedTab:\d+$/.test(key),
+  );
   await chrome.storage.session.remove([
     ...subtitleKeys,
     ...audioKeys,
+    ...generatedKeys,
     "captureScope",
     ...(clearActivation ? [ACTIVATION_KEY] : []),
   ]);
@@ -296,6 +301,7 @@ export default defineBackground(() => {
       await stopVideoOverlay(tabId);
       await clearTab(tabId);
       await clearTabAudioResources(tabId);
+      await clearTabGeneratedTranscripts(tabId);
       await cancelPendingForTab(tabId);
       await stateFor(tabId);
     }).catch(() => undefined);
@@ -308,6 +314,7 @@ export default defineBackground(() => {
     void serial(async () => {
       await clearTab(tabId);
       await clearTabAudioResources(tabId);
+      await clearTabGeneratedTranscripts(tabId);
       await cancelPendingForTab(tabId);
       tabRevisions.delete(tabId);
     }).catch(() => undefined);

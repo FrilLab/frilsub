@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Extract, edit, copy and download subtitles from web videos. Open source, no account required."
   },
-  "pocTestTools": { "message": "Development tests" },
-  "pocAiTest": { "message": "AI / Translation test" },
-  "pocSttTest": { "message": "Audio / STT test" },
   "subtitleCount": { "message": "Subtitles: $1" },
   "characterCount": { "message": "$1 characters" },
   "emptyTitle": { "message": "No subtitles detected." },

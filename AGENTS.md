@@ -1,11 +1,13 @@
 # FrilSub development instructions
 
-FrilSub is a local-first tool for downloading, translating and transcribing web-video subtitles. Its current v1.0.2 release detects subtitle resources, fetches them only on user request, extracts and edits text locally, and preserves original downloads. Translation and transcription are roadmap work, not shipped v1.0.2 features; do not describe them as available until implemented and verified.
+FrilSub is a local-first web-video subtitle downloader, generator, editor and translator, with transcription for recorded/on-demand sources. The current v1.0.2 release detects subtitle resources, fetches them only on user request, extracts and edits supported text locally, and preserves original downloads. Generation, transcription, translation and timed editing are roadmap work; do not describe them as shipped until implemented and verified.
 
 ## Product scope and design
 
-- Keep FrilSub focused on subtitle data and its language content. General web image and asset discovery belongs to FrilLens.
-- Preserve the existing v1.0.2 detection, preview, editing, copying, text export, original-byte download, tab isolation, privacy behavior and minimum Chrome version of 102.
+- Keep FrilSub focused on recorded/on-demand video subtitles and their language content. General web image and asset discovery belongs to FrilLens.
+- Preserve existing detection, preview, editing, copying, text export, original-byte download, tab isolation, privacy behavior and minimum Chrome version of 102.
+- Through v2.0, transcription means local, file/buffer-based processing of authorized recorded media. Live audio recording/capture, microphone input, live broadcast recognition, meeting interpretation and real-time translated voice are deferred to #78 and require a separate post-v2.0 maintainer decision. Do not add their production code or permissions to current milestones.
+- AI subtitle summarization (#66) is deferred until after v3.0, demonstrated user demand and explicit maintainer approval. Do not add its API, UI, model downloads or QA dependency before then.
 - Apply FrilLab's `DESIGN.md` and [Engineering Standard](https://github.com/FrilLab/Engineering-Standard) where applicable. Prefer functional minimalism, clear contextual controls, keyboard access, readable localized text, and equivalent light/dark hierarchy; follow the standard's security, review and release controls.
 - Keep the popup focused and localized in English, Korean and Japanese. Avoid speculative abstractions and unused directories.
 
@@ -14,15 +16,16 @@ FrilSub is a local-first tool for downloading, translating and transcribing web-
 - Use WXT, strict TypeScript, React, Tailwind CSS, shadcn/ui patterns, Lucide React, Chrome i18n, Biome, Vitest and pnpm.
 - Keep WXT's default entrypoint/build structure. Do not separately configure Vite or duplicate manifest management.
 - Do not add Next.js, React Router, state/query libraries, Axios, i18next, animation frameworks, backend services, databases or unused provider frameworks.
-- AI features may use only browser-native APIs whose on-device inference behavior is verified in the actual supported Chrome context. Feature-detect API, language, device and runtime support; do not assume availability from type definitions or mocks.
+- AI features may use only browser-native APIs whose on-device inference behavior is verified in the actual supported Chrome context. The #70 file/buffer STT gate must establish local inference, viable timestamps and measured limits before production generation work; alternative engines or dependencies require separate maintainer approval.
 - Never use paid AI APIs, API keys, remote inference or fallback services. Do not add accounts, telemetry, analytics, or services that upload subtitle text or audio.
 - Keep the minimum Chrome version at 102. Isolate newer optional APIs behind runtime checks so unsupported or older Chrome versions retain all existing subtitle workflows. Do not raise the minimum without a separate compatibility review and human approval.
 
 ## AI activation and privacy
 
-- Do not download or prepare an AI model on install, startup, page load, capability checks, or in the background. A clearly labeled user action must initiate each model download; report actual per-device and per-language availability and failures.
+- Do not download or prepare an AI model on install, startup, page load, capability checks, or in the background. A clearly labeled user action must initiate each model download and processing operation; report actual per-device and per-language availability and failures.
 - Never send subtitle text or audio to an inference service. A browser-native API is eligible only after real-browser evidence confirms inference stays on-device, including an offline check after any explicitly requested model download.
-- Do not capture audio until the user has explicitly consented and activates capture. Limit future capture to the selected tab, show an active capture state and a stop control, retain no raw audio, and clean up on stop, navigation, tab close, failure or revocation. Never fall back to microphone, screen capture, another tab or remote recognition.
+- For recorded media, access audio resources only from an authorized source and process them only after a user action. Bound processing and clear temporary buffers when the operation ends; do not persist raw audio by default.
+- Do not implement live audio capture, microphone input or related production permissions through v2.0. If a separate post-v2.0 scope is approved, capture must require explicit consent and a separate start action, visibly identify the active selected-tab capture, provide a stop control, retain no raw audio, and clean up on stop, navigation, tab close, failure or revocation. Never fall back to microphone, screen capture, another tab or remote recognition.
 - `webRequest` exposes metadata, never response bodies. Fetch subtitle content only after explicit user action. Request minimal optional permissions; any future permission must be justified, scoped, user initiated where supported, and separately reviewed.
 - Validate messages and registered URLs, bound requests, render subtitle data as text, and never log signed URLs, secrets or subtitle contents.
 - Never reproduce authentication headers, collect credentials, bypass DRM or access restrictions, or send subtitle content to a server.
@@ -31,8 +34,9 @@ FrilSub is a local-first tool for downloading, translating and transcribing web-
 
 ## Verification and release
 
-- Run `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build` and `pnpm zip` when available.
-- Automated checks do not replace installing the unpacked build in real Chrome. Verify the existing workflows in Chrome stable and test compatibility at the declared minimum where a runnable environment is available. Record browser, OS, hardware, commit, result and evidence; do not claim untested site or API support.
-- For AI changes, verify real API and language availability, explicit model download, failure and unsupported paths, and offline inference. For audio capture, verify explicit consent, visible capture state, playback, stop and lifecycle cleanup in real Chrome.
-- Require human review before merge or release. See `docs/ARCHITECTURE.md`, `docs/ROADMAP.md` and `docs/RELEASE.md` for the architecture, milestone permissions and release evidence gates.
+- For each PR, run targeted tests and `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build`; run `pnpm zip` when packaging is relevant. Use CI/security checks as applicable.
+- Run real-Chrome feature smoke as soon as an end-to-end flow works. #54 and #70 are early technical decision gates; mocks and headless runs do not prove browser API or site support. Keep essential privacy, permission, lifecycle and original-file regression checks when affected.
+- Treat v1.1–v1.3 as internal development checkpoints, not separate public releases. Run the comprehensive integrated release-candidate matrix at #75; prepare the exact package with #85 and publish only after explicit maintainer approval.
+- Record tested commit, Chrome/OS/device, language/model status, result and sanitized evidence. Never include subtitle content, signed URLs, credentials or secrets. Do not claim untested site, API, accuracy, speed or language support.
+- Require human review before merge. Keep the current source/store version unchanged during internal milestones. See `docs/ARCHITECTURE.md`, `docs/ROADMAP.md` and `docs/RELEASE.md` for product boundaries, sequencing and evidence gates.
 - Pin GitHub Actions by full commit SHA and configure Dependabot.

@@ -217,5 +217,80 @@
   },
   "overlayStarted": {
     "message": "字幕を表示中"
+  },
+  "provenanceManual": {
+    "message": "手動入力"
+  },
+  "provenanceOriginal": {
+    "message": "オリジナル"
+  },
+  "provenanceEdited": {
+    "message": "編集済み"
+  },
+  "provenanceTranslated": {
+    "message": "翻訳済み"
+  },
+  "provenanceBilingual": {
+    "message": "二言語"
+  },
+  "editorModeText": {
+    "message": "テキスト"
+  },
+  "editorModeCues": {
+    "message": "キュー ($1)"
+  },
+  "revertEdits": {
+    "message": "元に戻す"
+  },
+  "revertCue": {
+    "message": "キュー $1 を元に戻す"
+  },
+  "seekToCue": {
+    "message": "キュー $1 の位置へ移動"
+  },
+  "cueEditorLabel": {
+    "message": "タイムスタンプ字幕キューエディター"
+  },
+  "cueStartTime": {
+    "message": "キュー $1 開始時刻"
+  },
+  "cueEndTime": {
+    "message": "キュー $1 終了時刻"
+  },
+  "cueTextLabel": {
+    "message": "キュー $1 テキスト"
+  },
+  "cueValidationErrors": {
+    "message": "出力または翻訳の前に $1 件の時刻エラーを修正してください。"
+  },
+  "cueValidationWarnings": {
+    "message": "$1 件のキューに関する注意があります。"
+  },
+  "cueIssue_invalid_start": {
+    "message": "開始時刻が無効です (HH:MM:SS.mmm)"
+  },
+  "cueIssue_invalid_end": {
+    "message": "終了時刻が無効です (HH:MM:SS.mmm)"
+  },
+  "cueIssue_end_before_start": {
+    "message": "終了時刻が開始時刻より前です"
+  },
+  "cueIssue_zero_duration": {
+    "message": "長さが0のキュー (オーバーレイには終了 > 開始が必要)"
+  },
+  "cueIssue_missing_end": {
+    "message": "終了時刻なし (SRT/VTT・オーバーレイに必要)"
+  },
+  "cueIssue_blank_text": {
+    "message": "空の字幕キュー"
+  },
+  "cueIssue_out_of_order": {
+    "message": "前のキューより早い開始 (出力時に整列)"
+  },
+  "cueIssue_overlap": {
+    "message": "前のキューと時間が重なっています"
+  },
+  "untimedTextEditNotice": {
+    "message": "テキストを直接編集すると時刻情報が解除されます。「元に戻す」で元の時刻を復元できます。"
   }
 }

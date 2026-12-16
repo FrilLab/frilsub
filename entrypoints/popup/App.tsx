@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Copy, RotateCcw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
+import { CueEditor } from "../../components/cue-editor";
 import { SubtitleList } from "../../components/subtitle-list";
 import { SubtitlePreview } from "../../components/subtitle-preview";
 import { Button } from "../../components/ui/button";
@@ -20,6 +22,16 @@ import {
   type SubtitleDraft,
   saveSessionMemo,
 } from "../../lib/editor";
+import {
+  buildEditedTimedTrack,
+  type CueEditorSession,
+  createCueEditorSession,
+  hasCueEdits,
+  revertAllCues,
+  revertCue,
+  updateCueField,
+  validateCueEditorSession,
+} from "../../lib/subtitles/cue-editor";
 import { countCodePoints } from "../../lib/subtitles/detector";
 import { textFilename } from "../../lib/subtitles/parser";
 import {
@@ -32,7 +44,11 @@ import {
   startVideoOverlay,
   stopVideoOverlay,
 } from "../../lib/video/overlay";
-import { findVideoPlayers, type VideoPlayer } from "../../lib/video/players";
+import {
+  findVideoPlayers,
+  seekVideoPlayer,
+  type VideoPlayer,
+} from "../../lib/video/players";
 import type {
   SubtitleEntry,
   SubtitleExportFormat,
@@ -76,6 +92,8 @@ export default function App() {
   const [items, setItems] = useState<SubtitleEntry[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<SubtitleDraft | null>(null);
+  const [cueSession, setCueSession] = useState<CueEditorSession | null>(null);
+  const [editorMode, setEditorMode] = useState<"text" | "cues">("text");
   const [memo, setMemo] = useState("");
   const [memoReady, setMemoReady] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -125,6 +143,8 @@ export default function App() {
     selectedRef.current = null;
     setSelected(null);
     setDraft(null);
+    setCueSession(null);
+    setEditorMode("text");
     resetTranslation();
     languageJob.current?.abort();
     setSourceLanguage("");
@@ -169,7 +189,13 @@ export default function App() {
     setLanguageStatus(null);
     setSourceLanguage("");
     if (draft) {
-      setDraft({ ...draft, text: text.slice(0, MAX_DRAFT_LENGTH) });
+      // Editing plain text directly drops cue-level timing rather than inventing timestamps.
+      setCueSession(null);
+      const { track: _dropped, ...rest } = draft;
+      setDraft({
+        ...rest,
+        text: text.slice(0, MAX_DRAFT_LENGTH),
+      });
       return;
     }
     if (!memoReady) return;
@@ -179,6 +205,68 @@ export default function App() {
     void saveSessionMemo(next).catch(() => {
       toast.error(message("memoSaveFailed"));
     });
+  };
+
+  const applyCueSession = (nextSession: CueEditorSession) => {
+    if (!draft) return;
+    resetTranslation();
+    setCueSession(nextSession);
+    const built = buildEditedTimedTrack(nextSession);
+    if (built.ok) {
+      setDraft({
+        ...draft,
+        text: built.track.plainText,
+        track: built.track,
+      });
+    } else {
+      const nextText = nextSession.cues
+        .map((cue) => cue.text.trim())
+        .filter(Boolean)
+        .join("\n");
+      setDraft({
+        ...draft,
+        text: nextText,
+      });
+    }
+  };
+
+  const changeCueField = (
+    cueId: string,
+    field: "startText" | "endText" | "text",
+    value: string,
+  ) => {
+    if (!cueSession || loading) return;
+    applyCueSession(updateCueField(cueSession, cueId, field, value));
+  };
+
+  const handleRevertCue = (cueId: string) => {
+    if (!cueSession || loading) return;
+    applyCueSession(revertCue(cueSession, cueId));
+  };
+
+  const handleRevertAll = () => {
+    if (!draft || loading) return;
+    resetTranslation();
+    languageJob.current?.abort();
+    setDetectingLanguage(false);
+    setLanguageStatus(null);
+    const originalTrack = draft.originalTrack;
+    const restoredText = draft.originalText ?? draft.text;
+    const { track: _previous, ...rest } = draft;
+    setDraft({
+      ...rest,
+      text: restoredText,
+      ...(originalTrack ? { track: originalTrack } : {}),
+    });
+    if (cueSession) {
+      setCueSession(revertAllCues(cueSession));
+    } else if (originalTrack?.timing === "timed") {
+      setCueSession(createCueEditorSession(originalTrack));
+    } else {
+      setCueSession(null);
+      setEditorMode("text");
+    }
+    setSourceLanguage(originalTrack?.language?.split("-")[0] ?? "");
   };
 
   const refresh = useCallback(
@@ -335,6 +423,8 @@ export default function App() {
     setLanguageStatus(null);
     setSourceLanguage("");
     setDraft(null);
+    setCueSession(null);
+    setEditorMode("text");
     setLoading(true);
     try {
       const fetched = await fetchEntry(entry);
@@ -347,9 +437,17 @@ export default function App() {
           setDraft({
             id: entry.id,
             text: parsed,
+            originalText: parsed,
             filename: fetched.filename,
-            ...(fetched.track ? { track: fetched.track } : {}),
+            ...(fetched.track
+              ? { track: fetched.track, originalTrack: fetched.track }
+              : {}),
           });
+          if (fetched.track?.timing === "timed") {
+            setCueSession(createCueEditorSession(fetched.track));
+          } else {
+            setCueSession(null);
+          }
           setSourceLanguage(fetched.track?.language?.split("-")[0] ?? "");
         }
       }
@@ -427,8 +525,18 @@ export default function App() {
   };
 
   const editorText = draft?.text ?? memo;
+  const cueValidation = useMemo(
+    () => (cueSession ? validateCueEditorSession(cueSession) : null),
+    [cueSession],
+  );
+  const hasCueTimingErrors = Boolean(cueValidation?.hasErrors);
+  const isEdited = draft
+    ? cueSession
+      ? hasCueEdits(cueSession)
+      : draft.originalText !== undefined && draft.text !== draft.originalText
+    : false;
   const sourceTrack =
-    draft?.track && draft.track.plainText === editorText
+    draft?.track && draft.track.plainText === editorText && !hasCueTimingErrors
       ? draft.track
       : createUntimedSubtitleTrack({
           id: draft?.id ?? "manual-track",
@@ -443,7 +551,7 @@ export default function App() {
         })
       : {
           ok: true as const,
-          content: sourceTrack.plainText + "\n\n" + translatedTrack.plainText,
+          content: `${sourceTrack.plainText}\n\n${translatedTrack.plainText}`,
         }
     : null;
   const displayText =
@@ -452,6 +560,19 @@ export default function App() {
       : view === "bilingual" && bilingualText?.ok
         ? bilingualText.content
         : editorText;
+  const provenanceKey =
+    view === "translated" && translatedTrack
+      ? "provenanceTranslated"
+      : view === "bilingual" && translatedTrack
+        ? "provenanceBilingual"
+        : !draft
+          ? "provenanceManual"
+          : isEdited
+            ? "provenanceEdited"
+            : "provenanceOriginal";
+  const droppedTimedEdits = Boolean(
+    draft?.originalTrack?.timing === "timed" && !cueSession,
+  );
   useEffect(
     () => () => {
       languageJob.current?.abort();
@@ -519,6 +640,7 @@ export default function App() {
     }
   };
   const exportView = (format: SubtitleExportFormat) => {
+    if (hasCueTimingErrors) return;
     if (translation && view !== "original" && translation.failedIds.length > 0)
       return;
     const track =
@@ -545,7 +667,9 @@ export default function App() {
         draft?.filename ?? "subtitle",
         format,
         view === "original"
-          ? "edited"
+          ? isEdited
+            ? "edited"
+            : "original"
           : view === "translated"
             ? targetLanguage
             : `${sourceLanguage}-${targetLanguage}`,
@@ -553,11 +677,13 @@ export default function App() {
     );
   };
   const canExportTimed =
+    !hasCueTimingErrors &&
     sourceTrack.timing === "timed" &&
     sourceTrack.cues.length > 0 &&
     sourceTrack.cues.every((cue) => cue.endMs !== null);
   const canExport =
     !loading &&
+    !hasCueTimingErrors &&
     !!displayText.trim() &&
     (view === "original" ||
       (!!translation && translation.failedIds.length === 0));
@@ -614,10 +740,20 @@ export default function App() {
   }, [active, tabId]);
   const overlayTrack =
     view === "translated" && translatedTrack ? translatedTrack : sourceTrack;
-  const overlayCues = buildOverlayCues(
-    overlayTrack,
-    view === "bilingual" ? translatedTrack : undefined,
-  );
+  const overlayCues = hasCueTimingErrors
+    ? null
+    : buildOverlayCues(
+        overlayTrack,
+        view === "bilingual" ? translatedTrack : undefined,
+      );
+  const handleSeekToCue = async (startMs: number) => {
+    if (!active || tabId === null || !state?.origin || !playerId) return;
+    try {
+      await seekVideoPlayer(tabId, state.origin, playerId, startMs);
+    } catch (error) {
+      toast.error(localizedError(error));
+    }
+  };
   const applyOverlay = async () => {
     if (
       tabId === null ||
@@ -715,15 +851,85 @@ export default function App() {
         </>
       )}
       <Separator />
-      <SubtitlePreview
-        text={displayText}
-        readOnly={view !== "original"}
-        loading={loading}
-        disabled={!memoReady && !draft}
-        maxLength={draft ? MAX_DRAFT_LENGTH : MAX_MEMO_LENGTH}
-        onChange={changeText}
-        onCopy={() => void copy()}
-      />
+      <div className="editor-toolbar">
+        <span className="provenance-badge">{message(provenanceKey)}</span>
+        <div className="flex items-center gap-1">
+          {cueSession && view === "original" && (
+            <>
+              <Button
+                variant={editorMode === "text" ? "default" : "ghost"}
+                size="sm"
+                className="h-6 px-2 text-xs"
+                aria-pressed={editorMode === "text"}
+                onClick={() => setEditorMode("text")}
+              >
+                {message("editorModeText")}
+              </Button>
+              <Button
+                variant={editorMode === "cues" ? "default" : "ghost"}
+                size="sm"
+                className="h-6 px-2 text-xs"
+                aria-pressed={editorMode === "cues"}
+                onClick={() => setEditorMode("cues")}
+              >
+                {message("editorModeCues", String(cueSession.cues.length))}
+              </Button>
+            </>
+          )}
+          {editorMode === "cues" && cueSession && view === "original" && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6"
+              aria-label={message("copy")}
+              title={message("copy")}
+              disabled={!displayText}
+              onClick={() => void copy()}
+            >
+              <Copy size={13} aria-hidden="true" />
+            </Button>
+          )}
+          {draft && isEdited && view === "original" && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 gap-1 px-2 text-xs"
+              onClick={handleRevertAll}
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+              {message("revertEdits")}
+            </Button>
+          )}
+        </div>
+      </div>
+      {droppedTimedEdits && view === "original" && (
+        <p className="m-0 text-xs text-muted" role="status">
+          {message("untimedTextEditNotice")}
+        </p>
+      )}
+      {editorMode === "cues" &&
+      cueSession &&
+      cueValidation &&
+      view === "original" ? (
+        <CueEditor
+          session={cueSession}
+          validation={cueValidation}
+          canSeek={Boolean(active && playerId)}
+          onChangeField={changeCueField}
+          onRevertCue={handleRevertCue}
+          onSeek={(startMs) => void handleSeekToCue(startMs)}
+        />
+      ) : (
+        <SubtitlePreview
+          text={displayText}
+          readOnly={view !== "original"}
+          loading={loading}
+          disabled={!memoReady && !draft}
+          maxLength={draft ? MAX_DRAFT_LENGTH : MAX_MEMO_LENGTH}
+          onChange={changeText}
+          onCopy={() => void copy()}
+        />
+      )}
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <label className="flex items-center gap-1">
           {message("sourceLanguage")}
@@ -790,6 +996,7 @@ export default function App() {
             !translating &&
             (loading ||
               detectingLanguage ||
+              hasCueTimingErrors ||
               !editorText.trim() ||
               !sourceLanguage ||
               sourceLanguage === targetLanguage)

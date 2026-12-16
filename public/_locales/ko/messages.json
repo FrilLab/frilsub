@@ -217,5 +217,80 @@
   },
   "overlayStarted": {
     "message": "오버레이 활성화됨"
+  },
+  "provenanceManual": {
+    "message": "직접 입력"
+  },
+  "provenanceOriginal": {
+    "message": "원본"
+  },
+  "provenanceEdited": {
+    "message": "편집됨"
+  },
+  "provenanceTranslated": {
+    "message": "번역됨"
+  },
+  "provenanceBilingual": {
+    "message": "이중 언어"
+  },
+  "editorModeText": {
+    "message": "텍스트"
+  },
+  "editorModeCues": {
+    "message": "큐 ($1)"
+  },
+  "revertEdits": {
+    "message": "되돌리기"
+  },
+  "revertCue": {
+    "message": "큐 $1 되돌리기"
+  },
+  "seekToCue": {
+    "message": "큐 $1 시점으로 이동"
+  },
+  "cueEditorLabel": {
+    "message": "시간 지정 자막 큐 편집기"
+  },
+  "cueStartTime": {
+    "message": "큐 $1 시작 시간"
+  },
+  "cueEndTime": {
+    "message": "큐 $1 종료 시간"
+  },
+  "cueTextLabel": {
+    "message": "큐 $1 텍스트"
+  },
+  "cueValidationErrors": {
+    "message": "내보내기나 번역 전에 시간 오류 $1건을 수정하세요."
+  },
+  "cueValidationWarnings": {
+    "message": "큐 주의 사항 $1건이 있습니다."
+  },
+  "cueIssue_invalid_start": {
+    "message": "잘못된 시작 시간 (HH:MM:SS.mmm)"
+  },
+  "cueIssue_invalid_end": {
+    "message": "잘못된 종료 시간 (HH:MM:SS.mmm)"
+  },
+  "cueIssue_end_before_start": {
+    "message": "종료 시간이 시작 시간보다 빠릅니다"
+  },
+  "cueIssue_zero_duration": {
+    "message": "길이가 0인 큐 (오버레이는 종료 > 시작 필요)"
+  },
+  "cueIssue_missing_end": {
+    "message": "종료 시간 없음 (SRT/VTT 및 오버레이에 필요)"
+  },
+  "cueIssue_blank_text": {
+    "message": "빈 자막 큐"
+  },
+  "cueIssue_out_of_order": {
+    "message": "이전 큐보다 빠름 (내보내기 시 정렬)"
+  },
+  "cueIssue_overlap": {
+    "message": "이전 큐와 시간이 겹칩니다"
+  },
+  "untimedTextEditNotice": {
+    "message": "텍스트를 직접 편집하면 시간 정보가 해제됩니다. 되돌리기로 원본 시간을 복원할 수 있습니다."
   }
 }

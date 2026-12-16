@@ -83,3 +83,46 @@ export async function findVideoPlayers(
   await assertPlayerAccess(tabId, origin);
   return result[0]?.result ?? [];
 }
+
+// Serialized by Chrome; seeks an already-discovered video to inspect cue timing.
+export function seekDiscoveredVideo(
+  expectedOrigin: string,
+  playerId: string,
+  timeSeconds: number,
+): boolean {
+  if (
+    location.origin !== expectedOrigin ||
+    !Number.isFinite(timeSeconds) ||
+    timeSeconds < 0
+  ) {
+    return false;
+  }
+  const scope = globalThis as typeof globalThis & {
+    __frilsubPlayers?: PlayerRegistry;
+  };
+  const video = Array.from(document.querySelectorAll("video")).find(
+    (element) => scope.__frilsubPlayers?.ids.get(element) === playerId,
+  );
+  if (!video || !Number.isFinite(video.duration) || video.duration <= 0) {
+    return false;
+  }
+  video.currentTime = Math.min(video.duration, Math.max(0, timeSeconds));
+  return true;
+}
+
+export async function seekVideoPlayer(
+  tabId: number,
+  origin: string,
+  playerId: string,
+  timeMs: number,
+): Promise<boolean> {
+  if (!Number.isSafeInteger(timeMs) || timeMs < 0) return false;
+  await assertPlayerAccess(tabId, origin);
+  const result = await chrome.scripting.executeScript({
+    target: { tabId, frameIds: [0] },
+    func: seekDiscoveredVideo,
+    args: [origin, playerId, timeMs / 1000],
+  });
+  await assertPlayerAccess(tabId, origin);
+  return result[0]?.result === true;
+}

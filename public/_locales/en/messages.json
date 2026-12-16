@@ -217,5 +217,80 @@
   },
   "overlayStarted": {
     "message": "Overlay active"
+  },
+  "provenanceManual": {
+    "message": "Manual"
+  },
+  "provenanceOriginal": {
+    "message": "Original"
+  },
+  "provenanceEdited": {
+    "message": "Edited"
+  },
+  "provenanceTranslated": {
+    "message": "Translated"
+  },
+  "provenanceBilingual": {
+    "message": "Bilingual"
+  },
+  "editorModeText": {
+    "message": "Text"
+  },
+  "editorModeCues": {
+    "message": "Cues ($1)"
+  },
+  "revertEdits": {
+    "message": "Revert"
+  },
+  "revertCue": {
+    "message": "Revert cue $1"
+  },
+  "seekToCue": {
+    "message": "Seek video to cue $1"
+  },
+  "cueEditorLabel": {
+    "message": "Timed subtitle cue editor"
+  },
+  "cueStartTime": {
+    "message": "Cue $1 start time"
+  },
+  "cueEndTime": {
+    "message": "Cue $1 end time"
+  },
+  "cueTextLabel": {
+    "message": "Cue $1 text"
+  },
+  "cueValidationErrors": {
+    "message": "Fix $1 timing error(s) before exporting or translating."
+  },
+  "cueValidationWarnings": {
+    "message": "$1 cue notice(s) detected."
+  },
+  "cueIssue_invalid_start": {
+    "message": "Invalid start time (use HH:MM:SS.mmm)"
+  },
+  "cueIssue_invalid_end": {
+    "message": "Invalid end time (use HH:MM:SS.mmm)"
+  },
+  "cueIssue_end_before_start": {
+    "message": "End time is earlier than start time"
+  },
+  "cueIssue_zero_duration": {
+    "message": "Zero-length cue (overlay requires end > start)"
+  },
+  "cueIssue_missing_end": {
+    "message": "No end time (SRT/VTT and overlay require end time)"
+  },
+  "cueIssue_blank_text": {
+    "message": "Blank cue text"
+  },
+  "cueIssue_out_of_order": {
+    "message": "Starts before previous cue (sorted on export)"
+  },
+  "cueIssue_overlap": {
+    "message": "Overlaps previous cue"
+  },
+  "untimedTextEditNotice": {
+    "message": "Direct text edits clear cue timing. Revert to restore original timestamps."
   }
 }

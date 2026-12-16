@@ -376,5 +376,32 @@
   },
   "audioExtracted": {
     "message": "音声をローカルで抽出しました。"
+  },
+  "sttLanguage": {
+    "message": "音声言語"
+  },
+  "generateSubtitles": {
+    "message": "字幕を生成"
+  },
+  "sttProgressChunks": {
+    "message": "チャンクを文字起こし中: $1"
+  },
+  "sttEnginePending": {
+    "message": "オンデバイス STT エンジン承認 (#91) までローカル字幕生成は利用できません。"
+  },
+  "sttUnavailable": {
+    "message": "このデバイスで利用できるローカル STT エンジンがありません。"
+  },
+  "sttFailed": {
+    "message": "ローカル文字起こしに失敗しました。"
+  },
+  "sttNoSpeech": {
+    "message": "音声から認識できる発話がありませんでした。"
+  },
+  "sttPartialFailure": {
+    "message": "$1 個のチャンクの変換に失敗しました。"
+  },
+  "sttGenerated": {
+    "message": "ローカル字幕トラックを生成しました。"
   }
 }

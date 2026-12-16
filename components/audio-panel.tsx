@@ -5,6 +5,10 @@ import type {
   AudioResourceSummary,
   ExtractedAudioSource,
 } from "../types/audio";
+import type {
+  BatchTranscriptionProgress,
+  LocalSttCapability,
+} from "../types/stt";
 import { Button } from "./ui/button";
 import { Spinner } from "./ui/spinner";
 
@@ -32,20 +36,36 @@ export function AudioPanel({
   extracted,
   extractingId,
   stage,
+  sttLanguage,
+  transcribing,
+  sttCapability,
+  sttProgress,
+  sttError,
   onExtractResource,
   onImportFile,
   onCancel,
   onClearExtracted,
+  onChangeSttLanguage,
+  onGenerateSubtitles,
+  onCancelTranscription,
 }: {
   active: boolean;
   resources: readonly AudioResourceSummary[];
   extracted: ExtractedAudioSource | null;
   extractingId: string | null;
   stage: AudioExtractionStage | null;
+  sttLanguage: string;
+  transcribing: boolean;
+  sttCapability: LocalSttCapability | null;
+  sttProgress: BatchTranscriptionProgress | null;
+  sttError: string | null;
   onExtractResource: (resource: AudioResourceSummary) => void;
   onImportFile: (file: File) => void;
   onCancel: () => void;
   onClearExtracted: () => void;
+  onChangeSttLanguage: (language: string) => void;
+  onGenerateSubtitles: () => void;
+  onCancelTranscription: () => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const busy = extractingId !== null;
@@ -187,6 +207,53 @@ export function AudioPanel({
               </span>
             )}
           </div>
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+            <label className="flex items-center gap-1">
+              {message("sttLanguage")}
+              <select
+                className="rounded-md border border-border bg-background px-2 py-1"
+                value={sttLanguage}
+                disabled={transcribing}
+                onChange={(event) => onChangeSttLanguage(event.target.value)}
+              >
+                <option value="en">{message("languageEnglish")}</option>
+                <option value="ko">{message("languageKorean")}</option>
+                <option value="ja">{message("languageJapanese")}</option>
+              </select>
+            </label>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                transcribing ? onCancelTranscription() : onGenerateSubtitles()
+              }
+            >
+              {message(transcribing ? "cancelAi" : "generateSubtitles")}
+            </Button>
+          </div>
+          {transcribing && sttProgress && (
+            <div className="audio-status" role="status">
+              <Spinner />
+              <span>
+                {message(
+                  "sttProgressChunks",
+                  `${sttProgress.completedChunks}/${sttProgress.totalChunks}`,
+                )}
+              </span>
+            </div>
+          )}
+          {!transcribing && sttCapability && (
+            <p className="m-0 text-xs text-muted" role="status">
+              {sttCapability.reasonCode === "engine_decision_pending"
+                ? message("sttEnginePending")
+                : message(`aiState_${sttCapability.state}`)}
+            </p>
+          )}
+          {!transcribing && sttError && (
+            <p className="m-0 text-xs text-muted" role="alert">
+              {sttError}
+            </p>
+          )}
         </div>
       )}
     </section>

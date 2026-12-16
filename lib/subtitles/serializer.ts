@@ -1,4 +1,5 @@
 import type {
+  GeneratedSubtitleMetadata,
   SubtitleDiagnostic,
   SubtitleExportFormat,
   SubtitleFormat,
@@ -22,6 +23,7 @@ export interface CreateUntimedTrackInput {
   readonly sourceLanguage?: string;
   readonly sourceTrackId?: string;
   readonly original?: SubtitleOriginalRef;
+  readonly generated?: GeneratedSubtitleMetadata;
 }
 
 export interface DerivedTimedCueInput {
@@ -41,6 +43,7 @@ export interface CreateDerivedTimedTrackInput {
   readonly sourceLanguage?: string;
   readonly sourceTrackId?: string;
   readonly original?: SubtitleOriginalRef;
+  readonly generated?: GeneratedSubtitleMetadata;
   readonly cues: readonly DerivedTimedCueInput[];
 }
 
@@ -111,6 +114,7 @@ export function createUntimedSubtitleTrack(
     ...(sourceLanguage ? { sourceLanguage } : {}),
     ...(input.sourceTrackId ? { sourceTrackId: input.sourceTrackId } : {}),
     ...(input.original ? { original: input.original } : {}),
+    ...(input.generated ? { generated: input.generated } : {}),
     plainText: input.text,
     diagnostics: [],
   };
@@ -238,6 +242,7 @@ export function createDerivedTimedTrack(
       ...(sourceLanguage ? { sourceLanguage } : {}),
       ...(input.sourceTrackId ? { sourceTrackId: input.sourceTrackId } : {}),
       ...(input.original ? { original: input.original } : {}),
+      ...(input.generated ? { generated: input.generated } : {}),
       plainText,
       cues: normalizedCues,
       diagnostics,

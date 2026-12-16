@@ -376,5 +376,32 @@
   },
   "audioExtracted": {
     "message": "Audio extracted locally."
+  },
+  "sttLanguage": {
+    "message": "Speech"
+  },
+  "generateSubtitles": {
+    "message": "Generate subtitles"
+  },
+  "sttProgressChunks": {
+    "message": "Transcribing chunks: $1"
+  },
+  "sttEnginePending": {
+    "message": "Local transcription is unavailable until an on-device STT engine is approved (#91)."
+  },
+  "sttUnavailable": {
+    "message": "No local transcription engine is available on this device."
+  },
+  "sttFailed": {
+    "message": "Local transcription failed."
+  },
+  "sttNoSpeech": {
+    "message": "No speech could be transcribed from this audio."
+  },
+  "sttPartialFailure": {
+    "message": "Generated with $1 failed chunk(s)."
+  },
+  "sttGenerated": {
+    "message": "Generated local subtitle track."
   }
 }

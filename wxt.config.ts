@@ -4,6 +4,20 @@ import { defineConfig } from "wxt";
 export default defineConfig({
   modules: ["@wxt-dev/module-react"],
   vite: () => ({ plugins: [tailwindcss()] }),
+  hooks: {
+    "entrypoints:resolved": (wxt, entrypoints) => {
+      // Keep the #54 AI capability test harness strictly development-only so
+      // standard production builds and release ZIPs exclude dev-only UI.
+      const includeAiPoc =
+        wxt.config.command === "serve" || process.env.FRILSUB_AI_POC === "1";
+      if (includeAiPoc) return;
+      for (let i = entrypoints.length - 1; i >= 0; i -= 1) {
+        if (entrypoints[i]?.name === "ai-poc") {
+          entrypoints.splice(i, 1);
+        }
+      }
+    },
+  },
   manifest: {
     name: "__MSG_extensionName__",
     short_name: "FrilSub",

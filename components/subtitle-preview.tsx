@@ -7,6 +7,7 @@ export function SubtitlePreview({
   text,
   loading,
   disabled,
+  readOnly = false,
   maxLength,
   onChange,
   onCopy,
@@ -14,6 +15,7 @@ export function SubtitlePreview({
   text: string;
   loading: boolean;
   disabled: boolean;
+  readOnly?: boolean;
   maxLength: number;
   onChange: (text: string) => void;
   onCopy: () => void;
@@ -31,6 +33,7 @@ export function SubtitlePreview({
             aria-label={chrome.i18n.getMessage("previewLabel")}
             placeholder={chrome.i18n.getMessage("editorPlaceholder")}
             disabled={disabled}
+            readOnly={readOnly}
             maxLength={maxLength}
             value={text}
             onChange={(event) => onChange(event.target.value)}

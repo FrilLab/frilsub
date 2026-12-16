@@ -7,6 +7,10 @@ import { Separator } from "../../components/ui/separator";
 import { Switch } from "../../components/ui/switch";
 import { CAPTURE_ACCESS } from "../../lib/activation";
 import { detectSubtitleLanguage } from "../../lib/ai/subtitle-language";
+import {
+  type TranslationJobResult,
+  translateSubtitleTrack,
+} from "../../lib/ai/translation-job";
 import type { CapabilityStatus } from "../../lib/ai/types";
 import {
   editedTextExport,
@@ -18,8 +22,14 @@ import {
 } from "../../lib/editor";
 import { countCodePoints } from "../../lib/subtitles/detector";
 import { textFilename } from "../../lib/subtitles/parser";
+import {
+  createUntimedSubtitleTrack,
+  serializeSubtitleTrack,
+  subtitleExportFilename,
+} from "../../lib/subtitles/serializer";
 import type {
   SubtitleEntry,
+  SubtitleExportFormat,
   SubtitlePreviewContent,
 } from "../../types/subtitle";
 
@@ -71,6 +81,27 @@ export default function App() {
     null,
   );
   const [detectingLanguage, setDetectingLanguage] = useState(false);
+  const [targetLanguage, setTargetLanguage] = useState("ko");
+  const [view, setView] = useState<"original" | "translated" | "bilingual">(
+    "original",
+  );
+  const [translation, setTranslation] = useState<TranslationJobResult | null>(
+    null,
+  );
+  const [translating, setTranslating] = useState(false);
+  const [translationStatus, setTranslationStatus] =
+    useState<CapabilityStatus | null>(null);
+  const [progress, setProgress] = useState("");
+  const translationJob = useRef<AbortController | null>(null);
+  const resetTranslation = useCallback(() => {
+    translationJob.current?.abort();
+    translationJob.current = null;
+    setTranslation(null);
+    setTranslating(false);
+    setTranslationStatus(null);
+    setProgress("");
+    setView("original");
+  }, []);
   const languageJob = useRef<AbortController | null>(null);
   const selectionRequestId = useRef(0);
   const accessRevision = useRef(0);
@@ -82,12 +113,13 @@ export default function App() {
     selectedRef.current = null;
     setSelected(null);
     setDraft(null);
+    resetTranslation();
     languageJob.current?.abort();
     setSourceLanguage("");
     setLanguageStatus(null);
     setDetectingLanguage(false);
     setLoading(false);
-  }, []);
+  }, [resetTranslation]);
 
   const clearPreview = useCallback(() => {
     accessRevision.current += 1;
@@ -115,6 +147,7 @@ export default function App() {
 
   const changeText = (text: string) => {
     if (loading) return;
+    resetTranslation();
     languageJob.current?.abort();
     setDetectingLanguage(false);
     setLanguageStatus(null);
@@ -280,6 +313,7 @@ export default function App() {
     const requestId = ++selectionRequestId.current;
     selectedRef.current = entry.id;
     setSelected(entry.id);
+    resetTranslation();
     languageJob.current?.abort();
     setDetectingLanguage(false);
     setLanguageStatus(null);
@@ -377,7 +411,70 @@ export default function App() {
   };
 
   const editorText = draft?.text ?? memo;
-  useEffect(() => () => languageJob.current?.abort(), []);
+  const sourceTrack =
+    draft?.track && draft.track.plainText === editorText
+      ? draft.track
+      : createUntimedSubtitleTrack({
+          id: draft?.id ?? "manual-track",
+          text: editorText,
+          language: sourceLanguage,
+        });
+  const translatedTrack = translation?.track;
+  const bilingualText = translatedTrack
+    ? sourceTrack.timing === "timed" && translatedTrack.timing === "timed"
+      ? serializeSubtitleTrack(sourceTrack, "txt", {
+          secondaryTrack: translatedTrack,
+        })
+      : {
+          ok: true as const,
+          content: sourceTrack.plainText + "\n\n" + translatedTrack.plainText,
+        }
+    : null;
+  const displayText =
+    view === "translated" && translatedTrack
+      ? translatedTrack.plainText
+      : view === "bilingual" && bilingualText?.ok
+        ? bilingualText.content
+        : editorText;
+  useEffect(
+    () => () => {
+      languageJob.current?.abort();
+      translationJob.current?.abort();
+    },
+    [],
+  );
+  const startTranslation = async () => {
+    resetTranslation();
+    const controller = new AbortController();
+    translationJob.current = controller;
+    setTranslating(true);
+    try {
+      const result = await translateSubtitleTrack(
+        sourceTrack,
+        { sourceLanguage, targetLanguage },
+        {
+          signal: controller.signal,
+          onStateChange: (status) => {
+            if (translationJob.current === controller)
+              setTranslationStatus(status);
+          },
+          onProgress: (done, total) => {
+            if (translationJob.current === controller)
+              setProgress(`${done}/${total}`);
+          },
+        },
+      );
+      if (translationJob.current === controller && !controller.signal.aborted) {
+        setTranslation(result);
+        setView("translated");
+      }
+    } catch {
+      if (translationJob.current === controller && !controller.signal.aborted)
+        toast.error(message("translationFailed"));
+    } finally {
+      if (translationJob.current === controller) setTranslating(false);
+    }
+  };
   const detectLanguage = async () => {
     languageJob.current?.abort();
     const controller = new AbortController();
@@ -392,8 +489,10 @@ export default function App() {
         },
       });
       if (!controller.signal.aborted) {
-        if (language) setSourceLanguage(language);
-        else toast.error(message("languageUndetermined"));
+        if (language) {
+          resetTranslation();
+          setSourceLanguage(language);
+        } else toast.error(message("languageUndetermined"));
       }
     } catch {
       if (!controller.signal.aborted)
@@ -403,10 +502,53 @@ export default function App() {
         setDetectingLanguage(false);
     }
   };
+  const exportView = (format: SubtitleExportFormat) => {
+    if (translation && view !== "original" && translation.failedIds.length > 0)
+      return;
+    const track =
+      view === "translated" && translatedTrack ? translatedTrack : sourceTrack;
+    const secondary = view === "bilingual" ? translatedTrack : undefined;
+    const result =
+      secondary && track.timing === "untimed" && format === "txt"
+        ? serializeSubtitleTrack(
+            createUntimedSubtitleTrack({ text: displayText }),
+            format,
+          )
+        : serializeSubtitleTrack(
+            track,
+            format,
+            secondary ? { secondaryTrack: secondary } : undefined,
+          );
+    if (!result.ok) {
+      toast.error(message("timingUnavailable"));
+      return;
+    }
+    downloadBlob(
+      new Blob([result.content], { type: result.mimeType }),
+      subtitleExportFilename(
+        draft?.filename ?? "subtitle",
+        format,
+        view === "original"
+          ? "edited"
+          : view === "translated"
+            ? targetLanguage
+            : `${sourceLanguage}-${targetLanguage}`,
+      ),
+    );
+  };
+  const canExportTimed =
+    sourceTrack.timing === "timed" &&
+    sourceTrack.cues.length > 0 &&
+    sourceTrack.cues.every((cue) => cue.endMs !== null);
+  const canExport =
+    !loading &&
+    !!displayText.trim() &&
+    (view === "original" ||
+      (!!translation && translation.failedIds.length === 0));
   const copy = async () => {
-    if (!editorText) return;
+    if (!displayText) return;
     try {
-      await navigator.clipboard.writeText(editorText);
+      await navigator.clipboard.writeText(displayText);
       toast.success(message("copySuccess"));
     } catch {
       toast.error(message("copyFailed"));
@@ -477,7 +619,8 @@ export default function App() {
       )}
       <Separator />
       <SubtitlePreview
-        text={editorText}
+        text={displayText}
+        readOnly={view !== "original"}
         loading={loading}
         disabled={!memoReady && !draft}
         maxLength={draft ? MAX_DRAFT_LENGTH : MAX_MEMO_LENGTH}
@@ -491,6 +634,7 @@ export default function App() {
             className="rounded-md border border-border bg-background px-2 py-1"
             value={sourceLanguage}
             onChange={(event) => {
+              resetTranslation();
               languageJob.current?.abort();
               setDetectingLanguage(false);
               setLanguageStatus(null);
@@ -527,10 +671,90 @@ export default function App() {
           </span>
         )}
       </div>
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <label className="flex items-center gap-1">
+          {message("targetLanguage")}
+          <select
+            className="rounded-md border border-border bg-background px-2 py-1"
+            value={targetLanguage}
+            onChange={(event) => {
+              resetTranslation();
+              setTargetLanguage(event.target.value);
+            }}
+          >
+            <option value="en">{message("languageEnglish")}</option>
+            <option value="ko">{message("languageKorean")}</option>
+            <option value="ja">{message("languageJapanese")}</option>
+          </select>
+        </label>
+        <Button
+          size="sm"
+          disabled={
+            !translating &&
+            (loading ||
+              detectingLanguage ||
+              !editorText.trim() ||
+              !sourceLanguage ||
+              sourceLanguage === targetLanguage)
+          }
+          onClick={() =>
+            translating ? resetTranslation() : void startTranslation()
+          }
+        >
+          {message(translating ? "cancelAi" : "translateSubtitles")}
+        </Button>
+        {translationStatus && (
+          <span role="status">
+            {message(`aiState_${translationStatus.state}`)}{" "}
+            {translationStatus.progress !== undefined &&
+              Math.round(translationStatus.progress * 100) + "%"}{" "}
+            {progress}
+          </span>
+        )}
+        {translation && (
+          <label className="flex items-center gap-1">
+            {message("subtitleView")}
+            <select
+              className="rounded-md border border-border bg-background px-2 py-1"
+              value={view}
+              onChange={(event) => setView(event.target.value as typeof view)}
+            >
+              <option value="original">{message("viewOriginal")}</option>
+              <option value="translated">{message("viewTranslated")}</option>
+              <option value="bilingual">{message("viewBilingual")}</option>
+            </select>
+          </label>
+        )}
+        {translation && translation.failedIds.length > 0 && (
+          <p role="alert">
+            {message(
+              "translationPartial",
+              String(translation.failedIds.length),
+            )}
+          </p>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span>{message("exportView")}</span>
+        {(["txt", "srt", "vtt"] as const).map((format) => (
+          <Button
+            key={format}
+            variant="ghost"
+            size="sm"
+            disabled={!canExport || (format !== "txt" && !canExportTimed)}
+            onClick={() => exportView(format)}
+          >
+            {format.toUpperCase()}
+          </Button>
+        ))}
+        {!canExportTimed && (
+          <span className="text-muted">{message("timingUnavailable")}</span>
+        )}
+      </div>
       <div className="character-count">
         {message(
           "characterCount",
-          new Intl.NumberFormat().format(countCodePoints(editorText)),
+          new Intl.NumberFormat().format(countCodePoints(displayText)),
         )}
       </div>
       <Toaster position="bottom-center" closeButton={false} duration={2400} />

@@ -173,13 +173,48 @@ export function revertAllCues(session: CueEditorSession): CueEditorSession {
   return createCueEditorSession(session.originalTrack);
 }
 
-export function isCueModified(
+const originalCueIndexCache = new WeakMap<
+  TimedSubtitleTrack,
+  ReadonlyMap<string, TimedSubtitleCue>
+>();
+
+const sessionCueIndexCache = new WeakMap<
+  CueEditorSession,
+  ReadonlyMap<string, EditableCueDraft>
+>();
+
+function getOriginalCueById(
+  track: TimedSubtitleTrack,
+  cueId: string,
+): TimedSubtitleCue | undefined {
+  let index = originalCueIndexCache.get(track);
+  if (!index) {
+    const map = new Map<string, TimedSubtitleCue>();
+    for (const cue of track.cues) map.set(cue.id, cue);
+    originalCueIndexCache.set(track, map);
+    index = map;
+  }
+  return index.get(cueId);
+}
+
+function getSessionCueById(
   session: CueEditorSession,
   cueId: string,
+): EditableCueDraft | undefined {
+  let index = sessionCueIndexCache.get(session);
+  if (!index) {
+    const map = new Map<string, EditableCueDraft>();
+    for (const cue of session.cues) map.set(cue.id, cue);
+    sessionCueIndexCache.set(session, map);
+    index = map;
+  }
+  return index.get(cueId);
+}
+
+function cueDiffersFromOriginal(
+  current: EditableCueDraft,
+  original: TimedSubtitleCue,
 ): boolean {
-  const original = session.originalTrack.cues.find((cue) => cue.id === cueId);
-  const current = session.cues.find((cue) => cue.id === cueId);
-  if (!original || !current) return false;
   return (
     current.startText !== formatEditableTimestamp(original.startMs) ||
     current.endText !== formatEditableTimestamp(original.endMs) ||
@@ -187,8 +222,29 @@ export function isCueModified(
   );
 }
 
+export function isCueModified(
+  session: CueEditorSession,
+  cueId: string,
+): boolean {
+  const original = getOriginalCueById(session.originalTrack, cueId);
+  const current = getSessionCueById(session, cueId);
+  if (!original || !current) return false;
+  return cueDiffersFromOriginal(current, original);
+}
+
 export function hasCueEdits(session: CueEditorSession): boolean {
-  return session.cues.some((cue) => isCueModified(session, cue.id));
+  const originals = session.originalTrack.cues;
+  for (let i = 0; i < session.cues.length; i += 1) {
+    const current = session.cues[i];
+    if (!current) continue;
+    const positional = originals[i];
+    const original =
+      positional && positional.id === current.id
+        ? positional
+        : getOriginalCueById(session.originalTrack, current.id);
+    if (original && cueDiffersFromOriginal(current, original)) return true;
+  }
+  return false;
 }
 
 export function validateCueEditorSession(

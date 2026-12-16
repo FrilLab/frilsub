@@ -22,6 +22,10 @@ export type AudioUnsupportedReason =
 export interface AudioEntry {
   readonly id: string;
   readonly url: string;
+  /** Non-reversible FNV-1a hash of the exact media URL for strict player matching (never exposes signed query params). */
+  readonly urlHash?: string;
+  /** Sanitized origin + pathname (without query/hash) for secondary unambiguous direct matching. */
+  readonly canonicalPath?: string;
   readonly name: string;
   readonly format: AudioContainerFormat;
   readonly kind: AudioResourceKind;
@@ -35,6 +39,8 @@ export interface AudioEntry {
 
 export interface AudioResourceSummary {
   readonly id: string;
+  readonly urlHash?: string;
+  readonly canonicalPath?: string;
   readonly name: string;
   readonly format: AudioContainerFormat;
   readonly kind: AudioResourceKind;

@@ -166,14 +166,25 @@ export function formatTranslationLanguageLabel(
 
 export async function getSessionTargetLanguage(): Promise<string> {
   try {
-    if (typeof chrome === "undefined" || !chrome.storage?.session) {
-      return DEFAULT_TARGET_LANGUAGE;
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      const localData = await chrome.storage.local.get(
+        TARGET_LANGUAGE_STORAGE_KEY,
+      );
+      const localSaved = localData[TARGET_LANGUAGE_STORAGE_KEY];
+      if (typeof localSaved === "string") {
+        const normalized = normalizeTranslationLanguageTag(localSaved);
+        if (normalized) return normalized;
+      }
     }
-    const data = await chrome.storage.session.get(TARGET_LANGUAGE_STORAGE_KEY);
-    const saved = data[TARGET_LANGUAGE_STORAGE_KEY];
-    if (typeof saved === "string") {
-      const normalized = normalizeTranslationLanguageTag(saved);
-      if (normalized) return normalized;
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
+      const data = await chrome.storage.session.get(
+        TARGET_LANGUAGE_STORAGE_KEY,
+      );
+      const saved = data[TARGET_LANGUAGE_STORAGE_KEY];
+      if (typeof saved === "string") {
+        const normalized = normalizeTranslationLanguageTag(saved);
+        if (normalized) return normalized;
+      }
     }
   } catch {
     // Fall back to default target language.
@@ -185,10 +196,16 @@ export async function saveSessionTargetLanguage(tag: string): Promise<void> {
   const normalized = normalizeTranslationLanguageTag(tag);
   if (!normalized) return;
   try {
-    if (typeof chrome === "undefined" || !chrome.storage?.session) return;
-    await chrome.storage.session.set({
-      [TARGET_LANGUAGE_STORAGE_KEY]: normalized,
-    });
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      await chrome.storage.local.set({
+        [TARGET_LANGUAGE_STORAGE_KEY]: normalized,
+      });
+    }
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
+      await chrome.storage.session.set({
+        [TARGET_LANGUAGE_STORAGE_KEY]: normalized,
+      });
+    }
   } catch {
     // Ignore storage failures in non-extension test environments.
   }

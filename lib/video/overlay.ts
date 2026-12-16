@@ -1,10 +1,66 @@
 import type { SubtitleTrack } from "../../types/subtitle";
-import { assertPlayerAccess } from "./players";
+import type {
+  FloatingPanelPosition,
+  PanelGenerationStatus,
+  PanelTranslationStatus,
+  SubtitleViewMode,
+} from "./panel-state";
+import { assertPlayerAccess, type VideoPlayer } from "./players";
 
 export interface OverlayCue {
   startMs: number;
   endMs: number;
   text: string;
+}
+
+export interface FloatingPanelLanguageOption {
+  readonly code: string;
+  readonly label: string;
+}
+
+export interface FloatingPanelLabels {
+  readonly dragHandle: string;
+  readonly originalTab: string;
+  readonly translationTab: string;
+  readonly languageSettings: string;
+  readonly translate: string;
+  readonly translating: string;
+  readonly close: string;
+  readonly sourceLanguage: string;
+  readonly targetLanguage: string;
+  readonly autoLanguage: string;
+  readonly videoPlayer: string;
+  readonly waitingSubtitles: string;
+  readonly notTranslatedYet: string;
+  readonly openPopupToTranslate: string;
+  readonly untimedSubtitlesHint: string;
+  readonly generatingSubtitles: string;
+}
+
+export interface FloatingPanelPayload {
+  readonly origin: string;
+  readonly tabRevision: number;
+  readonly panelClosedEpoch: number;
+  readonly playerId: string | null;
+  readonly players: readonly Pick<
+    VideoPlayer,
+    "id" | "width" | "height" | "duration"
+  >[];
+  readonly view: SubtitleViewMode;
+  readonly originalCues: readonly OverlayCue[];
+  readonly translatedCues: readonly OverlayCue[];
+  readonly hasOriginalTrack: boolean;
+  readonly hasOriginalTiming: boolean;
+  readonly hasTranslatedTrack: boolean;
+  readonly trackLabel: string;
+  readonly sourceLanguage: string;
+  readonly detectedSourceLanguage: string;
+  readonly targetLanguage: string;
+  readonly languageOptions: readonly FloatingPanelLanguageOption[];
+  readonly translationStatus: PanelTranslationStatus;
+  readonly generationStatus: PanelGenerationStatus;
+  readonly position: FloatingPanelPosition;
+  readonly labels: FloatingPanelLabels;
 }
 
 export function isGeneratedSubtitleTrack(
@@ -79,185 +135,1274 @@ export function buildOverlayCues(
   return cues.length ? cues : null;
 }
 
-type OverlayState = {
-  stop: () => void;
-  syncCues: (nextCues: OverlayCue[]) => boolean;
-  playerId: string;
-  label: string;
-  sourceIdentity: string;
-};
+/**
+ * Pure helper to resolve active cue text at a given playback timestamp (ms).
+ * Supports overlapping cues by joining them in order with a newline.
+ */
+export function findActiveCueText(
+  cues: readonly OverlayCue[],
+  timeMs: number,
+): string {
+  if (!cues.length || !Number.isFinite(timeMs) || timeMs < 0) return "";
+  const active: string[] = [];
+  for (let i = 0; i < cues.length; i += 1) {
+    const cue = cues[i];
+    if (!cue) continue;
+    if (cue.startMs <= timeMs && timeMs < cue.endMs) {
+      active.push(cue.text);
+    }
+  }
+  return active.join("\n");
+}
 
-// Chrome serializes this function. The native text track follows currentTime,
-// seeking, pause, playbackRate and fullscreen without capturing any media.
-export function installVideoOverlay(
-  origin: string,
-  playerId: string,
-  cues: OverlayCue[],
-  label: string,
-  sourceIdentity = "",
+/**
+ * Pure helper to clamp floating panel pixel coordinates within the visible
+ * viewport with a safe margin.
+ */
+export function clampPanelCoordinates(params: {
+  readonly left: number;
+  readonly top: number;
+  readonly panelWidth: number;
+  readonly panelHeight: number;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly margin?: number;
+}): {
+  readonly left: number;
+  readonly top: number;
+  readonly xRatio: number;
+  readonly yRatio: number;
+} {
+  const margin = params.margin ?? 8;
+  const maxLeft = Math.max(
+    margin,
+    params.viewportWidth - params.panelWidth - margin,
+  );
+  const maxTop = Math.max(
+    margin,
+    params.viewportHeight - params.panelHeight - margin,
+  );
+  const left = Math.min(maxLeft, Math.max(margin, Math.round(params.left)));
+  const top = Math.min(maxTop, Math.max(margin, Math.round(params.top)));
+  const availW = Math.max(1, maxLeft - margin);
+  const availH = Math.max(1, maxTop - margin);
+  return {
+    left,
+    top,
+    xRatio: Math.min(1, Math.max(0, (left - margin) / availW)),
+    yRatio: Math.min(1, Math.max(0, (top - margin) / availH)),
+  };
+}
+
+interface FloatingPanelController {
+  readonly stop: (notifyUserClose?: boolean) => void;
+  readonly update: (nextPayload: FloatingPanelPayload) => boolean;
+  readonly getStatus: () => {
+    open: true;
+    playerId: string | null;
+    view: SubtitleViewMode;
+    tabRevision: number;
+    panelClosedEpoch: number;
+  };
+}
+
+/**
+ * Serialized and executed by `chrome.scripting.executeScript` in the isolated
+ * world of the authorized top-level video page. Must remain 100% self-contained
+ * (no outer module closures).
+ *
+ * Implements an original, restrained, Shadow-DOM-isolated movable floating
+ * subtitle panel synchronized to the selected `<video>`, with automatic native
+ * HTML5 `TextTrack` (`VTTCue`) fallback when the `<video>` element enters
+ * native browser fullscreen where custom HTML nodes cannot render above it.
+ */
+export function mountFloatingSubtitlePanel(
+  initialPayload: FloatingPanelPayload,
 ): boolean {
-  if (location.origin !== origin || typeof VTTCue !== "function") return false;
+  if (location.origin !== initialPayload.origin) return false;
+
   const scope = globalThis as typeof globalThis & {
     __frilsubPlayers?: { ids: WeakMap<HTMLVideoElement, string> };
-    __frilsubOverlay?: OverlayState;
+    __frilsubFloatingPanel?: FloatingPanelController;
     __frilsubNativeTracks?: WeakMap<HTMLVideoElement, Map<string, TextTrack>>;
   };
-  const video = Array.from(document.querySelectorAll("video")).find(
-    (element) => scope.__frilsubPlayers?.ids.get(element) === playerId,
+
+  // If already mounted for this document, update in-place without recreating DOM.
+  if (scope.__frilsubFloatingPanel) {
+    return scope.__frilsubFloatingPanel.update(initialPayload);
+  }
+
+  const HOST_ATTR = "data-frilsub-floating-panel";
+  const MARGIN = 8;
+  const KEYBOARD_STEP = 16;
+  const KEYBOARD_STEP_LARGE = 48;
+
+  let payload: FloatingPanelPayload = initialPayload;
+  let popoverOpen = false;
+  let inlineNotice: string | null = null;
+  let rafId: number | null = null;
+  let boundVideo: HTMLVideoElement | null = null;
+  let boundVideoSrc = "";
+  let nativeTrackActive = false;
+  let nativeTrack: TextTrack | null = null;
+  const nativeCueMap = new Map<string, VTTCue>();
+  let posXRatio = Math.min(1, Math.max(0, payload.position.xRatio));
+  let posYRatio = Math.min(1, Math.max(0, payload.position.yRatio));
+  let destroyed = false;
+
+  const createSvg = (paths: readonly string[], size = 14): SVGSVGElement => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    for (const d of paths) {
+      const path = document.createElementNS(
+        "http://www.w3.org/2000/svg",
+        "path",
+      );
+      path.setAttribute("d", d);
+      svg.append(path);
+    }
+    return svg;
+  };
+
+  // Clean up any orphaned host node from an interrupted earlier run.
+  for (const stale of Array.from(document.querySelectorAll(`[${HOST_ATTR}]`))) {
+    stale.remove();
+  }
+
+  const host = document.createElement("div");
+  host.setAttribute(HOST_ATTR, "true");
+  host.style.cssText =
+    "position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;margin:0;padding:0;border:0;";
+
+  const shadow = host.attachShadow({ mode: "open" });
+
+  const style = document.createElement("style");
+  style.textContent = `
+    :host {
+      all: initial;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+    .panel {
+      pointer-events: auto;
+      position: fixed;
+      min-width: 280px;
+      max-width: min(560px, calc(100vw - 16px));
+      width: max-content;
+      background: rgba(23, 23, 23, 0.92);
+      color: #f5f5f5;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 10px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      display: flex;
+      flex-direction: column;
+      user-select: none;
+      touch-action: none;
+      font-size: 13px;
+      line-height: 1.4;
+    }
+    @media (prefers-color-scheme: light) {
+      .panel {
+        background: rgba(255, 255, 255, 0.94);
+        color: #171717;
+        border-color: rgba(23, 23, 23, 0.14);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+      }
+    }
+    .panel.hidden {
+      display: none;
+    }
+    .bar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 6px;
+      border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+    }
+    .drag-handle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border: 0;
+      border-radius: 5px;
+      background: transparent;
+      color: #a3a3a3;
+      cursor: grab;
+      padding: 0;
+      flex: 0 0 auto;
+    }
+    .drag-handle:active {
+      cursor: grabbing;
+    }
+    .drag-handle:hover, .icon-btn:hover {
+      background: rgba(128, 128, 128, 0.18);
+      color: inherit;
+    }
+    .drag-handle:focus-visible, .tab:focus-visible, .icon-btn:focus-visible, select:focus-visible {
+      outline: 2px solid #1186ce;
+      outline-offset: 1px;
+    }
+    .tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      margin-right: auto;
+    }
+    .tab {
+      border: 0;
+      background: transparent;
+      color: #a3a3a3;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 3px 8px;
+      border-radius: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    @media (prefers-color-scheme: light) {
+      .tab, .drag-handle, .icon-btn {
+        color: #737373;
+      }
+    }
+    .tab[aria-selected="true"] {
+      color: #f5f5f5;
+      background: rgba(17, 134, 206, 0.24);
+      box-shadow: inset 0 -2px 0 #1186ce;
+    }
+    @media (prefers-color-scheme: light) {
+      .tab[aria-selected="true"] {
+        color: #171717;
+        background: rgba(17, 134, 206, 0.12);
+      }
+    }
+    .tab:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      flex: 0 0 auto;
+    }
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border: 0;
+      border-radius: 5px;
+      background: transparent;
+      color: #a3a3a3;
+      cursor: pointer;
+      padding: 0;
+    }
+    .icon-btn[aria-expanded="true"], .icon-btn[data-active="true"] {
+      color: #1186ce;
+      background: rgba(17, 134, 206, 0.16);
+    }
+    .icon-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    .body {
+      padding: 10px 14px;
+      min-height: 48px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 4px;
+    }
+    .subtitle-text {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 500;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+      user-select: text;
+    }
+    .subtitle-status {
+      margin: 0;
+      font-size: 12px;
+      color: #a3a3a3;
+    }
+    @media (prefers-color-scheme: light) {
+      .subtitle-status {
+        color: #737373;
+      }
+    }
+    .popover {
+      display: none;
+      padding: 8px 10px;
+      border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+      gap: 6px;
+      flex-direction: column;
+      font-size: 12px;
+    }
+    .popover.open {
+      display: flex;
+    }
+    .field {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .field label {
+      font-size: 11px;
+      color: #a3a3a3;
+      white-space: nowrap;
+    }
+    @media (prefers-color-scheme: light) {
+      .field label {
+        color: #737373;
+      }
+    }
+    .field select {
+      flex: 1;
+      min-width: 140px;
+      font: inherit;
+      font-size: 12px;
+      padding: 3px 6px;
+      border-radius: 5px;
+      border: 1px solid rgba(128, 128, 128, 0.35);
+      background: #262626;
+      color: #f5f5f5;
+    }
+    @media (prefers-color-scheme: light) {
+      .field select {
+        background: #f5f5f5;
+        color: #171717;
+      }
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    .spinning {
+      animation: spin 1s linear infinite;
+    }
+  `;
+
+  const panel = document.createElement("section");
+  panel.className = "panel";
+  panel.setAttribute("role", "region");
+  panel.setAttribute("aria-label", "FrilSub");
+
+  // Top bar: drag handle | Original / Translation tabs | Language | Translate | Close
+  const bar = document.createElement("div");
+  bar.className = "bar";
+
+  const dragHandle = document.createElement("button");
+  dragHandle.type = "button";
+  dragHandle.className = "drag-handle";
+  dragHandle.append(
+    createSvg([
+      "M5 9h.01",
+      "M9 9h.01",
+      "M13 9h.01",
+      "M17 9h.01",
+      "M5 15h.01",
+      "M9 15h.01",
+      "M13 15h.01",
+      "M17 15h.01",
+    ]),
   );
-  if (!video || !Number.isFinite(video.duration) || video.duration <= 0)
-    return false;
 
-  // In-place progressive sync when updating the same authorized player, label,
-  // and source identity so previously rendered cues never flicker or disappear.
-  if (
-    sourceIdentity &&
-    scope.__frilsubOverlay &&
-    scope.__frilsubOverlay.playerId === playerId &&
-    scope.__frilsubOverlay.label === label &&
-    scope.__frilsubOverlay.sourceIdentity === sourceIdentity
-  ) {
-    return scope.__frilsubOverlay.syncCues(cues);
+  const tabs = document.createElement("div");
+  tabs.className = "tabs";
+  tabs.setAttribute("role", "tablist");
+
+  const originalTab = document.createElement("button");
+  originalTab.type = "button";
+  originalTab.className = "tab";
+  originalTab.setAttribute("role", "tab");
+
+  const translationTab = document.createElement("button");
+  translationTab.type = "button";
+  translationTab.className = "tab";
+  translationTab.setAttribute("role", "tab");
+
+  tabs.append(originalTab, translationTab);
+
+  const actions = document.createElement("div");
+  actions.className = "actions";
+
+  const languageBtn = document.createElement("button");
+  languageBtn.type = "button";
+  languageBtn.className = "icon-btn";
+  languageBtn.setAttribute("aria-expanded", "false");
+  languageBtn.append(
+    createSvg([
+      "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z",
+      "M2 12h20",
+      "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z",
+    ]),
+  );
+
+  const translateBtn = document.createElement("button");
+  translateBtn.type = "button";
+  translateBtn.className = "icon-btn";
+  const translateIcon = createSvg([
+    "m5 8 6 6",
+    "m4 14 6-6 2-3",
+    "M2 5h12",
+    "M7 2h1",
+    "m22 22-5-10-5 10",
+    "M14 18h6",
+  ]);
+  translateBtn.append(translateIcon);
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "icon-btn";
+  closeBtn.append(createSvg(["M18 6 6 18", "m6 6 12 12"]));
+
+  actions.append(languageBtn, translateBtn, closeBtn);
+  bar.append(dragHandle, tabs, actions);
+
+  // Compact language settings popover inside Shadow DOM
+  const popover = document.createElement("div");
+  popover.className = "popover";
+
+  const srcField = document.createElement("div");
+  srcField.className = "field";
+  const srcLabel = document.createElement("label");
+  srcLabel.htmlFor = "frilsub-panel-src";
+  const srcSelect = document.createElement("select");
+  srcSelect.id = "frilsub-panel-src";
+  srcField.append(srcLabel, srcSelect);
+
+  const tgtField = document.createElement("div");
+  tgtField.className = "field";
+  const tgtLabel = document.createElement("label");
+  tgtLabel.htmlFor = "frilsub-panel-tgt";
+  const tgtSelect = document.createElement("select");
+  tgtSelect.id = "frilsub-panel-tgt";
+  tgtField.append(tgtLabel, tgtSelect);
+
+  const playerField = document.createElement("div");
+  playerField.className = "field";
+  const playerLabel = document.createElement("label");
+  playerLabel.htmlFor = "frilsub-panel-player";
+  const playerSelect = document.createElement("select");
+  playerSelect.id = "frilsub-panel-player";
+  playerField.append(playerLabel, playerSelect);
+
+  popover.append(srcField, tgtField, playerField);
+
+  // Subtitle text body
+  const body = document.createElement("div");
+  body.className = "body";
+  const subtitleTextEl = document.createElement("p");
+  subtitleTextEl.className = "subtitle-text";
+  const statusEl = document.createElement("p");
+  statusEl.className = "subtitle-status";
+  statusEl.setAttribute("role", "status");
+  body.append(subtitleTextEl, statusEl);
+
+  panel.append(bar, popover, body);
+  shadow.append(style, panel);
+
+  // Isolate user interaction inside the panel from the underlying video player.
+  const stopBubble = (event: Event) => {
+    event.stopPropagation();
+  };
+  for (const evt of [
+    "click",
+    "dblclick",
+    "mousedown",
+    "mouseup",
+    "pointerdown",
+    "pointerup",
+    "keydown",
+    "keyup",
+  ]) {
+    panel.addEventListener(evt, stopBubble);
   }
 
-  scope.__frilsubOverlay?.stop();
-  scope.__frilsubNativeTracks ??= new WeakMap<
-    HTMLVideoElement,
-    Map<string, TextTrack>
-  >();
-  let tracksByLabel = scope.__frilsubNativeTracks.get(video);
-  if (!tracksByLabel) {
-    tracksByLabel = new Map<string, TextTrack>();
-    scope.__frilsubNativeTracks.set(video, tracksByLabel);
-  }
-  let track = tracksByLabel.get(label);
-  if (!track) {
-    track = video.addTextTrack("subtitles", label);
-    tracksByLabel.set(label, track);
-  }
-  const nativeTrack = track;
-  nativeTrack.mode = "hidden";
-  const installedByKey = new Map<string, VTTCue>();
-  const cueKey = (item: OverlayCue) =>
-    `${item.startMs}:${item.endMs}:${item.text}`;
-  const encodeCueText = (text: string) =>
-    text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const activeCuesForView = (): readonly OverlayCue[] =>
+    payload.view === "translated"
+      ? payload.translatedCues
+      : payload.originalCues;
 
-  const syncCues = (nextCues: OverlayCue[]): boolean => {
+  const lookupCueText = (
+    cues: readonly OverlayCue[],
+    timeMs: number,
+  ): string => {
+    if (!cues.length || !Number.isFinite(timeMs) || timeMs < 0) return "";
+    const active: string[] = [];
+    for (let i = 0; i < cues.length; i += 1) {
+      const cue = cues[i];
+      if (!cue) continue;
+      if (cue.startMs <= timeMs && timeMs < cue.endMs) {
+        active.push(cue.text);
+      }
+    }
+    return active.join("\n");
+  };
+
+  const getMountContainer = (): Element => {
+    const fsEl = document.fullscreenElement;
+    if (fsEl && fsEl !== boundVideo && fsEl instanceof HTMLElement) {
+      return fsEl;
+    }
+    return document.documentElement;
+  };
+
+  const applyPosition = () => {
+    const container = getMountContainer();
+    const vw =
+      container === document.documentElement
+        ? window.innerWidth || document.documentElement.clientWidth || 640
+        : (container as HTMLElement).clientWidth || window.innerWidth;
+    const vh =
+      container === document.documentElement
+        ? window.innerHeight || document.documentElement.clientHeight || 480
+        : (container as HTMLElement).clientHeight || window.innerHeight;
+    const rect = panel.getBoundingClientRect();
+    const pw = rect.width || 300;
+    const ph = rect.height || 88;
+    const maxLeft = Math.max(MARGIN, vw - pw - MARGIN);
+    const maxTop = Math.max(MARGIN, vh - ph - MARGIN);
+    const left = Math.round(MARGIN + posXRatio * Math.max(0, maxLeft - MARGIN));
+    const top = Math.round(MARGIN + posYRatio * Math.max(0, maxTop - MARGIN));
+    panel.style.left = `${Math.min(maxLeft, Math.max(MARGIN, left))}px`;
+    panel.style.top = `${Math.min(maxTop, Math.max(MARGIN, top))}px`;
+  };
+
+  const persistPosition = () => {
+    void chrome.runtime
+      .sendMessage({
+        type: "PANEL_SET_POSITION",
+        position: { xRatio: posXRatio, yRatio: posYRatio },
+      })
+      .catch(() => undefined);
+  };
+
+  const moveByDelta = (dx: number, dy: number, persist: boolean) => {
+    const rect = panel.getBoundingClientRect();
+    const container = getMountContainer();
+    const vw =
+      container === document.documentElement
+        ? window.innerWidth || document.documentElement.clientWidth || 640
+        : (container as HTMLElement).clientWidth || window.innerWidth;
+    const vh =
+      container === document.documentElement
+        ? window.innerHeight || document.documentElement.clientHeight || 480
+        : (container as HTMLElement).clientHeight || window.innerHeight;
+    const maxLeft = Math.max(MARGIN, vw - rect.width - MARGIN);
+    const maxTop = Math.max(MARGIN, vh - rect.height - MARGIN);
+    const nextLeft = Math.min(maxLeft, Math.max(MARGIN, rect.left + dx));
+    const nextTop = Math.min(maxTop, Math.max(MARGIN, rect.top + dy));
+    posXRatio =
+      maxLeft > MARGIN ? (nextLeft - MARGIN) / (maxLeft - MARGIN) : 0.5;
+    posYRatio = maxTop > MARGIN ? (nextTop - MARGIN) / (maxTop - MARGIN) : 0.86;
+    panel.style.left = `${Math.round(nextLeft)}px`;
+    panel.style.top = `${Math.round(nextTop)}px`;
+    if (persist) persistPosition();
+  };
+
+  // Dragging via Pointer Events on the drag handle
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let dragging = false;
+  dragHandle.addEventListener("pointerdown", (event: PointerEvent) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    dragging = true;
+    dragStartX = event.clientX;
+    dragStartY = event.clientY;
     try {
-      const nextKeys = new Set<string>();
-      for (const item of nextCues) {
-        const key = cueKey(item);
-        nextKeys.add(key);
-        if (!installedByKey.has(key)) {
+      dragHandle.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignore synthetic pointer events without capture support.
+    }
+  });
+  dragHandle.addEventListener("pointermove", (event: PointerEvent) => {
+    if (!dragging) return;
+    const dx = event.clientX - dragStartX;
+    const dy = event.clientY - dragStartY;
+    dragStartX = event.clientX;
+    dragStartY = event.clientY;
+    moveByDelta(dx, dy, false);
+  });
+  const endDrag = (event: PointerEvent) => {
+    if (!dragging) return;
+    dragging = false;
+    try {
+      dragHandle.releasePointerCapture(event.pointerId);
+    } catch {
+      // Ignore.
+    }
+    persistPosition();
+  };
+  dragHandle.addEventListener("pointerup", endDrag);
+  dragHandle.addEventListener("pointercancel", endDrag);
+
+  // Keyboard repositioning on the drag handle
+  dragHandle.addEventListener("keydown", (event: KeyboardEvent) => {
+    const step = event.shiftKey ? KEYBOARD_STEP_LARGE : KEYBOARD_STEP;
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      moveByDelta(-step, 0, true);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      moveByDelta(step, 0, true);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      moveByDelta(0, -step, true);
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      moveByDelta(0, step, true);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      posXRatio = 0.5;
+      posYRatio = 0.86;
+      applyPosition();
+      persistPosition();
+    }
+  });
+
+  // Native TextTrack fallback ONLY for native <video> fullscreen where custom HTML cannot paint.
+  const clearNativeTrack = () => {
+    if (nativeTrack) {
+      nativeTrack.mode = "disabled";
+      for (const cue of nativeCueMap.values()) {
+        try {
+          nativeTrack.removeCue(cue);
+        } catch {
+          // Already detached.
+        }
+      }
+      nativeCueMap.clear();
+    }
+    nativeTrackActive = false;
+  };
+
+  const syncNativeTrack = () => {
+    if (!nativeTrackActive || !boundVideo || typeof VTTCue !== "function") {
+      return;
+    }
+    scope.__frilsubNativeTracks ??= new WeakMap<
+      HTMLVideoElement,
+      Map<string, TextTrack>
+    >();
+    let tracksByLabel = scope.__frilsubNativeTracks.get(boundVideo);
+    if (!tracksByLabel) {
+      tracksByLabel = new Map<string, TextTrack>();
+      scope.__frilsubNativeTracks.set(boundVideo, tracksByLabel);
+    }
+    const label = payload.trackLabel || "FrilSub";
+    let track = tracksByLabel.get(label);
+    if (!track) {
+      track = boundVideo.addTextTrack("subtitles", label);
+      tracksByLabel.set(label, track);
+    }
+    if (nativeTrack && nativeTrack !== track) {
+      clearNativeTrack();
+      nativeTrackActive = true;
+    }
+    nativeTrack = track;
+    const cues = activeCuesForView();
+    const nextKeys = new Set<string>();
+    const encodeText = (text: string) =>
+      text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    for (const item of cues) {
+      const key = `${item.startMs}:${item.endMs}:${item.text}`;
+      nextKeys.add(key);
+      if (!nativeCueMap.has(key)) {
+        try {
           const cue = new VTTCue(
             item.startMs / 1000,
             item.endMs / 1000,
-            encodeCueText(item.text),
+            encodeText(item.text),
           );
           nativeTrack.addCue(cue);
-          installedByKey.set(key, cue);
+          nativeCueMap.set(key, cue);
+        } catch {
+          // Ignore invalid cue bounds.
         }
       }
-      for (const [key, cue] of installedByKey.entries()) {
-        if (!nextKeys.has(key)) {
-          try {
-            nativeTrack.removeCue(cue);
-          } catch {
-            /* already detached */
+    }
+    for (const [key, cue] of nativeCueMap.entries()) {
+      if (!nextKeys.has(key)) {
+        try {
+          nativeTrack.removeCue(cue);
+        } catch {
+          // Ignore.
+        }
+        nativeCueMap.delete(key);
+      }
+    }
+    nativeTrack.mode = cues.length > 0 ? "showing" : "hidden";
+  };
+
+  const syncFullscreenPresentation = () => {
+    const fsEl = document.fullscreenElement;
+    const webkitFs = Boolean(
+      boundVideo &&
+        (
+          boundVideo as HTMLVideoElement & {
+            webkitDisplayingFullscreen?: boolean;
           }
-          installedByKey.delete(key);
-        }
-      }
-      nativeTrack.mode = "showing";
-      return true;
-    } catch {
-      return false;
+        ).webkitDisplayingFullscreen,
+    );
+    const isNativeVideoFullscreen =
+      (boundVideo !== null && fsEl === boundVideo) || webkitFs;
+
+    if (isNativeVideoFullscreen) {
+      panel.classList.add("hidden");
+      nativeTrackActive = true;
+      syncNativeTrack();
+      return;
+    }
+
+    if (nativeTrackActive) {
+      clearNativeTrack();
+    }
+    panel.classList.remove("hidden");
+    const targetContainer = getMountContainer();
+    if (host.parentElement !== targetContainer) {
+      targetContainer.append(host);
+    }
+    applyPosition();
+  };
+
+  const renderSubtitle = () => {
+    if (destroyed) return;
+    const cues = activeCuesForView();
+    const timeMs =
+      boundVideo && Number.isFinite(boundVideo.currentTime)
+        ? Math.round(boundVideo.currentTime * 1000)
+        : 0;
+    const activeText = boundVideo ? lookupCueText(cues, timeMs) : "";
+
+    subtitleTextEl.textContent = activeText;
+    subtitleTextEl.style.display = activeText ? "block" : "none";
+
+    // Concise truthful status line when no cue is currently displayed or work is in progress.
+    let statusText = "";
+    if (inlineNotice) {
+      statusText = inlineNotice;
+    } else if (
+      payload.generationStatus.state === "extracting" ||
+      payload.generationStatus.state === "downloading" ||
+      payload.generationStatus.state === "generating"
+    ) {
+      statusText =
+        payload.generationStatus.progressText ||
+        payload.labels.generatingSubtitles;
+    } else if (
+      payload.translationStatus.state === "detecting" ||
+      payload.translationStatus.state === "downloading" ||
+      payload.translationStatus.state === "translating"
+    ) {
+      statusText =
+        payload.translationStatus.progressText || payload.labels.translating;
+    } else if (payload.translationStatus.state === "needs_popup") {
+      statusText = payload.labels.openPopupToTranslate;
+    } else if (!payload.hasOriginalTrack) {
+      statusText = payload.labels.waitingSubtitles;
+    } else if (!payload.hasOriginalTiming) {
+      statusText = payload.labels.untimedSubtitlesHint;
+    } else if (payload.view === "translated" && !payload.hasTranslatedTrack) {
+      statusText = payload.labels.notTranslatedYet;
+    }
+
+    statusEl.textContent = statusText;
+    statusEl.style.display = statusText ? "block" : "none";
+  };
+
+  const stopRaf = () => {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
     }
   };
 
-  const stop = () => {
-    nativeTrack.mode = "disabled";
-    for (const cue of installedByKey.values()) {
-      try {
-        nativeTrack.removeCue(cue);
-      } catch {
-        /* already detached */
-      }
+  const tickRaf = () => {
+    if (destroyed || !boundVideo || boundVideo.paused || boundVideo.ended) {
+      rafId = null;
+      return;
     }
-    installedByKey.clear();
-    observer.disconnect();
-    video.removeEventListener("emptied", stop);
-    video.removeEventListener("loadstart", stop);
-    window.removeEventListener("pagehide", stop);
-    chrome.runtime.onMessage.removeListener(onMessage);
-    if (scope.__frilsubOverlay?.stop === stop) delete scope.__frilsubOverlay;
+    renderSubtitle();
+    rafId = requestAnimationFrame(tickRaf);
   };
+
+  const ensureRaf = () => {
+    if (
+      boundVideo &&
+      !boundVideo.paused &&
+      !boundVideo.ended &&
+      rafId === null
+    ) {
+      rafId = requestAnimationFrame(tickRaf);
+    }
+  };
+
+  const onVideoSyncEvent = () => {
+    renderSubtitle();
+    if (boundVideo && !boundVideo.paused && !boundVideo.ended) {
+      ensureRaf();
+    } else {
+      stopRaf();
+    }
+  };
+
+  const onVideoSourceReplaced = () => {
+    if (!boundVideo) return;
+    const nextSrc = boundVideo.currentSrc || boundVideo.src || "";
+    if (boundVideoSrc && nextSrc && nextSrc !== boundVideoSrc) {
+      boundVideoSrc = nextSrc;
+      void chrome.runtime
+        .sendMessage({ type: "PANEL_VIDEO_REPLACED" })
+        .catch(() => undefined);
+    } else if (nextSrc) {
+      boundVideoSrc = nextSrc;
+    }
+  };
+
+  const detachVideo = () => {
+    stopRaf();
+    clearNativeTrack();
+    if (!boundVideo) return;
+    boundVideo.removeEventListener("timeupdate", onVideoSyncEvent);
+    boundVideo.removeEventListener("seeking", onVideoSyncEvent);
+    boundVideo.removeEventListener("seeked", onVideoSyncEvent);
+    boundVideo.removeEventListener("play", onVideoSyncEvent);
+    boundVideo.removeEventListener("pause", onVideoSyncEvent);
+    boundVideo.removeEventListener("ratechange", onVideoSyncEvent);
+    boundVideo.removeEventListener("loadedmetadata", onVideoSyncEvent);
+    boundVideo.removeEventListener("loadstart", onVideoSourceReplaced);
+    boundVideo.removeEventListener("emptied", onVideoSourceReplaced);
+    boundVideo.removeEventListener(
+      "webkitbeginfullscreen",
+      syncFullscreenPresentation,
+    );
+    boundVideo.removeEventListener(
+      "webkitendfullscreen",
+      syncFullscreenPresentation,
+    );
+    boundVideo = null;
+    boundVideoSrc = "";
+  };
+
+  const resolveVideoElement = (
+    targetPlayerId: string | null,
+  ): HTMLVideoElement | null => {
+    const videos = Array.from(document.querySelectorAll("video"));
+    if (targetPlayerId && scope.__frilsubPlayers?.ids) {
+      const matched = videos.find(
+        (el) => scope.__frilsubPlayers?.ids.get(el) === targetPlayerId,
+      );
+      if (matched) return matched;
+    }
+    // Fallback to visible playing video or first visible video
+    const visiblePlaying = videos.find((v) => {
+      const r = v.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && !v.paused;
+    });
+    if (visiblePlaying) return visiblePlaying;
+    const visibleAny = videos.find((v) => {
+      const r = v.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    return visibleAny ?? videos[0] ?? null;
+  };
+
+  const bindVideo = (targetPlayerId: string | null) => {
+    const nextVideo = resolveVideoElement(targetPlayerId);
+    if (nextVideo === boundVideo) return;
+    detachVideo();
+    boundVideo = nextVideo;
+    if (!boundVideo) return;
+    boundVideoSrc = boundVideo.currentSrc || boundVideo.src || "";
+    boundVideo.addEventListener("timeupdate", onVideoSyncEvent);
+    boundVideo.addEventListener("seeking", onVideoSyncEvent);
+    boundVideo.addEventListener("seeked", onVideoSyncEvent);
+    boundVideo.addEventListener("play", onVideoSyncEvent);
+    boundVideo.addEventListener("pause", onVideoSyncEvent);
+    boundVideo.addEventListener("ratechange", onVideoSyncEvent);
+    boundVideo.addEventListener("loadedmetadata", onVideoSyncEvent);
+    boundVideo.addEventListener("loadstart", onVideoSourceReplaced);
+    boundVideo.addEventListener("emptied", onVideoSourceReplaced);
+    boundVideo.addEventListener(
+      "webkitbeginfullscreen",
+      syncFullscreenPresentation,
+    );
+    boundVideo.addEventListener(
+      "webkitendfullscreen",
+      syncFullscreenPresentation,
+    );
+    if (!boundVideo.paused && !boundVideo.ended) ensureRaf();
+  };
+
+  const populateSelect = (
+    select: HTMLSelectElement,
+    options: readonly { value: string; text: string }[],
+    selectedValue: string,
+  ) => {
+    select.textContent = "";
+    for (const opt of options) {
+      const el = document.createElement("option");
+      el.value = opt.value;
+      el.textContent = opt.text;
+      select.append(el);
+    }
+    select.value = selectedValue;
+  };
+
+  const syncControls = () => {
+    const { labels } = payload;
+    dragHandle.title = labels.dragHandle;
+    dragHandle.setAttribute("aria-label", labels.dragHandle);
+    originalTab.textContent = labels.originalTab;
+    originalTab.setAttribute(
+      "aria-selected",
+      String(payload.view === "original"),
+    );
+    translationTab.textContent = labels.translationTab;
+    translationTab.setAttribute(
+      "aria-selected",
+      String(payload.view === "translated"),
+    );
+
+    languageBtn.title = labels.languageSettings;
+    languageBtn.setAttribute("aria-label", labels.languageSettings);
+    languageBtn.setAttribute("aria-expanded", String(popoverOpen));
+    popover.classList.toggle("open", popoverOpen);
+
+    const isTranslating =
+      payload.translationStatus.state === "detecting" ||
+      payload.translationStatus.state === "downloading" ||
+      payload.translationStatus.state === "translating";
+    translateBtn.title = isTranslating ? labels.translating : labels.translate;
+    translateBtn.setAttribute(
+      "aria-label",
+      isTranslating ? labels.translating : labels.translate,
+    );
+    translateBtn.disabled = !payload.hasOriginalTrack;
+    translateBtn.setAttribute("data-active", String(isTranslating));
+    translateIcon.classList.toggle("spinning", isTranslating);
+
+    closeBtn.title = labels.close;
+    closeBtn.setAttribute("aria-label", labels.close);
+
+    srcLabel.textContent = labels.sourceLanguage;
+    tgtLabel.textContent = labels.targetLanguage;
+    playerLabel.textContent = labels.videoPlayer;
+
+    const detectedOption = payload.detectedSourceLanguage
+      ? payload.languageOptions.find(
+          (o) => o.code === payload.detectedSourceLanguage,
+        )
+      : undefined;
+    const autoText = detectedOption
+      ? `${labels.autoLanguage} (${detectedOption.label})`
+      : labels.autoLanguage;
+
+    populateSelect(
+      srcSelect,
+      [
+        { value: "", text: autoText },
+        ...payload.languageOptions.map((o) => ({
+          value: o.code,
+          text: o.label,
+        })),
+      ],
+      payload.sourceLanguage,
+    );
+
+    populateSelect(
+      tgtSelect,
+      payload.languageOptions.map((o) => ({ value: o.code, text: o.label })),
+      payload.targetLanguage,
+    );
+
+    if (payload.players.length > 1) {
+      playerField.style.display = "flex";
+      populateSelect(
+        playerSelect,
+        payload.players.map((p, idx) => ({
+          value: p.id,
+          text: `${idx + 1}. ${p.width}×${p.height}${p.duration ? ` (${Math.round(p.duration)}s)` : ""}`,
+        })),
+        payload.playerId ?? "",
+      );
+    } else {
+      playerField.style.display = "none";
+    }
+  };
+
+  // Control event handlers
+  originalTab.addEventListener("click", () => {
+    inlineNotice = null;
+    if (payload.view === "original") return;
+    payload = { ...payload, view: "original" };
+    syncControls();
+    renderSubtitle();
+    if (nativeTrackActive) syncNativeTrack();
+    void chrome.runtime
+      .sendMessage({ type: "PANEL_SET_VIEW", view: "original" })
+      .catch(() => undefined);
+  });
+
+  translationTab.addEventListener("click", () => {
+    inlineNotice = null;
+    if (payload.view === "translated") return;
+    payload = { ...payload, view: "translated" };
+    syncControls();
+    renderSubtitle();
+    if (nativeTrackActive) syncNativeTrack();
+    void chrome.runtime
+      .sendMessage({ type: "PANEL_SET_VIEW", view: "translated" })
+      .catch(() => undefined);
+  });
+
+  languageBtn.addEventListener("click", () => {
+    popoverOpen = !popoverOpen;
+    syncControls();
+    applyPosition();
+  });
+
+  srcSelect.addEventListener("change", () => {
+    inlineNotice = null;
+    const nextSource = srcSelect.value;
+    payload = { ...payload, sourceLanguage: nextSource };
+    void chrome.runtime
+      .sendMessage({
+        type: "PANEL_SET_LANGUAGES",
+        sourceLanguage: nextSource,
+        targetLanguage: payload.targetLanguage,
+      })
+      .catch(() => undefined);
+  });
+
+  tgtSelect.addEventListener("change", () => {
+    inlineNotice = null;
+    const nextTarget = tgtSelect.value;
+    payload = { ...payload, targetLanguage: nextTarget };
+    void chrome.runtime
+      .sendMessage({
+        type: "PANEL_SET_LANGUAGES",
+        sourceLanguage: payload.sourceLanguage,
+        targetLanguage: nextTarget,
+      })
+      .catch(() => undefined);
+  });
+
+  playerSelect.addEventListener("change", () => {
+    const nextPlayerId = playerSelect.value;
+    payload = { ...payload, playerId: nextPlayerId };
+    bindVideo(nextPlayerId);
+    renderSubtitle();
+    void chrome.runtime
+      .sendMessage({
+        type: "PANEL_SELECT_PLAYER",
+        playerId: nextPlayerId,
+      })
+      .catch(() => undefined);
+  });
+
+  translateBtn.addEventListener("click", () => {
+    if (!payload.hasOriginalTrack) return;
+    inlineNotice = null;
+    void chrome.runtime
+      .sendMessage({ type: "PANEL_REQUEST_TRANSLATE" })
+      .then((res: { ok?: boolean; reason?: string } | undefined) => {
+        if (!res?.ok && res?.reason === "open_popup_required") {
+          inlineNotice = payload.labels.openPopupToTranslate;
+          renderSubtitle();
+        }
+      })
+      .catch(() => {
+        inlineNotice = payload.labels.openPopupToTranslate;
+        renderSubtitle();
+      });
+  });
+
+  const stop = (notifyUserClose = false) => {
+    if (destroyed) return;
+    destroyed = true;
+    detachVideo();
+    resizeObserver.disconnect();
+    mutationObserver.disconnect();
+    window.removeEventListener("resize", applyPosition);
+    window.removeEventListener("pagehide", onPageHide);
+    document.removeEventListener(
+      "fullscreenchange",
+      syncFullscreenPresentation,
+    );
+    document.removeEventListener(
+      "webkitfullscreenchange",
+      syncFullscreenPresentation,
+    );
+    chrome.runtime.onMessage.removeListener(onMessage);
+    host.remove();
+    if (scope.__frilsubFloatingPanel?.stop === stop) {
+      delete scope.__frilsubFloatingPanel;
+    }
+    if (notifyUserClose) {
+      void chrome.runtime
+        .sendMessage({ type: "PANEL_CLOSED_BY_USER" })
+        .catch(() => undefined);
+    }
+  };
+
+  closeBtn.addEventListener("click", () => stop(true));
+
+  const onPageHide = () => stop(false);
+
+  const update = (nextPayload: FloatingPanelPayload): boolean => {
+    if (destroyed || location.origin !== nextPayload.origin) return false;
+    if (nextPayload.panelClosedEpoch < payload.panelClosedEpoch) {
+      return false;
+    }
+    payload = nextPayload;
+    if (
+      payload.translationStatus.state !== "needs_popup" &&
+      inlineNotice === payload.labels.openPopupToTranslate
+    ) {
+      inlineNotice = null;
+    }
+    bindVideo(payload.playerId);
+    syncControls();
+    renderSubtitle();
+    if (nativeTrackActive) syncNativeTrack();
+    applyPosition();
+    return true;
+  };
+
   const onMessage = (
-    message: unknown,
+    msg: unknown,
     sender: chrome.runtime.MessageSender,
     sendResponse: (response: unknown) => void,
   ) => {
-    if (
-      sender.id !== chrome.runtime.id ||
-      typeof message !== "object" ||
-      !message
-    )
+    if (sender.id !== chrome.runtime.id || typeof msg !== "object" || !msg) {
       return;
-    if ((message as { type?: string }).type === "STOP_FRILSUB_OVERLAY") {
-      stop();
+    }
+    const typed = msg as {
+      type?: string;
+      payload?: FloatingPanelPayload;
+    };
+    if (
+      typed.type === "STOP_FRILSUB_OVERLAY" ||
+      typed.type === "STOP_FRILSUB_PANEL"
+    ) {
+      stop(false);
       sendResponse({ ok: true });
-    } else if ((message as { type?: string }).type === "GET_FRILSUB_OVERLAY") {
-      sendResponse({ playerId, label, sourceIdentity });
+    } else if (typed.type === "UPDATE_FRILSUB_PANEL" && typed.payload) {
+      sendResponse({ ok: update(typed.payload) });
+    } else if (
+      typed.type === "GET_FRILSUB_OVERLAY" ||
+      typed.type === "GET_FRILSUB_PANEL"
+    ) {
+      sendResponse({
+        open: true,
+        playerId: payload.playerId,
+        view: payload.view,
+        tabRevision: payload.tabRevision,
+        panelClosedEpoch: payload.panelClosedEpoch,
+      });
     }
   };
-  const observer = new MutationObserver(() => {
-    if (!video.isConnected) stop();
-  });
-  try {
-    if (!syncCues(cues)) {
-      stop();
-      return false;
+
+  const mutationObserver = new MutationObserver(() => {
+    if (boundVideo && !boundVideo.isConnected) {
+      detachVideo();
+      const replacement = resolveVideoElement(null);
+      if (replacement) {
+        bindVideo(null);
+        renderSubtitle();
+      } else {
+        stop(false);
+      }
     }
-    scope.__frilsubOverlay = {
-      stop,
-      syncCues,
-      playerId,
-      label,
-      sourceIdentity,
-    };
-    observer.observe(document.documentElement, {
+  });
+
+  const resizeObserver = new ResizeObserver(() => {
+    if (!destroyed) applyPosition();
+  });
+
+  try {
+    getMountContainer().append(host);
+    bindVideo(payload.playerId);
+    syncControls();
+    renderSubtitle();
+    syncFullscreenPresentation();
+    applyPosition();
+    mutationObserver.observe(document.documentElement, {
       childList: true,
       subtree: true,
     });
-    video.addEventListener("emptied", stop);
-    video.addEventListener("loadstart", stop);
-    window.addEventListener("pagehide", stop);
+    resizeObserver.observe(panel);
+    window.addEventListener("resize", applyPosition);
+    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("fullscreenchange", syncFullscreenPresentation);
+    document.addEventListener(
+      "webkitfullscreenchange",
+      syncFullscreenPresentation,
+    );
     chrome.runtime.onMessage.addListener(onMessage);
-    nativeTrack.mode = "showing";
+    scope.__frilsubFloatingPanel = {
+      stop,
+      update,
+      getStatus: () => ({
+        open: true,
+        playerId: payload.playerId,
+        view: payload.view,
+        tabRevision: payload.tabRevision,
+        panelClosedEpoch: payload.panelClosedEpoch,
+      }),
+    };
     return true;
   } catch {
-    stop();
+    stop(false);
     return false;
   }
 }
 
-export async function startVideoOverlay(
+export async function openOrUpdateFloatingPanel(
   tabId: number,
-  origin: string,
-  playerId: string,
-  cues: OverlayCue[],
-  label: string,
-  sourceIdentity = "",
-) {
-  await assertPlayerAccess(tabId, origin);
+  payload: FloatingPanelPayload,
+): Promise<boolean> {
+  await assertPlayerAccess(tabId, payload.origin);
+  // First try lightweight in-place message update if panel is already mounted.
+  const updated = (await chrome.tabs
+    .sendMessage(
+      tabId,
+      { type: "UPDATE_FRILSUB_PANEL", payload },
+      { frameId: 0 },
+    )
+    .catch(() => null)) as { ok?: boolean } | null;
+  if (updated?.ok) return true;
+
   const result = await chrome.scripting.executeScript({
     target: { tabId, frameIds: [0] },
-    func: installVideoOverlay,
-    args: [origin, playerId, cues, label, sourceIdentity],
+    func: mountFloatingSubtitlePanel,
+    args: [payload],
   });
   try {
-    await assertPlayerAccess(tabId, origin);
+    await assertPlayerAccess(tabId, payload.origin);
   } catch (error) {
     await stopVideoOverlay(tabId);
     throw error;
@@ -265,8 +1410,47 @@ export async function startVideoOverlay(
   return result[0]?.result === true;
 }
 
+export async function pushFloatingPanelUpdate(
+  tabId: number,
+  payload: FloatingPanelPayload,
+): Promise<boolean> {
+  const response = (await chrome.tabs
+    .sendMessage(
+      tabId,
+      { type: "UPDATE_FRILSUB_PANEL", payload },
+      { frameId: 0 },
+    )
+    .catch(() => null)) as { ok?: boolean } | null;
+  return response?.ok === true;
+}
+
+export async function getFloatingPanelStatus(tabId: number): Promise<{
+  open: boolean;
+  playerId: string | null;
+  view?: SubtitleViewMode;
+  panelClosedEpoch?: number;
+}> {
+  const response = (await chrome.tabs
+    .sendMessage(tabId, { type: "GET_FRILSUB_PANEL" }, { frameId: 0 })
+    .catch(() => null)) as {
+    open?: boolean;
+    playerId?: string | null;
+    view?: SubtitleViewMode;
+    panelClosedEpoch?: number;
+  } | null;
+  if (!response?.open) return { open: false, playerId: null };
+  return {
+    open: true,
+    playerId: response.playerId ?? null,
+    ...(response.view ? { view: response.view } : {}),
+    ...(response.panelClosedEpoch !== undefined
+      ? { panelClosedEpoch: response.panelClosedEpoch }
+      : {}),
+  };
+}
+
 export async function stopVideoOverlay(tabId: number) {
   await chrome.tabs
-    .sendMessage(tabId, { type: "STOP_FRILSUB_OVERLAY" }, { frameId: 0 })
+    .sendMessage(tabId, { type: "STOP_FRILSUB_PANEL" }, { frameId: 0 })
     .catch(() => undefined);
 }

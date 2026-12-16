@@ -559,5 +559,83 @@
   },
   "cachedTargetsSummary": {
     "message": "캐시됨: $1"
+  },
+  "showFloatingPanel": {
+    "message": "플로팅 자막 패널 열기"
+  },
+  "hideFloatingPanel": {
+    "message": "플로팅 자막 패널 닫기"
+  },
+  "languageSettings": {
+    "message": "언어 설정"
+  },
+  "languageAuto": {
+    "message": "자동"
+  },
+  "detectingLanguage": {
+    "message": "언어 감지 중…"
+  },
+  "translatingSubtitles": {
+    "message": "번역 중…"
+  },
+  "translationEmptyHint": {
+    "message": "번역 아이콘을 눌러 로컬에서 자막을 번역하세요."
+  },
+  "translationConsentPrompt": {
+    "message": "번역을 위해 이 기기에 로컬 번역 모델을 다운로드할까요?"
+  },
+  "translationConsentPivotPrompt": {
+    "message": "번역을 위해 로컬 번역 모델(영어 경유)을 다운로드할까요?"
+  },
+  "exportSubtitles": {
+    "message": "자막 내보내기"
+  },
+  "editTimestamps": {
+    "message": "타임스탬프 편집"
+  },
+  "mediaReadyToGenerate": {
+    "message": "감지된 자막이 없습니다. 녹화된 미디어에서 자막을 생성할 수 있습니다."
+  },
+  "mediaSelectSource": {
+    "message": "자막을 생성할 미디어 소스를 선택하세요:"
+  },
+  "mediaUnsupportedSegmented": {
+    "message": "분할 스트림(HLS/DASH/MSE)은 로컬 자막 생성을 지원하지 않습니다."
+  },
+  "mediaUnsupportedDrm": {
+    "message": "DRM으로 보호된 동영상 오디오에는 접근할 수 없습니다."
+  },
+  "mediaUnsupportedLive": {
+    "message": "실시간 스트림은 자막 생성을 지원하지 않습니다."
+  },
+  "mediaUnsupportedOversized": {
+    "message": "이 미디어는 50 MB 로컬 처리 제한을 초과합니다."
+  },
+  "generatingSubtitles": {
+    "message": "자막 생성 중…"
+  },
+  "sttConsentPrompt": {
+    "message": "자막 생성을 위해 이 기기에 로컬 음성 모델($1)을 다운로드할까요?"
+  },
+  "downloadAndGenerate": {
+    "message": "다운로드 후 생성"
+  },
+  "panelDragHandle": {
+    "message": "자막 패널 이동 (드래그 또는 방향키)"
+  },
+  "closePanel": {
+    "message": "자막 패널 닫기"
+  },
+  "panelWaitingSubtitles": {
+    "message": "자막을 기다리는 중…"
+  },
+  "panelNotTranslatedYet": {
+    "message": "아직 번역되지 않았습니다. 번역을 눌러 시작하세요."
+  },
+  "panelOpenPopupToTranslate": {
+    "message": "로컬 번역을 실행하려면 툴바에서 FrilSub를 열어 주세요."
+  },
+  "panelUntimedHint": {
+    "message": "동기화 재생에 필요한 타임스탬프가 없습니다."
   }
 }

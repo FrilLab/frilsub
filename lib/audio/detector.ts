@@ -31,6 +31,9 @@ const UNSUPPORTED_STREAM_EXT: Readonly<Record<string, AudioContainerFormat>> = {
   m3u8: "m3u8",
   mpd: "mpd",
   m4s: "mp4",
+  cmfa: "mp4",
+  cmfv: "mp4",
+  cmft: "mp4",
   ts: "unknown",
 };
 
@@ -63,6 +66,8 @@ const UNSUPPORTED_STREAM_MIME: Readonly<Record<string, AudioContainerFormat>> =
     "audio/x-mpegurl": "m3u8",
     "application/dash+xml": "mpd",
     "video/mp2t": "unknown",
+    "audio/iso.segment": "mp4",
+    "video/iso.segment": "mp4",
   };
 
 const NON_AUDIO_EXT =
@@ -72,9 +77,73 @@ export interface DetectedAudioCandidate {
   readonly format: AudioContainerFormat;
   readonly kind: AudioResourceKind;
   readonly name: string;
+  readonly urlHash: string;
+  readonly canonicalPath: string;
   readonly contentLength: number | null;
   readonly timelineOffsetMs: number;
   readonly unsupportedReason?: AudioUnsupportedReason;
+}
+
+/**
+ * Computes a deterministic, non-reversible 64-bit FNV-1a hex digest of a media
+ * URL so player elements and detected audio entries can be matched strictly
+ * without exposing raw signed URLs or query tokens to UI components.
+ */
+export function hashMediaUrl(urlString: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5 ^ 0x9e3779b9;
+  for (let i = 0; i < urlString.length; i += 1) {
+    const code = urlString.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return (
+    (h1 >>> 0).toString(16).padStart(8, "0") +
+    (h2 >>> 0).toString(16).padStart(8, "0")
+  );
+}
+
+/**
+ * Strips query parameters and fragments from an HTTP(S) URL for safe canonical
+ * path comparison without leaking tokens.
+ */
+export function canonicalMediaPath(urlString: string): string | null {
+  try {
+    const url = new URL(urlString);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Detects adaptive/segmented chunk requests (such as YouTube/GoogleVideo
+ * `/videoplayback?...&range=...` MSE segments or explicit query-based byte
+ * range chunks) that cannot be safely decoded as a single standalone file.
+ */
+export function isSegmentedMediaRequestUrl(url: URL): boolean {
+  const pathLower = url.pathname.toLowerCase();
+  const params = url.searchParams;
+  if (/(?:^|\/)videoplayback$/i.test(pathLower)) {
+    return true;
+  }
+  const rangeParam = params.get("range");
+  if (rangeParam && /^\d+-\d+$/.test(rangeParam.trim())) {
+    return true;
+  }
+  if (params.has("bytestart") && params.has("byteend")) {
+    return true;
+  }
+  if (
+    params.has("sq") &&
+    (params.has("itag") || params.has("mime") || params.has("rbuf"))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function lookup<T>(
@@ -214,6 +283,8 @@ export function detectAudioResource(
     contentRangeHeader,
   );
   const timelineOffsetMs = parseMediaFragmentOffsetMs(url);
+  const urlHash = hashMediaUrl(url.href);
+  const canonicalPath = `${url.origin}${url.pathname}`;
   const lastSegment = url.pathname.split("/").filter(Boolean).at(-1);
   const name =
     lastSegment && lastSegment.length <= 120
@@ -228,6 +299,8 @@ export function detectAudioResource(
       format: streamFormat,
       kind: "unsupported-stream",
       name,
+      urlHash,
+      canonicalPath,
       contentLength,
       timelineOffsetMs,
       unsupportedReason: "segmented_stream",
@@ -237,6 +310,23 @@ export function detectAudioResource(
   const standaloneFormat =
     lookup(STANDALONE_AUDIO_MIME, mime) ??
     (ext ? lookup(STANDALONE_AUDIO_EXT, ext) : undefined);
+  const muxedFormat =
+    lookup(MUXED_MEDIA_MIME, mime) ??
+    (ext ? lookup(MUXED_MEDIA_EXT, ext) : undefined);
+
+  if ((standaloneFormat || muxedFormat) && isSegmentedMediaRequestUrl(url)) {
+    return {
+      format: standaloneFormat ?? muxedFormat ?? "unknown",
+      kind: "unsupported-stream",
+      name,
+      urlHash,
+      canonicalPath,
+      contentLength,
+      timelineOffsetMs,
+      unsupportedReason: "segmented_stream",
+    };
+  }
+
   if (standaloneFormat) {
     const oversized =
       contentLength !== null && contentLength > MAX_AUDIO_INPUT_BYTES;
@@ -244,15 +334,14 @@ export function detectAudioResource(
       format: standaloneFormat,
       kind: "standalone",
       name,
+      urlHash,
+      canonicalPath,
       contentLength,
       timelineOffsetMs,
       ...(oversized ? { unsupportedReason: "oversized" as const } : {}),
     };
   }
 
-  const muxedFormat =
-    lookup(MUXED_MEDIA_MIME, mime) ??
-    (ext ? lookup(MUXED_MEDIA_EXT, ext) : undefined);
   if (muxedFormat) {
     const oversized =
       contentLength !== null && contentLength > MAX_AUDIO_INPUT_BYTES;
@@ -260,6 +349,8 @@ export function detectAudioResource(
       format: muxedFormat,
       kind: "muxed",
       name,
+      urlHash,
+      canonicalPath,
       contentLength,
       timelineOffsetMs,
       ...(oversized ? { unsupportedReason: "oversized" as const } : {}),

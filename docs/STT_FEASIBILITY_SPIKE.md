@@ -46,7 +46,7 @@ All `#70` artifacts are strictly non-shipping and excluded from production build
 - `lib/stt-poc/audio.ts` — Pure PCM16 WAV encoder/parser, RMS silence detection, deterministic silence-aware chunk splitter (with overlap on forced mid-speech splits and bounded `50 MiB` / `30 min` guardrails), and `OfflineAudioContext`-based offline batch decoder/resampler.
 - `lib/stt-poc/probe.ts` — Passive, read-only runtime probe (`LanguageModel.availability()`, WebGPU, WebCodecs `AudioDecoder`, `OfflineAudioContext`, and Web Speech API batch-ineligibility check). Never starts downloads or throws on Chrome 102 where built-in AI globals are absent.
 - `lib/stt-poc/transcriber.ts` — Explicit user-gesture `preparePromptAudioSession()` (with progress normalization, `AbortSignal` cleanup, and safe disposal), chunked batch `transcribeAudioChunks()` (silence skipping, partial-failure isolation, cancellation, explicit timestamp precision tagging), WER/CER + timestamp-error evaluator, and WebVTT formatter with explicit precision `NOTE` header.
-- `entrypoints/stt-poc/` — Minimal development-only extension page (`chrome-extension://<id>/stt-poc.html`), gated in `wxt.config.ts` (`wxt.config.command === "serve" || process.env.FRILSUB_STT_POC === "1"`) via `pnpm build:stt-poc`.
+- `entrypoints/stt-poc/` — Minimal development-only extension page (`chrome-extension://<id>/stt-poc.html`), gated in `wxt.config.ts` (`wxt.config.command === "serve" || process.env.FRILSUB_STT_POC === "1"`) via `pnpm dev`, `pnpm build:test`, or `pnpm build:stt-poc`.
 - `scripts/generate-stt-fixtures.mjs` & `tests/fixtures/stt/` — Reproducible generator and compact authorized synthetic WAV/MP3 fixtures (`en-short.wav`, `en-short.mp3`, `ko-short.mp3`, `ja-short.mp3`, `en-edge-cases.mp3`, `silence-only.wav`, and ground-truth `manifest.json` with exact segment intervals).
 - `scripts/run-stt-poc-chrome.mjs` — Zero-dependency Node CDP harness that launches real Chrome in a clean temp profile, verifies popup isolation, runs capability probes, benchmarks short/edge-case/60s/180s WAV/MP3 decoding, tests Prompt API audio setup, and verifies offline zero-network behavior.
 - `tests/stt-poc-audio.test.ts` & `tests/stt-poc-transcriber.test.ts` — Unit and regression tests covering Chrome 102 absent APIs, passive no-download probes, WAV round-trips, silence classification, chunk-boundary overlap, partial-failure recovery, repeated-speech retention, and timestamp precision labeling.
@@ -152,11 +152,12 @@ node scripts/run-stt-poc-chrome.mjs --include-long --with-experimental-flags
 
 1. Build the non-shipping PoC unpacked extension:
    ```bash
-   pnpm build:stt-poc
+   pnpm build:test
    ```
+   Use `pnpm build:stt-poc` instead to include only the STT test.
    Verify `.output/chrome-mv3/manifest.json` still has `"version": "1.0.2"`, `"minimum_chrome_version": "102"`, and unchanged permissions, and `.output/chrome-mv3/stt-poc.html` exists.
-2. Open Chrome Stable -> `chrome://extensions` -> enable **Developer mode** -> **Load unpacked** -> select `.output/chrome-mv3`. Copy the Extension ID.
-3. Open `chrome-extension://<EXTENSION_ID>/stt-poc.html`.
+2. Open Chrome Stable -> `chrome://extensions` -> enable **Developer mode** -> **Load unpacked** -> select `.output/chrome-mv3` (or click **Reload** if the unpacked extension is already loaded from that path).
+3. Open the FrilSub popup and click **Audio / STT test** under **Development tests** (available even with detection off). The test opens in a new tab; the manual URL `chrome-extension://<EXTENSION_ID>/stt-poc.html` also works.
    - **Expected:** Zero network activity or model downloads on page load.
 4. Click **Run capability probe** (Section 1).
    - **Expected:** Displays real Chrome `LanguageModel` text/image/audio EN/KO/JA availability, WebGPU adapter, `OfflineAudioContext`, WebCodecs `AudioDecoder`, and Web Speech API batch-ineligibility note.

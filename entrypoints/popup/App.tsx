@@ -25,9 +25,11 @@ import { textFilename } from "../../lib/subtitles/parser";
 import {
   createUntimedSubtitleTrack,
   serializeSubtitleTrack,
+  subtitleExportFilename,
 } from "../../lib/subtitles/serializer";
 import type {
   SubtitleEntry,
+  SubtitleExportFormat,
   SubtitlePreviewContent,
 } from "../../types/subtitle";
 
@@ -500,6 +502,49 @@ export default function App() {
         setDetectingLanguage(false);
     }
   };
+  const exportView = (format: SubtitleExportFormat) => {
+    if (translation && view !== "original" && translation.failedIds.length > 0)
+      return;
+    const track =
+      view === "translated" && translatedTrack ? translatedTrack : sourceTrack;
+    const secondary = view === "bilingual" ? translatedTrack : undefined;
+    const result =
+      secondary && track.timing === "untimed" && format === "txt"
+        ? serializeSubtitleTrack(
+            createUntimedSubtitleTrack({ text: displayText }),
+            format,
+          )
+        : serializeSubtitleTrack(
+            track,
+            format,
+            secondary ? { secondaryTrack: secondary } : undefined,
+          );
+    if (!result.ok) {
+      toast.error(message("timingUnavailable"));
+      return;
+    }
+    downloadBlob(
+      new Blob([result.content], { type: result.mimeType }),
+      subtitleExportFilename(
+        draft?.filename ?? "subtitle",
+        format,
+        view === "original"
+          ? "edited"
+          : view === "translated"
+            ? targetLanguage
+            : `${sourceLanguage}-${targetLanguage}`,
+      ),
+    );
+  };
+  const canExportTimed =
+    sourceTrack.timing === "timed" &&
+    sourceTrack.cues.length > 0 &&
+    sourceTrack.cues.every((cue) => cue.endMs !== null);
+  const canExport =
+    !loading &&
+    !!displayText.trim() &&
+    (view === "original" ||
+      (!!translation && translation.failedIds.length === 0));
   const copy = async () => {
     if (!displayText) return;
     try {
@@ -687,6 +732,23 @@ export default function App() {
               String(translation.failedIds.length),
             )}
           </p>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span>{message("exportView")}</span>
+        {(["txt", "srt", "vtt"] as const).map((format) => (
+          <Button
+            key={format}
+            variant="ghost"
+            size="sm"
+            disabled={!canExport || (format !== "txt" && !canExportTimed)}
+            onClick={() => exportView(format)}
+          >
+            {format.toUpperCase()}
+          </Button>
+        ))}
+        {!canExportTimed && (
+          <span className="text-muted">{message("timingUnavailable")}</span>
         )}
       </div>
       <div className="character-count">

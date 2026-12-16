@@ -184,5 +184,11 @@
   },
   "translationPartial": {
     "message": "字幕 $1 件の翻訳に失敗しました。"
+  },
+  "exportView": {
+    "message": "表示を出力"
+  },
+  "timingUnavailable": {
+    "message": "SRT/VTTには完全なタイムスタンプが必要です。"
   }
 }

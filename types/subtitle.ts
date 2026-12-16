@@ -103,6 +103,7 @@ export interface TimedSubtitleCue {
 export interface SubtitleTrackBase {
   readonly id: string;
   readonly origin: SubtitleTrackOrigin;
+  readonly edited?: true;
   readonly format: SubtitleFormat;
   readonly language?: string;
   readonly sourceLanguage?: string;

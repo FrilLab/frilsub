@@ -8,8 +8,10 @@ export const MAX_DRAFT_LENGTH = 2 * 1024 * 1024;
 export interface SubtitleDraft {
   id: string;
   text: string;
+  originalText?: string;
   filename: string;
   track?: SubtitleTrack;
+  originalTrack?: SubtitleTrack;
 }
 
 export async function getSessionMemo(): Promise<string> {

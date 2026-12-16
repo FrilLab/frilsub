@@ -29,6 +29,7 @@ import {
   type SubtitleDraft,
   saveSessionMemo,
 } from "../../lib/editor";
+import { runBatchTranscriptionJob } from "../../lib/stt/pipeline";
 import {
   buildEditedTimedTrack,
   type CueEditorSession,
@@ -62,6 +63,10 @@ import type {
   AudioResourceSummary,
   ExtractedAudioSource,
 } from "../../types/audio";
+import type {
+  BatchTranscriptionProgress,
+  LocalSttCapability,
+} from "../../types/stt";
 import type {
   SubtitleEntry,
   SubtitleExportFormat,
@@ -121,10 +126,19 @@ export default function App() {
   const [audioStage, setAudioStage] = useState<AudioExtractionStage | null>(
     null,
   );
+  const [sttLanguage, setSttLanguage] = useState("en");
+  const [transcribing, setTranscribing] = useState(false);
+  const [sttCapability, setSttCapability] = useState<LocalSttCapability | null>(
+    null,
+  );
+  const [sttProgress, setSttProgress] =
+    useState<BatchTranscriptionProgress | null>(null);
+  const [sttError, setSttError] = useState<string | null>(null);
   const audioJob = useRef<AbortController | null>(null);
   const audioJobSourceRef = useRef<"detected-resource" | "local-file" | null>(
     null,
   );
+  const sttJob = useRef<AbortController | null>(null);
   const extractedAudioRef = useRef<ExtractedAudioSource | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<SubtitleDraft | null>(null);
@@ -200,6 +214,14 @@ export default function App() {
     }
     const current = extractedAudioRef.current;
     if (onlyDetected && current?.sourceType === "local-file") return;
+    if (!onlyDetected || current?.sourceType === "detected-resource") {
+      sttJob.current?.abort();
+      sttJob.current = null;
+      setTranscribing(false);
+      setSttCapability(null);
+      setSttProgress(null);
+      setSttError(null);
+    }
     if (current) {
       releaseExtractedAudio(current);
       extractedAudioRef.current = null;
@@ -657,6 +679,7 @@ export default function App() {
       languageJob.current?.abort();
       translationJob.current?.abort();
       audioJob.current?.abort();
+      sttJob.current?.abort();
       releaseExtractedAudio(extractedAudioRef.current);
       extractedAudioRef.current = null;
     },
@@ -879,6 +902,92 @@ export default function App() {
     setAudioStage(null);
   };
 
+  const cancelTranscription = () => {
+    sttJob.current?.abort();
+    sttJob.current = null;
+    setTranscribing(false);
+    setSttProgress(null);
+  };
+
+  const generateFromExtractedAudio = async () => {
+    const source = extractedAudioRef.current;
+    if (!source) return;
+    sttJob.current?.abort();
+    const controller = new AbortController();
+    sttJob.current = controller;
+    setTranscribing(true);
+    setSttCapability(null);
+    setSttProgress(null);
+    setSttError(null);
+    try {
+      const result = await runBatchTranscriptionJob(source, {
+        language: sttLanguage,
+        signal: controller.signal,
+        onStateChange: (capability) => {
+          if (sttJob.current === controller) setSttCapability(capability);
+        },
+        onProgress: (nextProgress) => {
+          if (sttJob.current === controller) setSttProgress(nextProgress);
+        },
+      });
+      if (sttJob.current !== controller || controller.signal.aborted) return;
+      if (!result.ok) {
+        if (result.capability) setSttCapability(result.capability);
+        if (result.status === "unavailable") {
+          setSttError(
+            result.capability?.reasonCode === "engine_decision_pending"
+              ? null
+              : message("sttUnavailable"),
+          );
+        } else if (result.status === "empty") {
+          setSttError(message("sttNoSpeech"));
+        } else if (result.status === "failed") {
+          setSttError(message("sttFailed"));
+        }
+        return;
+      }
+      resetTranslation();
+      languageJob.current?.abort();
+      setDetectingLanguage(false);
+      setLanguageStatus(null);
+      selectedRef.current = null;
+      setSelected(null);
+      setDraft({
+        id: result.track.id,
+        text: result.track.plainText,
+        originalText: result.track.plainText,
+        filename: `${source.name}.vtt`,
+        track: result.track,
+        originalTrack: result.track,
+      });
+      if (result.track.timing === "timed") {
+        setCueSession(createCueEditorSession(result.track));
+      } else {
+        setCueSession(null);
+        setEditorMode("text");
+      }
+      setSourceLanguage(result.track.language?.split("-")[0] ?? sttLanguage);
+      if (result.failedChunkIndices.length > 0) {
+        setSttError(
+          message(
+            "sttPartialFailure",
+            String(result.failedChunkIndices.length),
+          ),
+        );
+      }
+      toast.success(message("sttGenerated"));
+    } catch {
+      if (sttJob.current === controller && !controller.signal.aborted) {
+        setSttError(message("sttFailed"));
+      }
+    } finally {
+      if (sttJob.current === controller) {
+        sttJob.current = null;
+        setTranscribing(false);
+      }
+    }
+  };
+
   const extractDetectedAudio = async (resource: AudioResourceSummary) => {
     if (tabId === null) return;
     audioJob.current?.abort();
@@ -1059,10 +1168,18 @@ export default function App() {
         extracted={extractedAudio}
         extractingId={extractingAudioId}
         stage={audioStage}
+        sttLanguage={sttLanguage}
+        transcribing={transcribing}
+        sttCapability={sttCapability}
+        sttProgress={sttProgress}
+        sttError={sttError}
         onExtractResource={(resource) => void extractDetectedAudio(resource)}
         onImportFile={(file) => void importLocalAudio(file)}
         onCancel={cancelAudioExtraction}
         onClearExtracted={() => clearExtractedAudio(false)}
+        onChangeSttLanguage={setSttLanguage}
+        onGenerateSubtitles={() => void generateFromExtractedAudio()}
+        onCancelTranscription={cancelTranscription}
       />
       <Separator />
       <div className="editor-toolbar">

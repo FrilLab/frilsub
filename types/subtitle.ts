@@ -63,6 +63,26 @@ export type SubtitleTrackOrigin =
   | "translated"
   | "generated";
 
+export type SubtitleTimingProvenance =
+  | "source"
+  | "accurate"
+  | "approximate"
+  | "unavailable";
+
+export type SubtitleTimingBasis = "media-time" | "local-file-time";
+
+export interface GeneratedSubtitleMetadata {
+  readonly engineId: string;
+  readonly sourceAudioId: string;
+  readonly sourceAudioName: string;
+  readonly sourceType: "detected-resource" | "local-file";
+  readonly timingProvenance: SubtitleTimingProvenance;
+  readonly timingBasis: SubtitleTimingBasis;
+  readonly timelineOffsetMs: number;
+  readonly partialFailureCount: number;
+  readonly generatedAt: number;
+}
+
 export type SubtitleDiagnosticCode =
   | "malformed_timestamp"
   | "missing_timestamp"
@@ -110,6 +130,7 @@ export interface SubtitleTrackBase {
   readonly sourceLanguage?: string;
   readonly sourceTrackId?: string;
   readonly original?: SubtitleOriginalRef;
+  readonly generated?: GeneratedSubtitleMetadata;
   readonly plainText: string;
   readonly diagnostics: readonly SubtitleDiagnostic[];
 }

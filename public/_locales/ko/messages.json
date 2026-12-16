@@ -376,5 +376,32 @@
   },
   "audioExtracted": {
     "message": "오디오를 로컬에서 추출했습니다."
+  },
+  "sttLanguage": {
+    "message": "음성 언어"
+  },
+  "generateSubtitles": {
+    "message": "자막 생성"
+  },
+  "sttProgressChunks": {
+    "message": "음성 구간 변환 중: $1"
+  },
+  "sttEnginePending": {
+    "message": "온디바이스 STT 엔진 승인(#91) 전까지 로컬 자막 생성을 사용할 수 없습니다."
+  },
+  "sttUnavailable": {
+    "message": "이 기기에서 사용할 수 있는 로컬 STT 엔진이 없습니다."
+  },
+  "sttFailed": {
+    "message": "로컬 자막 생성에 실패했습니다."
+  },
+  "sttNoSpeech": {
+    "message": "이 오디오에서 인식된 음성이 없습니다."
+  },
+  "sttPartialFailure": {
+    "message": "$1개 구간 변환에 실패했습니다."
+  },
+  "sttGenerated": {
+    "message": "로컬 자막 트랙을 생성했습니다."
   }
 }

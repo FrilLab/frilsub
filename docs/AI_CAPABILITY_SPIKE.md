@@ -22,7 +22,7 @@ This document records the technical spike, reusable capability layer, API/contex
 - `lib/ai/types.ts` — Narrow TypeScript interfaces for Chrome's `Translator`, `LanguageDetector`, and read-only `LanguageModel.availability()` APIs, plus injectable `ChromeAIGlobalScope`, normalized `CapabilityState`, `CapabilityErrorCode`, `CapabilityStatus`, and `CORE_TRANSLATION_PAIRS` (all 6 directional EN/KO/JA pairs).
 - `lib/ai/capability.ts` — Pure, non-downloading runtime feature detection (`inspectAIEnvironment`, `detectRuntimeContext`, `checkLanguageDetectorCapability`, `checkTranslatorCapability`, `checkLanguagePairsCapability`, `checkPromptAudioCapabilityNote`) plus BCP 47 tag validation and download progress normalization (`normalizeDownloadProgress`). None of these functions invoke `.create()` or start model downloads.
 - `lib/ai/lifecycle.ts` — Explicit user-initiated preparation (`prepareLanguageDetector`, `prepareTranslator`) with `AbortSignal` cancellation, `downloadprogress` callbacks, post-cancel availability refresh, race-safe instance disposal (`safeDestroy`), and thin execution helpers (`detectTextLanguage`, `translateText`).
-- `entrypoints/ai-poc/` — Development-only extension document (`chrome-extension://<id>/ai-poc.html`). Gated in `wxt.config.ts` via the `entrypoints:resolved` hook so it is built only during `pnpm dev` or `pnpm build:ai-poc` (`FRILSUB_AI_POC=1 wxt build`), keeping `pnpm build` and `pnpm zip` identical in manifest and runtime file surface to v1.0.2.
+- `entrypoints/ai-poc/` — Development-only extension document (`chrome-extension://<id>/ai-poc.html`). Gated in `wxt.config.ts` via the `entrypoints:resolved` hook so it is built only during `pnpm dev`, `pnpm build:test` or `pnpm build:ai-poc` (`FRILSUB_AI_POC=1 wxt build`), keeping `pnpm build` and `pnpm zip` identical in manifest and runtime file surface to v1.0.2.
 
 ## API and document-context limitations
 
@@ -85,8 +85,10 @@ Recorded on branch `feat/54-builtin-ai-capability` (based on `main` commit `0002
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm build:ai-poc
+pnpm build:test
 ```
+
+Use `pnpm build:ai-poc` instead to include only the AI test. Both test builds expose the corresponding test link in the popup, even when subtitle detection is off.
 
 Verify `.output/chrome-mv3/manifest.json` still has `"version": "1.0.2"`, `"minimum_chrome_version": "102"`, and no new permissions, and that `.output/chrome-mv3/ai-poc.html` is present.
 
@@ -96,12 +98,12 @@ Verify `.output/chrome-mv3/manifest.json` still has `"version": "1.0.2"`, `"mini
 
 1. Open Chrome Stable (ideally a fresh profile) and navigate to `chrome://extensions`.
 2. Enable **Developer mode**, click **Load unpacked**, and select `.output/chrome-mv3`.
-3. Copy the assigned Extension ID.
+3. If the extension is already loaded from this path, click **Reload** instead.
 4. Open DevTools on the extension service worker and confirm zero errors and no AI model initialization on startup.
 
 ### 3. Verify capability detection and no-prefetch behavior
 
-1. Open `chrome-extension://<EXTENSION_ID>/ai-poc.html` in a Chrome tab.
+1. Open the FrilSub popup and click **AI / Translation test** under **Development tests**. The extension-owned PoC opens in a new tab (the manual URL `chrome-extension://<EXTENSION_ID>/ai-poc.html` still works).
 2. **Expected:** Page loads showing passive environment badges (`context: document`, `secure: true`, `online: true`, and global presence of `Translator`, `LanguageDetector`, `LanguageModel`). No model downloads start automatically.
 3. Click **Check all capabilities**.
 4. **Expected:**

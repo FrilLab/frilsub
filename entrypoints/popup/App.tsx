@@ -21,6 +21,10 @@ import type {
   SubtitlePreviewContent,
 } from "../../types/subtitle";
 
+// Compile-time flags shared with the WXT entrypoint filter.
+declare const __FRILSUB_AI_POC__: boolean;
+declare const __FRILSUB_STT_POC__: boolean;
+
 type Reply<T> = ({ ok: true } & T) | { ok: false; error?: string };
 type DetectionState = {
   enabled: boolean;
@@ -384,6 +388,40 @@ export default function App() {
           />
         </div>
       </header>
+      {(__FRILSUB_AI_POC__ || __FRILSUB_STT_POC__) && (
+        <section
+          aria-label={message("pocTestTools")}
+          className="flex flex-col gap-2 rounded-md border border-border p-2"
+        >
+          <span className="text-xs font-medium text-muted">
+            {message("pocTestTools")}
+          </span>
+          <div className="flex flex-wrap gap-2">
+            {__FRILSUB_AI_POC__ && (
+              <Button asChild size="sm">
+                <a
+                  href={chrome.runtime.getURL("ai-poc.html")}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {message("pocAiTest")}
+                </a>
+              </Button>
+            )}
+            {__FRILSUB_STT_POC__ && (
+              <Button asChild size="sm">
+                <a
+                  href={chrome.runtime.getURL("stt-poc.html")}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {message("pocSttTest")}
+                </a>
+              </Button>
+            )}
+          </div>
+        </section>
+      )}
       {!state ? (
         <section className="empty-state">{message("loading")}</section>
       ) : !active ? (

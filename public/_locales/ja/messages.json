@@ -5,6 +5,9 @@
   "extensionDescription": {
     "message": "ウェブ動画の字幕を抽出・編集・コピー・ダウンロード。アカウント不要のオープンソース拡張機能です。"
   },
+  "pocTestTools": { "message": "開発用テスト" },
+  "pocAiTest": { "message": "AI / 翻訳テスト" },
+  "pocSttTest": { "message": "音声 / STT テスト" },
   "subtitleCount": { "message": "字幕: $1" },
   "characterCount": { "message": "$1 文字" },
   "emptyTitle": { "message": "字幕は検出されませんでした。" },

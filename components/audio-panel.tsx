@@ -118,7 +118,7 @@ export function AudioPanel({
                     {resource.name}
                   </span>
                   <span className="audio-kind-badge">
-                    {message(`audioKind_${resource.kind}`)} ·{" "}
+                    {message(`audioKind_${resource.kind.replace(/-/g, "_")}`)} ·{" "}
                     {resource.format.toUpperCase()}
                     {sizeText ? ` · ${sizeText}` : ""}
                   </span>

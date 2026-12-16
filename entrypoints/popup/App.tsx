@@ -122,6 +122,9 @@ export default function App() {
     null,
   );
   const audioJob = useRef<AbortController | null>(null);
+  const audioJobSourceRef = useRef<"detected-resource" | "local-file" | null>(
+    null,
+  );
   const extractedAudioRef = useRef<ExtractedAudioSource | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<SubtitleDraft | null>(null);
@@ -187,14 +190,16 @@ export default function App() {
   }, [resetTranslation]);
 
   const clearExtractedAudio = useCallback((onlyDetected = false) => {
-    const current = extractedAudioRef.current;
-    if (onlyDetected && current?.sourceType === "local-file") return;
-    if (!onlyDetected || current?.sourceType === "detected-resource") {
+    // Cancel in-flight jobs independently of any previously completed result.
+    if (!onlyDetected || audioJobSourceRef.current === "detected-resource") {
       audioJob.current?.abort();
       audioJob.current = null;
+      audioJobSourceRef.current = null;
       setExtractingAudioId(null);
       setAudioStage(null);
     }
+    const current = extractedAudioRef.current;
+    if (onlyDetected && current?.sourceType === "local-file") return;
     if (current) {
       releaseExtractedAudio(current);
       extractedAudioRef.current = null;
@@ -869,6 +874,7 @@ export default function App() {
   const cancelAudioExtraction = () => {
     audioJob.current?.abort();
     audioJob.current = null;
+    audioJobSourceRef.current = null;
     setExtractingAudioId(null);
     setAudioStage(null);
   };
@@ -878,6 +884,7 @@ export default function App() {
     audioJob.current?.abort();
     const controller = new AbortController();
     audioJob.current = controller;
+    audioJobSourceRef.current = "detected-resource";
     const revision = accessRevision.current;
     setExtractingAudioId(resource.id);
     setAudioStage("fetching");
@@ -938,6 +945,7 @@ export default function App() {
     } finally {
       if (audioJob.current === controller) {
         audioJob.current = null;
+        audioJobSourceRef.current = null;
         setExtractingAudioId(null);
         setAudioStage(null);
       }
@@ -948,6 +956,7 @@ export default function App() {
     audioJob.current?.abort();
     const controller = new AbortController();
     audioJob.current = controller;
+    audioJobSourceRef.current = "local-file";
     setExtractingAudioId("local-file");
     setAudioStage("decode");
     try {
@@ -975,6 +984,7 @@ export default function App() {
     } finally {
       if (audioJob.current === controller) {
         audioJob.current = null;
+        audioJobSourceRef.current = null;
         setExtractingAudioId(null);
         setAudioStage(null);
       }

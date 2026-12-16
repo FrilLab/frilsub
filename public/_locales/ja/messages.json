@@ -314,7 +314,7 @@
   "audioKind_muxed": {
     "message": "動画音声"
   },
-  "audioKind_unsupported-stream": {
+  "audioKind_unsupported_stream": {
     "message": "ストリーム"
   },
   "audioUnsupported_segmented_stream": {

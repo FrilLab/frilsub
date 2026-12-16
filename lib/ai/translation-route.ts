@@ -171,7 +171,9 @@ export async function resolveTranslationRoute(
       pivotLanguage: "en",
       legs: [leg1, leg2],
       state: combined,
-      requiresDownload: combined === "downloadable",
+      requiresDownload:
+        leg1Status.state === "downloadable" ||
+        leg2Status.state === "downloadable",
     };
   }
 

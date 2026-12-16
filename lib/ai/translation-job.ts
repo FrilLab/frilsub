@@ -1,4 +1,5 @@
 import type { SubtitleTrack } from "../../types/subtitle";
+import { normalizeLanguageTag } from "./capability";
 import {
   prepareRouteTranslator,
   resolveTranslationRoute,
@@ -36,8 +37,18 @@ export async function translateSubtitleTrack(
   pair: LanguagePair,
   options: TranslationJobOptions,
 ): Promise<TranslationJobResult> {
+  const normalizedSource = normalizeLanguageTag(pair.sourceLanguage);
+  const normalizedTarget = normalizeLanguageTag(pair.targetLanguage);
+  const matchingCachedPlan =
+    options.routePlan &&
+    normalizedSource &&
+    normalizedTarget &&
+    options.routePlan.sourceLanguage === normalizedSource &&
+    options.routePlan.targetLanguage === normalizedTarget
+      ? options.routePlan
+      : undefined;
   const plan =
-    options.routePlan ?? (await resolveTranslationRoute(pair, options.scope));
+    matchingCachedPlan ?? (await resolveTranslationRoute(pair, options.scope));
   options.onRouteResolved?.(plan);
 
   if (plan.kind !== "direct" && plan.kind !== "pivot-en") {

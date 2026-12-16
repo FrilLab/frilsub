@@ -4,6 +4,10 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ## Unreleased
 
+### Changed
+
+- Document the recorded-video product scope, single v2.0 release strategy, on-device AI safeguards and staged Chrome verification gates.
+
 ## [1.0.2] - 2026-12-04
 
 ### Added

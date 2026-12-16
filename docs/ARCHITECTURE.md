@@ -1,0 +1,74 @@
+# FrilSub architecture and product boundaries
+
+## Product purpose and current release
+
+FrilSub is a local-first web-video subtitle downloader, generator, editor and translator, with transcription for recorded/on-demand sources. The single purpose is to work with subtitles and their language content. General web image and asset discovery belongs to FrilLens.
+
+The current source and store copy describe v1.0.2 behavior: detect subtitle request metadata on a site the user enables, fetch a selected resource on request, extract and edit supported text locally, copy or export that text, and download the original response bytes unchanged. Subtitle generation, batch transcription, translation and timed editing are planned; they are not features of v1.0.2. README and store claims must continue to describe only verified, shipped behavior.
+
+The project uses WXT's Manifest V3 structure, strict TypeScript, React, Tailwind, Chrome i18n and the existing pnpm toolchain. Keep the default WXT entrypoint/build flow and the current minimum Chrome version, 102.
+
+## Existing subtitle data flow
+
+1. Detection is OFF by default. The user turns it ON for a site; Chrome may then ask for the existing optional webRequest and HTTP/HTTPS host access.
+2. The extension observes request URL and response metadata only. It does not passively read response bodies or create a general network log.
+3. Candidate metadata is bounded and tab-scoped in chrome.storage.session. It is cleared on OFF, navigation, tab close or permission revocation.
+4. Only after the user selects or downloads a candidate does the extension make a bounded request to the registered original URL. The request does not reproduce cookies or credentials; redirects are rejected and response limits apply.
+5. The response bytes remain available for an unchanged original download. Supported text extraction and edits happen locally. Preview, copy and text export render subtitle content as text, never active markup.
+
+Do not change this flow to upload subtitle text, original bytes, audio or derived content to a FrilSub service, analytics, an AI provider or another remote processor.
+
+## Local AI and recorded-media boundary
+
+Future translation and transcription may use only browser-native APIs with verified on-device inference. A browser API name, TypeScript type, mocked result or successful build is not proof. Before shipping an API, prove in real Chrome that it works in the selected extension context, report actual device/language availability, and verify inference remains available offline after model setup. If a browser version, language, device or context is unsupported, the AI operation is unavailable while the existing downloader and editor continue to work.
+
+The only permitted AI-related network transfer is a model download performed by a verified browser-native API after a clear, explicit user action. Do not prefetch models on install, startup or page load, or start downloads during capability checks. Show truthful readiness, progress and failure states where the API supports them. No paid AI API, API key, remote inference, silent fallback, account, backend, analytics or telemetry is allowed.
+
+Through v2.0, transcription is batch processing of user-selected files/buffers or authorized audio resources extracted from recorded/on-demand media. For web sources, detect metadata separately; the user selects a resource and initiates retrieval. Reuse existing URL validation, bounded fetch, optional host permission and tab isolation. Distinguish standalone audio, muxed media and unsupported streams; extract/decode only the needed audio, preserve source offsets/duration/identity, bound memory and bytes, and do not require video playback. Evaluate segmented HLS/DASH audio separately rather than promising broad support. #70 is the early local STT decision gate: prove offline behavior, viable source-time mapping, quality, language availability and measured processing/resource limits with synthetic or otherwise authorized inputs. Do not invent precise timestamps or claim faster-than-real-time performance without evidence. Any alternative model or dependency needs separate maintainer approval.
+
+Live audio recording/capture, microphone input, live broadcasts, meeting interpretation and real-time translated voice are excluded through v2.0. They are candidates under deferred epic #78 only after #75 passes and a maintainer explicitly approves a narrower scope. Until then, add no production code or permissions for those features. If later approved, require explicit consent and a separate start action, a visible selected-tab capture state, stop and lifecycle cleanup, no raw-audio retention, and no microphone/screen/cross-tab or remote fallback.
+
+AI subtitle summarization (#66) is deferred until after v3.0, demonstrated user demand and explicit maintainer approval. It is not a dependency, model download, UI or QA requirement for v2.0.
+
+### Runtime capability states
+
+Capability is evaluated at runtime in a browser context that the API supports; do not assume extension service workers expose an API. Report status per operation, device and language or language pair. Use explicit states that distinguish:
+
+| State | Meaning |
+| --- | --- |
+| unsupported | The API or requested operation is not supported in this browser/context. |
+| unavailable | The API exists but this device, language or current environment cannot use it. |
+| downloadable | The API reports that a model can be made available; no download has started. |
+| downloading | A user-started model download is in progress. |
+| ready | The requested operation is available for use on this device and language. |
+| failure | A capability check, download or operation failed; provide a recoverable explanation where possible. |
+
+Do not infer all EN/KO/JA languages or pairs from one successful probe. Check each requested language/pair at runtime, preserve a manual source-language choice where relevant, and keep existing features usable when a capability is unsupported or fails.
+
+## Permissions by milestone
+
+The manifest currently requires storage and activeTab; it requests optional webRequest and optional HTTP/HTTPS host access only through the user's detection activation flow. The minimum Chrome version is 102. This PR changes no manifest, API permission or host permission.
+
+| Milestone | Permission plan | Gate |
+| --- | --- | --- |
+| v1.0.2 current downloader | Existing required and optional permissions above. | Preserve tab isolation, OFF-by-default detection, user-requested fetch and original-byte download. |
+| v1.1 foundation (#54, #55) | No new permissions. | Capability spike and timed cue core must not change the manifest. |
+| v1.2 translation (#57–#61) | No extension permission is currently expected. | Use verified browser-native local APIs; no host access or remote service for inference. |
+| v1.3 overlay/editor (#62–#65, #67, #69) | No additional permission is approved by this roadmap. | Any specific page, scripting or host permission needs its own least-privilege proposal, user-consent path and human review before implementation. |
+| v2.0 recorded-media generation (#70–#75) | Reuse existing validation and optional host access where sufficient. No tabCapture, microphone, MediaRecorder or recording permission. | #71 must keep retrieval user initiated. Any other permission change needs a separate least-privilege proposal and review before implementation. |
+| Post-v2.0 deferred candidates (#78) | No permission is approved. | Live capture, microphone and voice features need a separate maintainer decision after #75 and independent privacy/permission review. |
+
+Any permission change requires concrete necessity, privacy and compatibility review, corresponding disclosure and human approval. Do not raise the Chrome 102 minimum to obtain an AI API; feature-detect newer APIs and retain existing core behavior in older supported Chrome.
+
+## Issue and product reconciliation
+
+- #2 and #3 describe plain-text extraction, preview/editing and TXT/original export already present in v1.0.2. Audit remaining acceptance criteria using evidence; do not reimplement existing functionality. #55 owns the timed-cue core and #56 is its lightweight integration smoke.
+- #7 remains independent, evidence-led subtitle detection and compatibility work. Reuse confirmed fixtures in #56; do not widen collection or claim support from AI milestones.
+- General image/asset discovery is outside FrilSub's purpose and belongs to FrilLens; #4–#6 remain outside this project scope.
+- #54 and #55 both depend only on #53. After this documentation PR merges, they can proceed independently in separate worktrees. #56 follows both.
+- #70 is an early batch STT decision gate after #54; it may proceed during translation work. #71 retrieves only a user-selected authorized resource and does not record. A no-go blocks dependent v2.0 generation work, not independent earlier milestones.
+- #67/#69 cover focused existing/timed subtitle editing and its regression smoke, not a general AI assistant or v1.4 release. #66 stays deferred until post-v3.0; live/voice candidates stay under #78.
+
+## Design and release guardrails
+
+Apply FrilLab's functional-minimalism principles to future UI: keep each control purposeful and near its effect, preserve accessible keyboard operation and localized EN/KO/JA text, and maintain equivalent light/dark hierarchy. See [ROADMAP.md](ROADMAP.md) for milestone scope and [RELEASE.md](RELEASE.md) for per-PR smoke and final RC evidence. Human review is required before merge or release.

@@ -6,13 +6,17 @@ export default defineConfig({
   vite: () => ({ plugins: [tailwindcss()] }),
   hooks: {
     "entrypoints:resolved": (wxt, entrypoints) => {
-      // Keep the #54 AI capability test harness strictly development-only so
-      // standard production builds and release ZIPs exclude dev-only UI.
-      const includeAiPoc =
-        wxt.config.command === "serve" || process.env.FRILSUB_AI_POC === "1";
-      if (includeAiPoc) return;
+      // Keep dev-only spike harnesses (#54 ai-poc, #70 stt-poc) strictly
+      // non-shipping so standard `pnpm build` and `pnpm zip` exclude them.
+      const isServe = wxt.config.command === "serve";
+      const includeAiPoc = isServe || process.env.FRILSUB_AI_POC === "1";
+      const includeSttPoc = isServe || process.env.FRILSUB_STT_POC === "1";
       for (let i = entrypoints.length - 1; i >= 0; i -= 1) {
-        if (entrypoints[i]?.name === "ai-poc") {
+        const name = entrypoints[i]?.name;
+        if (
+          (name === "ai-poc" && !includeAiPoc) ||
+          (name === "stt-poc" && !includeSttPoc)
+        ) {
           entrypoints.splice(i, 1);
         }
       }

@@ -1,0 +1,167 @@
+{
+  "schemaVersion": 1,
+  "purpose": "FrilSub #70 local batch STT feasibility synthetic fixtures (non-shipping)",
+  "provenance": "Synthesized locally using macOS system speech (`say`: Samantha/Yuna/Kyoko) and `ffmpeg`; contains only synthetic test sentences, no copyrighted or private audio.",
+  "fixtures": [
+    {
+      "id": "en-short",
+      "title": "English short two-sentence reference",
+      "language": "en",
+      "scenario": "short-reference",
+      "sampleRate": 16000,
+      "channels": 1,
+      "durationMs": 7946,
+      "files": [
+        {
+          "format": "wav",
+          "path": "en-short.wav",
+          "bytes": 254316
+        },
+        {
+          "format": "mp3",
+          "path": "en-short.mp3",
+          "bytes": 32292
+        }
+      ],
+      "segments": [
+        {
+          "id": "en-short-seg-1",
+          "startMs": 400,
+          "endMs": 3922,
+          "text": "Local subtitle transcription runs without uploading audio.",
+          "language": "en"
+        },
+        {
+          "id": "en-short-seg-2",
+          "startMs": 4922,
+          "endMs": 7546,
+          "text": "Timestamps must match the recorded speech.",
+          "language": "en"
+        }
+      ]
+    },
+    {
+      "id": "ko-short",
+      "title": "Korean short two-sentence reference",
+      "language": "ko",
+      "scenario": "korean-language",
+      "sampleRate": 16000,
+      "channels": 1,
+      "durationMs": 8854,
+      "files": [
+        {
+          "format": "mp3",
+          "path": "ko-short.mp3",
+          "bytes": 35892
+        }
+      ],
+      "segments": [
+        {
+          "id": "ko-short-seg-1",
+          "startMs": 400,
+          "endMs": 4357,
+          "text": "로컬 자막 생성은 오디오를 서버로 전송하지 않습니다.",
+          "language": "ko"
+        },
+        {
+          "id": "ko-short-seg-2",
+          "startMs": 5357,
+          "endMs": 8454,
+          "text": "시간 정보는 실제 음성과 일치해야 합니다.",
+          "language": "ko"
+        }
+      ]
+    },
+    {
+      "id": "ja-short",
+      "title": "Japanese short two-sentence reference",
+      "language": "ja",
+      "scenario": "japanese-language",
+      "sampleRate": 16000,
+      "channels": 1,
+      "durationMs": 10918,
+      "files": [
+        {
+          "format": "mp3",
+          "path": "ja-short.mp3",
+          "bytes": 44244
+        }
+      ],
+      "segments": [
+        {
+          "id": "ja-short-seg-1",
+          "startMs": 400,
+          "endMs": 4640,
+          "text": "ローカル字幕生成は音声を外部へ送信しません。",
+          "language": "ja"
+        },
+        {
+          "id": "ja-short-seg-2",
+          "startMs": 5640,
+          "endMs": 10518,
+          "text": "タイムスタンプは実際の音声と一致する必要があります。",
+          "language": "ja"
+        }
+      ]
+    },
+    {
+      "id": "en-edge-cases",
+      "title": "English silence, repeated speech, and chunk-boundary fixture",
+      "language": "en",
+      "scenario": "edge-cases-silence-repeat-boundary",
+      "sampleRate": 16000,
+      "channels": 1,
+      "durationMs": 24511,
+      "files": [
+        {
+          "format": "mp3",
+          "path": "en-edge-cases.mp3",
+          "bytes": 98532
+        }
+      ],
+      "segments": [
+        {
+          "id": "en-edge-cases-seg-1",
+          "startMs": 2000,
+          "endMs": 5556,
+          "text": "Segment one begins after two seconds of leading silence.",
+          "language": "en",
+          "note": "post-leading-silence"
+        },
+        {
+          "id": "en-edge-cases-seg-2",
+          "startMs": 8556,
+          "endMs": 11804,
+          "text": "Check one two. Check one two. Check one two.",
+          "language": "en",
+          "note": "repeated-speech"
+        },
+        {
+          "id": "en-edge-cases-seg-3",
+          "startMs": 13004,
+          "endMs": 22511,
+          "text": "This longer continuous sentence crosses a fifteen second chunk boundary so we can inspect how segmentation splits speech across neighboring windows without dropping words.",
+          "language": "en",
+          "note": "chunk-boundary-crossing"
+        }
+      ]
+    },
+    {
+      "id": "silence-only",
+      "title": "Pure digital silence (4 seconds)",
+      "language": "und",
+      "scenario": "silence-only",
+      "sampleRate": 16000,
+      "channels": 1,
+      "durationMs": 4000,
+      "files": [
+        {
+          "format": "wav",
+          "path": "silence-only.wav",
+          "bytes": 128044
+        }
+      ],
+      "segments": []
+    }
+  ]
+}

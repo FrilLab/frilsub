@@ -1,0 +1,19 @@
+1
+00:00:01,000 --> 00:00:02,500
+First valid cue
+
+2
+00:00:05,000 --> 00:00:02,000
+Reversed range cue
+
+3
+00:00:65,000 --> 00:01:02,000
+Invalid seconds cue
+
+4
+00:00:08,000 --> invalid
+Broken arrow cue
+
+5
+00:00:09,000 --> 00:00:10,500
+Second valid cue

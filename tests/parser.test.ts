@@ -19,6 +19,12 @@ describe("plain text extraction", () => {
         "vtt",
       ),
     ).toBe("Hi there");
+    expect(
+      parseSubtitle(
+        "WEBVTT\n\n00:01.000 --> 00:02.000\n<v.loud Speaker>A &AMP; B</v> (1 < 2 > 0)",
+        "vtt",
+      ),
+    ).toBe("A & B (1 < 2 > 0)");
   });
   it("reads JSON3 segments in order and keeps intentional repetitions", () => {
     const data = {

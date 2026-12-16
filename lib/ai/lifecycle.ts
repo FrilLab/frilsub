@@ -7,9 +7,9 @@ import {
   getLanguageDetectorAPI,
   getTranslatorAPI,
   isAbortError,
+  isSameTranslatorLanguage,
   normalizeDownloadProgress,
   normalizeLanguageTag,
-  primaryLanguageSubtag,
 } from "./capability";
 import type {
   CapabilityStatus,
@@ -253,10 +253,7 @@ export async function prepareTranslator(
       ),
     };
   }
-  if (
-    primaryLanguageSubtag(sourceLanguage) ===
-    primaryLanguageSubtag(targetLanguage)
-  ) {
+  if (isSameTranslatorLanguage(sourceLanguage, targetLanguage)) {
     return {
       ok: false,
       cancelled: false,

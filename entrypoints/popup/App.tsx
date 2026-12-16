@@ -10,11 +10,24 @@ import { Button } from "../../components/ui/button";
 import { Separator } from "../../components/ui/separator";
 import { Switch } from "../../components/ui/switch";
 import { CAPTURE_ACCESS } from "../../lib/activation";
+import {
+  areSameTranslationLanguage,
+  DEFAULT_TARGET_LANGUAGE,
+  formatTranslationLanguageLabel,
+  getSessionTargetLanguage,
+  normalizeTranslationLanguageTag,
+  saveSessionTargetLanguage,
+  TRANSLATION_CATALOG_LANGUAGES,
+} from "../../lib/ai/languages";
 import { detectSubtitleLanguage } from "../../lib/ai/subtitle-language";
 import {
   type TranslationJobResult,
   translateSubtitleTrack,
 } from "../../lib/ai/translation-job";
+import {
+  resolveTranslationRoute,
+  type TranslationRoutePlan,
+} from "../../lib/ai/translation-route";
 import type { CapabilityStatus } from "../../lib/ai/types";
 import {
   extractAudioFromBuffer,
@@ -187,7 +200,11 @@ export default function App() {
   const [overlayPending, setOverlayPending] = useState(false);
   const [playerPending, setPlayerPending] = useState(false);
   const [playerSearched, setPlayerSearched] = useState(false);
-  const [targetLanguage, setTargetLanguage] = useState("ko");
+  const [targetLanguage, setTargetLanguage] = useState<string>(
+    DEFAULT_TARGET_LANGUAGE,
+  );
+  const [translationRoutePlan, setTranslationRoutePlan] =
+    useState<TranslationRoutePlan | null>(null);
   const [view, setView] = useState<"original" | "translated" | "bilingual">(
     "original",
   );
@@ -309,6 +326,11 @@ export default function App() {
       .finally(() => {
         if (mounted) setMemoReady(true);
       });
+    void getSessionTargetLanguage()
+      .then((savedTarget) => {
+        if (mounted) setTargetLanguage(savedTarget);
+      })
+      .catch(() => undefined);
     return () => {
       mounted = false;
     };
@@ -480,7 +502,11 @@ export default function App() {
       setCueSession(null);
       setEditorMode("text");
     }
-    setSourceLanguage(originalTrack?.language?.split("-")[0] ?? "");
+    setSourceLanguage(
+      originalTrack?.language
+        ? (normalizeTranslationLanguageTag(originalTrack.language) ?? "")
+        : "",
+    );
     if (tabId !== null && selectedGeneratedId === draft.id) {
       void (
         chrome.runtime.sendMessage({
@@ -569,6 +595,24 @@ export default function App() {
       mounted = false;
     };
   }, [extractedAudio, sttLanguage]);
+
+  useEffect(() => {
+    if (!sourceLanguage || !targetLanguage) {
+      setTranslationRoutePlan(null);
+      return;
+    }
+    let mounted = true;
+    void resolveTranslationRoute({ sourceLanguage, targetLanguage })
+      .then((plan) => {
+        if (mounted) setTranslationRoutePlan(plan);
+      })
+      .catch(() => {
+        if (mounted) setTranslationRoutePlan(null);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [sourceLanguage, targetLanguage]);
 
   useEffect(() => {
     if (tabId === null) return;
@@ -717,7 +761,11 @@ export default function App() {
           } else {
             setCueSession(null);
           }
-          setSourceLanguage(fetched.track?.language?.split("-")[0] ?? "");
+          setSourceLanguage(
+            fetched.track?.language
+              ? (normalizeTranslationLanguageTag(fetched.track.language) ?? "")
+              : "",
+          );
         }
       }
     } catch (error) {
@@ -887,6 +935,12 @@ export default function App() {
         { sourceLanguage, targetLanguage },
         {
           signal: controller.signal,
+          ...(translationRoutePlan ? { routePlan: translationRoutePlan } : {}),
+          onRouteResolved: (plan) => {
+            if (translationJob.current === controller) {
+              setTranslationRoutePlan(plan);
+            }
+          },
           onStateChange: (status) => {
             if (translationJob.current === controller)
               setTranslationStatus(status);
@@ -900,6 +954,10 @@ export default function App() {
       if (translationJob.current === controller && !controller.signal.aborted) {
         setTranslation(result);
         setView("translated");
+        // Refresh route status now that any downloaded leg is cached locally.
+        void resolveTranslationRoute({ sourceLanguage, targetLanguage })
+          .then((plan) => setTranslationRoutePlan(plan))
+          .catch(() => undefined);
       }
     } catch {
       if (translationJob.current === controller && !controller.signal.aborted)
@@ -1356,7 +1414,12 @@ export default function App() {
       setCueSession(null);
       setEditorMode("text");
     }
-    setSourceLanguage(record.recognizedTrack.language?.split("-")[0] ?? "");
+    setSourceLanguage(
+      record.recognizedTrack.language
+        ? (normalizeTranslationLanguageTag(record.recognizedTrack.language) ??
+            "")
+        : "",
+    );
   };
 
   const handleRemoveGeneratedRecord = (id: string) => {
@@ -1707,12 +1770,18 @@ export default function App() {
             }}
           >
             <option value="">{message("languageUnknown")}</option>
-            <option value="en">{message("languageEnglish")}</option>
-            <option value="ko">{message("languageKorean")}</option>
-            <option value="ja">{message("languageJapanese")}</option>
-            {sourceLanguage && !["en", "ko", "ja"].includes(sourceLanguage) && (
-              <option value={sourceLanguage}>{sourceLanguage}</option>
-            )}
+            {TRANSLATION_CATALOG_LANGUAGES.map((tag) => (
+              <option key={tag} value={tag}>
+                {formatTranslationLanguageLabel(tag)} ({tag})
+              </option>
+            ))}
+            {sourceLanguage &&
+              !TRANSLATION_CATALOG_LANGUAGES.includes(sourceLanguage) && (
+                <option value={sourceLanguage}>
+                  {formatTranslationLanguageLabel(sourceLanguage)} (
+                  {sourceLanguage})
+                </option>
+              )}
           </select>
         </label>
         <Button
@@ -1732,7 +1801,7 @@ export default function App() {
           <span role="status">
             {message(`aiState_${languageStatus.state}`)}{" "}
             {languageStatus.progress !== undefined &&
-              Math.round(languageStatus.progress * 100) + "%"}
+              `${Math.round(languageStatus.progress * 100)}%`}
           </span>
         )}
       </div>
@@ -1743,13 +1812,24 @@ export default function App() {
             className="rounded-md border border-border bg-background px-2 py-1"
             value={targetLanguage}
             onChange={(event) => {
+              const nextTarget = event.target.value;
               resetTranslation();
-              setTargetLanguage(event.target.value);
+              setTargetLanguage(nextTarget);
+              void saveSessionTargetLanguage(nextTarget);
             }}
           >
-            <option value="en">{message("languageEnglish")}</option>
-            <option value="ko">{message("languageKorean")}</option>
-            <option value="ja">{message("languageJapanese")}</option>
+            {TRANSLATION_CATALOG_LANGUAGES.map((tag) => (
+              <option key={tag} value={tag}>
+                {formatTranslationLanguageLabel(tag)} ({tag})
+              </option>
+            ))}
+            {targetLanguage &&
+              !TRANSLATION_CATALOG_LANGUAGES.includes(targetLanguage) && (
+                <option value={targetLanguage}>
+                  {formatTranslationLanguageLabel(targetLanguage)} (
+                  {targetLanguage})
+                </option>
+              )}
           </select>
         </label>
         <Button
@@ -1761,20 +1841,48 @@ export default function App() {
               hasCueTimingErrors ||
               !editorText.trim() ||
               !sourceLanguage ||
-              sourceLanguage === targetLanguage)
+              areSameTranslationLanguage(sourceLanguage, targetLanguage) ||
+              (translationRoutePlan !== null &&
+                translationRoutePlan.kind !== "direct" &&
+                translationRoutePlan.kind !== "pivot-en"))
           }
           onClick={() =>
             translating ? resetTranslation() : void startTranslation()
           }
         >
-          {message(translating ? "cancelAi" : "translateSubtitles")}
+          {message(
+            translating
+              ? "cancelAi"
+              : translationRoutePlan?.requiresDownload
+                ? translationRoutePlan.kind === "pivot-en"
+                  ? "translationDownloadPivotAndRun"
+                  : "translationDownloadAndRun"
+                : "translateSubtitles",
+          )}
         </Button>
         {translationStatus && (
           <span role="status">
             {message(`aiState_${translationStatus.state}`)}{" "}
             {translationStatus.progress !== undefined &&
-              Math.round(translationStatus.progress * 100) + "%"}{" "}
+              `${Math.round(translationStatus.progress * 100)}%`}{" "}
             {progress}
+          </span>
+        )}
+        {translationRoutePlan && !translating && (
+          <span className="text-muted" role="status">
+            {translationRoutePlan.kind === "direct"
+              ? message(
+                  "translationRouteDirect",
+                  `${translationRoutePlan.sourceLanguage} → ${translationRoutePlan.targetLanguage}`,
+                )
+              : translationRoutePlan.kind === "pivot-en"
+                ? message(
+                    "translationRoutePivotEn",
+                    `${translationRoutePlan.sourceLanguage} → en → ${translationRoutePlan.targetLanguage}`,
+                  )
+                : translationRoutePlan.kind === "same-language"
+                  ? message("translationRouteSameLanguage")
+                  : message("translationRouteUnavailable")}
           </span>
         )}
         {translation && (

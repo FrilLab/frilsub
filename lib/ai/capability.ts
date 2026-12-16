@@ -124,6 +124,36 @@ export function primaryLanguageSubtag(tag: string): string {
   return tag.split("-")[0]?.toLowerCase() ?? tag.toLowerCase();
 }
 
+const SCRIPT_SUBTAG_RE = /^[a-zA-Z]{4}$/;
+
+export function isSameTranslatorLanguage(a: string, b: string): boolean {
+  const primaryA = primaryLanguageSubtag(a);
+  const primaryB = primaryLanguageSubtag(b);
+  if (primaryA !== primaryB) return false;
+  const scriptOf = (tag: string): string | null => {
+    const parts = tag.split("-");
+    for (let i = 1; i < parts.length; i += 1) {
+      const p = parts[i] ?? "";
+      if (SCRIPT_SUBTAG_RE.test(p)) {
+        return p.charAt(0).toUpperCase() + p.slice(1).toLowerCase();
+      }
+    }
+    if (primaryLanguageSubtag(tag) === "zh" && parts[1]) {
+      const region = parts[1].toLowerCase();
+      if (region === "tw" || region === "hk" || region === "mo") return "Hant";
+      if (region === "cn" || region === "sg") return "Hans";
+    }
+    return null;
+  };
+  const scriptA = scriptOf(a);
+  const scriptB = scriptOf(b);
+  if (scriptA && scriptB) return scriptA === scriptB;
+  if (primaryA === "zh" && (scriptA === "Hant" || scriptB === "Hant")) {
+    return false;
+  }
+  return true;
+}
+
 export function normalizeDownloadProgress(
   event: ChromeDownloadProgressEvent,
 ): number | undefined {
@@ -297,10 +327,7 @@ export async function checkTranslatorCapability(
       errorMessage: "Source and target language tags must be valid BCP 47.",
     };
   }
-  if (
-    primaryLanguageSubtag(sourceLanguage) ===
-    primaryLanguageSubtag(targetLanguage)
-  ) {
+  if (isSameTranslatorLanguage(sourceLanguage, targetLanguage)) {
     return {
       state: "unavailable",
       context,

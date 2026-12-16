@@ -493,5 +493,23 @@
   },
   "sttRequestedLanguage": {
     "message": "선택 언어: $1"
+  },
+  "translationRouteDirect": {
+    "message": "직접 번역: $1"
+  },
+  "translationRoutePivotEn": {
+    "message": "영어 경유: $1"
+  },
+  "translationRouteUnavailable": {
+    "message": "이 언어 쌍에 사용할 수 있는 로컬 번역 경로가 없습니다."
+  },
+  "translationRouteSameLanguage": {
+    "message": "원본 언어와 대상 언어가 같습니다."
+  },
+  "translationDownloadAndRun": {
+    "message": "모델 다운로드 후 번역"
+  },
+  "translationDownloadPivotAndRun": {
+    "message": "영어 경유 모델 다운로드 후 번역"
   }
 }

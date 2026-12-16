@@ -32,6 +32,10 @@ import {
 } from "../../lib/editor";
 import { getDefaultLocalSttEngine } from "../../lib/stt/engine";
 import type { GeneratedTranscriptRecord } from "../../lib/stt/history";
+import {
+  formatWhisperLanguageLabel,
+  WHISPER_AUTO_LANGUAGE,
+} from "../../lib/stt/languages";
 import { runBatchTranscriptionJob } from "../../lib/stt/pipeline";
 import {
   buildEditedTimedTrack,
@@ -72,6 +76,7 @@ import type {
 import type {
   BatchTranscriptionProgress,
   LocalSttCapability,
+  LocalSttLanguageDetectionResult,
 } from "../../types/stt";
 import type {
   SubtitleEntry,
@@ -140,7 +145,9 @@ export default function App() {
   const [audioStage, setAudioStage] = useState<AudioExtractionStage | null>(
     null,
   );
-  const [sttLanguage, setSttLanguage] = useState("en");
+  const [sttLanguage, setSttLanguage] = useState<string>(WHISPER_AUTO_LANGUAGE);
+  const [sttDetectedLanguage, setSttDetectedLanguage] =
+    useState<LocalSttLanguageDetectionResult | null>(null);
   const [transcribing, setTranscribing] = useState(false);
   const [downloadingModel, setDownloadingModel] = useState(false);
   const [sttCapability, setSttCapability] = useState<LocalSttCapability | null>(
@@ -248,6 +255,7 @@ export default function App() {
       setDownloadingModel(false);
       setSttCapability(null);
       setSttProgress(null);
+      setSttDetectedLanguage(null);
       setSttError(null);
     }
     if (current) {
@@ -1158,6 +1166,29 @@ export default function App() {
     void chrome.tabs.create({ url }).catch(() => undefined);
   };
 
+  const handleChangeSttLanguage = (nextLanguage: string) => {
+    // Cancel any in-flight STT job for the superseded speech language.
+    if (transcribing && sttJob.current) {
+      sttJob.current.abort();
+      sttJob.current = null;
+      setTranscribing(false);
+      setSttProgress(null);
+    }
+    setSttLanguage(nextLanguage);
+    setSttError(null);
+  };
+
+  const sttLanguageStale = useMemo(() => {
+    if (!extractedAudio) return false;
+    const meta = draft?.originalTrack?.generated;
+    if (!meta || meta.sourceAudioId !== extractedAudio.id) return false;
+    const actualOutput = meta.outputLanguage ?? draft?.originalTrack?.language;
+    if (sttLanguage === WHISPER_AUTO_LANGUAGE) {
+      return meta.languageMode === "manual";
+    }
+    return Boolean(actualOutput && sttLanguage !== actualOutput);
+  }, [draft, extractedAudio, sttLanguage]);
+
   const generateFromExtractedAudio = async () => {
     const source = extractedAudioRef.current;
     if (!source) return;
@@ -1167,6 +1198,7 @@ export default function App() {
     setTranscribing(true);
     setSttCapability(null);
     setSttProgress(null);
+    setSttDetectedLanguage(null);
     setSttError(null);
     try {
       const result = await runBatchTranscriptionJob(source, {
@@ -1181,11 +1213,19 @@ export default function App() {
         onProgress: (nextProgress) => {
           if (sttJob.current === controller) setSttProgress(nextProgress);
         },
+        onLanguageDetected: (detection) => {
+          if (sttJob.current === controller) setSttDetectedLanguage(detection);
+        },
       });
       if (sttJob.current !== controller || controller.signal.aborted) return;
       if (!result.ok) {
         if (result.capability) setSttCapability(result.capability);
-        if (result.status === "unavailable") {
+        if (result.languageDetection) {
+          setSttDetectedLanguage(result.languageDetection);
+        }
+        if (result.status === "language_required") {
+          setSttError(message("sttLanguageRequired"));
+        } else if (result.status === "unavailable") {
           setSttError(
             result.capability?.reasonCode === "engine_decision_pending"
               ? null
@@ -1197,6 +1237,9 @@ export default function App() {
           setSttError(message("sttFailed"));
         }
         return;
+      }
+      if (result.languageDetection) {
+        setSttDetectedLanguage(result.languageDetection);
       }
       resetTranslation();
       languageJob.current?.abort();
@@ -1222,7 +1265,7 @@ export default function App() {
         setCueSession(null);
         setEditorMode("text");
       }
-      setSourceLanguage(result.track.language?.split("-")[0] ?? sttLanguage);
+      setSourceLanguage(result.outputLanguage);
       if (tabId !== null) {
         void (
           chrome.runtime.sendMessage({
@@ -1388,6 +1431,8 @@ export default function App() {
       releaseExtractedAudio(extractedAudioRef.current);
       extractedAudioRef.current = extracted;
       setExtractedAudio(extracted);
+      setSttDetectedLanguage(null);
+      setSttError(null);
       toast.success(message("audioExtracted"));
     } catch (error) {
       if (
@@ -1427,6 +1472,8 @@ export default function App() {
       releaseExtractedAudio(extractedAudioRef.current);
       extractedAudioRef.current = extracted;
       setExtractedAudio(extracted);
+      setSttDetectedLanguage(null);
+      setSttError(null);
       toast.success(message("audioExtracted"));
     } catch (error) {
       if (
@@ -1514,6 +1561,8 @@ export default function App() {
         extractingId={extractingAudioId}
         stage={audioStage}
         sttLanguage={sttLanguage}
+        sttDetectedLanguage={sttDetectedLanguage}
+        sttLanguageStale={sttLanguageStale}
         transcribing={transcribing}
         downloadingModel={downloadingModel}
         sttCapability={sttCapability}
@@ -1524,7 +1573,7 @@ export default function App() {
         onImportFile={(file) => void importLocalAudio(file)}
         onCancel={cancelAudioExtraction}
         onClearExtracted={() => clearExtractedAudio(false)}
-        onChangeSttLanguage={setSttLanguage}
+        onChangeSttLanguage={handleChangeSttLanguage}
         onDownloadModel={() => void downloadSttModel()}
         onDeleteModel={() => void deleteSttModel()}
         onGenerateSubtitles={() => void generateFromExtractedAudio()}
@@ -1591,7 +1640,28 @@ export default function App() {
       </div>
       {sourceTrack.generated && (
         <p className="m-0 text-xs text-muted" role="status">
-          {`${message(`timingProvenance_${sourceTrack.generated.timingProvenance}`)} · ${message(`timingBasis_${sourceTrack.generated.timingBasis.replace(/-/g, "_")}`)}`}
+          {`${message(`timingProvenance_${sourceTrack.generated.timingProvenance}`)} · ${message(`timingBasis_${sourceTrack.generated.timingBasis.replace(/-/g, "_")}`)}${
+            sourceTrack.generated.requestedLanguage
+              ? ` · ${message(
+                  "sttRequestedLanguage",
+                  sourceTrack.generated.requestedLanguage ===
+                    WHISPER_AUTO_LANGUAGE
+                    ? message("sttLanguageAuto")
+                    : formatWhisperLanguageLabel(
+                        sourceTrack.generated.requestedLanguage,
+                      ),
+                )}`
+              : ""
+          }${
+            sourceTrack.generated.outputLanguage
+              ? ` · ${message(
+                  "sttOutputLanguage",
+                  formatWhisperLanguageLabel(
+                    sourceTrack.generated.outputLanguage,
+                  ),
+                )}`
+              : ""
+          }`}
         </p>
       )}
       {droppedTimedEdits && view === "original" && (

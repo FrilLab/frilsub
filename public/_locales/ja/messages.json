@@ -469,5 +469,29 @@
   },
   "sttIntegrityFailed": {
     "message": "音声モデルのチェックサム検証に失敗しました。再試行してください。"
+  },
+  "sttLanguageAuto": {
+    "message": "自動 (音声言語を検出)"
+  },
+  "sttDetectedLanguage": {
+    "message": "検出された音声: $1"
+  },
+  "sttLanguageUncertain": {
+    "message": "言語の判定が不確実または複数言語が混在しています。必要に応じて手動で選択してください。"
+  },
+  "sttLanguageRequired": {
+    "message": "音声言語を自動検出できませんでした。言語を手動で選択して再試行してください。"
+  },
+  "sttLanguageStaleNotice": {
+    "message": "音声言語が変更されました。抽出済み音声から再生成すると字幕が更新されます。"
+  },
+  "regenerateSubtitles": {
+    "message": "字幕を再生成"
+  },
+  "sttOutputLanguage": {
+    "message": "生成字幕: $1"
+  },
+  "sttRequestedLanguage": {
+    "message": "選択言語: $1"
   }
 }

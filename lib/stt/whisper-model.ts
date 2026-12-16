@@ -1,3 +1,27 @@
+import {
+  isAutoSpeechLanguage,
+  normalizeWhisperLanguage,
+  WHISPER_AUTO_LANGUAGE,
+  WHISPER_CATALOG_LANGUAGES,
+  WHISPER_LANGUAGE_NAMES,
+  WHISPER_MODEL_LANGUAGES,
+  WHISPER_SUPPORTED_LANGUAGES,
+  type WhisperLanguageSelection,
+  type WhisperSupportedLanguage,
+} from "./languages";
+
+export {
+  isAutoSpeechLanguage,
+  normalizeWhisperLanguage,
+  WHISPER_AUTO_LANGUAGE,
+  WHISPER_CATALOG_LANGUAGES,
+  WHISPER_LANGUAGE_NAMES,
+  WHISPER_MODEL_LANGUAGES,
+  WHISPER_SUPPORTED_LANGUAGES,
+  type WhisperLanguageSelection,
+  type WhisperSupportedLanguage,
+};
+
 export interface PinnedModelArtifact {
   readonly path: string;
   readonly bytes: number;
@@ -11,18 +35,6 @@ export const WHISPER_BASE_Q8_REVISION =
   "27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c";
 export const WHISPER_BASE_Q8_CACHE_NAME = "frilsub-stt-whisper-base-q8-v1";
 export const WHISPER_BASE_Q8_REMOTE_BASE = `https://huggingface.co/${WHISPER_BASE_Q8_MODEL_ID}/resolve/${WHISPER_BASE_Q8_REVISION}/`;
-
-export const WHISPER_SUPPORTED_LANGUAGES = ["en", "ko", "ja"] as const;
-export type WhisperSupportedLanguage =
-  (typeof WHISPER_SUPPORTED_LANGUAGES)[number];
-
-export const WHISPER_LANGUAGE_NAMES: Readonly<
-  Record<WhisperSupportedLanguage, string>
-> = {
-  en: "english",
-  ko: "korean",
-  ja: "japanese",
-};
 
 /**
  * Exact pinned artifacts and SHA-256 digests for multilingual Whisper Base Q8
@@ -85,16 +97,6 @@ const ARTIFACT_BY_PATH: ReadonlyMap<string, PinnedModelArtifact> = new Map(
 
 export function cacheKeyForArtifact(path: string): string {
   return `https://frilsub.local/models/${WHISPER_BASE_Q8_MODEL_ID}/${WHISPER_BASE_Q8_REVISION}/${path}`;
-}
-
-export function normalizeWhisperLanguage(
-  language: string,
-): WhisperSupportedLanguage | null {
-  const primary = language.trim().toLowerCase().split(/[-_]/)[0] ?? "";
-  if (primary === "en" || primary === "ko" || primary === "ja") {
-    return primary;
-  }
-  return null;
 }
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {

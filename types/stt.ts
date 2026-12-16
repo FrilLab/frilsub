@@ -42,9 +42,38 @@ export interface LocalSttChunkOutput {
   readonly segments: readonly LocalSttSegmentOutput[];
 }
 
+export interface LocalSttLanguageCandidate {
+  readonly language: string;
+  readonly probability: number;
+}
+
+export type LocalSttLanguageDetectionStatus =
+  | "detected"
+  | "uncertain"
+  | "unknown"
+  | "unsupported";
+
+export interface LocalSttLanguageDetectInput {
+  readonly samples: Float32Array;
+  readonly sampleRate: number;
+}
+
+export interface LocalSttLanguageDetectionResult {
+  readonly status: LocalSttLanguageDetectionStatus;
+  readonly language: string | null;
+  readonly probability: number | null;
+  readonly candidates: readonly LocalSttLanguageCandidate[];
+  readonly mixedOrUncertain: boolean;
+  readonly reason?: string;
+}
+
 export interface LocalSttSession {
   readonly engineId: string;
   readonly timingProvenance: Exclude<SubtitleTimingProvenance, "source">;
+  detectLanguage?(
+    input: LocalSttLanguageDetectInput,
+    options?: { signal?: AbortSignal },
+  ): Promise<LocalSttLanguageDetectionResult>;
   transcribeChunk(
     input: LocalSttChunkInput,
     options?: { signal?: AbortSignal },
@@ -83,13 +112,17 @@ export interface BatchTranscriptionProgress {
 }
 
 export interface BatchTranscriptionOptions {
-  readonly language: string;
+  /** `"auto"` (default) for local acoustic detection, or an explicit language code. */
+  readonly language?: string;
   readonly engine?: LocalSttEngine;
   readonly chunking?: ChunkingOptions;
   readonly skipSilenceChunks?: boolean;
   readonly signal?: AbortSignal;
   readonly onStateChange?: (capability: LocalSttCapability) => void;
   readonly onProgress?: (progress: BatchTranscriptionProgress) => void;
+  readonly onLanguageDetected?: (
+    detection: LocalSttLanguageDetectionResult,
+  ) => void;
   readonly now?: () => number;
 }
 
@@ -104,11 +137,21 @@ export type BatchTranscriptionResult =
       readonly failedChunkIndices: readonly number[];
       readonly cancelled: boolean;
       readonly elapsedMs: number;
+      readonly languageMode: "auto" | "manual";
+      readonly requestedLanguage: string;
+      readonly outputLanguage: string;
+      readonly languageDetection?: LocalSttLanguageDetectionResult;
     }
   | {
       readonly ok: false;
-      readonly status: "unavailable" | "cancelled" | "failed" | "empty";
+      readonly status:
+        | "unavailable"
+        | "cancelled"
+        | "failed"
+        | "empty"
+        | "language_required";
       readonly capability?: LocalSttCapability;
+      readonly languageDetection?: LocalSttLanguageDetectionResult;
       readonly errorCode: string;
       readonly message: string;
       readonly elapsedMs: number;

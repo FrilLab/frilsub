@@ -85,8 +85,9 @@ function fnv1a64Hex(input: string): string {
 }
 
 /**
- * Computes a deterministic, non-reversible fingerprint for an extracted audio
- * buffer using media metadata and strided quantized sample points. Never
+ * Computes a deterministic, non-reversible fingerprint over the COMPLETE
+ * extracted PCM audio buffer plus media metadata. Hashes exact IEEE-754 bits
+ * of every sample without quantization or skipping positions, and never
  * persists raw audio samples or signed URLs. Returns null if safe identity
  * cannot be established.
  */
@@ -113,16 +114,32 @@ export function computeAudioFingerprint(
   ) {
     return null;
   }
-  const strideCount = Math.min(64, audio.samples.length);
-  const step = Math.max(1, Math.floor(audio.samples.length / strideCount));
-  const quantized: number[] = [];
-  for (
-    let i = 0;
-    i < audio.samples.length && quantized.length < 64;
-    i += step
-  ) {
-    quantized.push(Math.round((audio.samples[i] ?? 0) * 1000));
+
+  // Hash exact IEEE-754 bit patterns of every sample in the complete buffer
+  // (canonicalizing -0.0 to +0.0) across four 32-bit lanes (128-bit digest).
+  const bits = new Uint32Array(
+    audio.samples.buffer,
+    audio.samples.byteOffset,
+    audio.samples.length,
+  );
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  let h3 = 0x85ebca6b;
+  let h4 = 0xc2b2ae35;
+
+  for (let i = 0; i < bits.length; i += 1) {
+    const raw = bits[i] ?? 0;
+    const word = raw === 0x80000000 ? 0 : raw;
+    h1 = Math.imul(h1 ^ word, 0x01000193);
+    h2 = Math.imul(h2 ^ (word + i), 0x85ebca6b);
+    h3 = Math.imul(h3 ^ ((word >>> 16) | (word << 16)), 0xc2b2ae35);
+    h4 = Math.imul(h4 ^ (word ^ Math.imul(i, 0x27d4eb2d)), 0x165667b1);
   }
+
+  const pcmDigest = [h1, h2, h3, h4]
+    .map((lane) => (lane >>> 0).toString(16).padStart(8, "0"))
+    .join("");
+
   const summary = [
     audio.sourceType,
     audio.pageOrigin ?? "",
@@ -132,9 +149,9 @@ export function computeAudioFingerprint(
     Math.round(audio.sampleRate),
     audio.byteLength,
     audio.samples.length,
-    quantized.join(","),
+    pcmDigest,
   ].join("|");
-  return fnv1a64Hex(summary);
+  return `${fnv1a64Hex(summary)}-${pcmDigest}`;
 }
 
 /**
@@ -204,19 +221,33 @@ export function findMatchingGeneratedCache(
 
 /**
  * Looks up a cached translation for a record's active track (recognized or
- * edited) and target language. Returns null if the active source content/timing
- * revision changed (selective invalidation on cue edit).
+ * edited), effective source language, and target language. Returns null if the
+ * active source content/timing revision OR selected source language changed.
  */
 export function findMatchingCachedTranslation(
   record: GeneratedTranscriptRecord,
   activeSourceTrack: SubtitleTrack,
   targetLanguage: string,
+  effectiveSourceLanguage?: string,
 ): CachedTranslationEntry | null {
   const normalizedTarget =
     normalizeTranslationLanguageTag(targetLanguage) ?? targetLanguage.trim();
   if (!normalizedTarget || !record.translations) return null;
   const entry = record.translations[normalizedTarget];
   if (!entry) return null;
+  const requestedSource = (
+    effectiveSourceLanguage ??
+    activeSourceTrack.language ??
+    ""
+  ).trim();
+  if (requestedSource) {
+    const normReqSource =
+      normalizeTranslationLanguageTag(requestedSource) ?? requestedSource;
+    const normEntrySource =
+      normalizeTranslationLanguageTag(entry.sourceLanguage) ??
+      entry.sourceLanguage.trim();
+    if (normReqSource !== normEntrySource) return null;
+  }
   const currentRevision = computeTrackContentRevision(activeSourceTrack);
   if (entry.sourceTrackRevision !== currentRevision) return null;
   return entry;
@@ -292,7 +323,9 @@ async function enforceGlobalBudgetAndWrite(
   };
 
   // Deterministic LRU eviction when exceeding global byte budget:
-  // drop oldest records (excluding the newest record of targetTabId).
+  // drop oldest records (excluding the newest record of targetTabId) and track
+  // any fully evicted tab keys so they are actually removed from session storage.
+  const evictedKeys = new Set<string>();
   while (computeTotalBytes() > MAX_GLOBAL_GENERATED_BYTES) {
     let oldestKey: string | null = null;
     let oldestIdx = -1;
@@ -316,24 +349,25 @@ async function enforceGlobalBudgetAndWrite(
     list.splice(oldestIdx, 1);
     if (list.length === 0) {
       allEntries.delete(oldestKey);
+      evictedKeys.add(oldestKey);
     }
   }
 
   const writeAll = async () => {
     const toSet: Record<string, GeneratedTranscriptRecord[]> = {};
-    const toRemove: string[] = [];
+    const toRemove = new Set<string>(evictedKeys);
     for (const [k, list] of allEntries.entries()) {
-      if (list.length === 0) toRemove.push(k);
+      if (list.length === 0) toRemove.add(k);
       else toSet[k] = list;
     }
     if (!allEntries.has(targetKey)) {
-      toRemove.push(targetKey);
+      toRemove.add(targetKey);
     }
     if (Object.keys(toSet).length > 0) {
       await chrome.storage.session.set(toSet);
     }
-    if (toRemove.length > 0) {
-      await chrome.storage.session.remove(toRemove);
+    if (toRemove.size > 0) {
+      await chrome.storage.session.remove(Array.from(toRemove));
     }
   };
 

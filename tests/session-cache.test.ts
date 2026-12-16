@@ -119,9 +119,10 @@ describe("Session-scoped generated subtitle and translation caching (#110)", () 
       computeAudioFingerprint(makeAudio({ samples: new Float32Array(0) })),
     ).toBeNull();
 
-    // Same metadata but different PCM waveform produces a different fingerprint (never URL-only).
+    // Same metadata but different PCM waveform at an unsampled/small-delta position
+    // must produce a different fingerprint (hashes full PCM, never 64-point subsample).
     const modifiedSamples = new Float32Array(audioA.samples);
-    modifiedSamples[Math.floor(modifiedSamples.length / 2)] = 0.99;
+    modifiedSamples[17] = (modifiedSamples[17] ?? 0) + 0.0001;
     const fpB = computeAudioFingerprint(
       makeAudio({ samples: modifiedSamples }),
     );
@@ -247,11 +248,16 @@ describe("Session-scoped generated subtitle and translation caching (#110)", () 
       "안녕 세상",
     );
 
-    // Warm hit when target matches and track is unedited.
+    // Warm hit when target and source language match and track is unedited.
     expect(
-      findMatchingCachedTranslation(withKo, recognized, "ko")?.translatedTrack
-        .plainText,
+      findMatchingCachedTranslation(withKo, recognized, "ko", "es")
+        ?.translatedTrack.plainText,
     ).toBe("안녕 세상");
+
+    // Changing selected source language in editor (es -> fr) invalidates cached translation!
+    expect(
+      findMatchingCachedTranslation(withKo, recognized, "ko", "fr"),
+    ).toBeNull();
 
     // Editing a cue changes content revision -> invalidates cached translation selectively!
     const edited = {
@@ -396,5 +402,22 @@ describe("Session-scoped generated subtitle and translation caching (#110)", () 
         },
       }),
     ).toBe(true);
+  });
+
+  it("removes fully evicted tab keys from chrome.storage.session when enforcing the 2 MiB global budget", async () => {
+    // Save 12 large (~220 KB each) records in separate tabs -> exceeds 2 MiB global budget.
+    const bigText = "x".repeat(55_000);
+    for (let tab = 1; tab <= 12; tab += 1) {
+      const track = makeTimedTrack(`big-tab-${tab}`, bigText, "en");
+      await saveGeneratedTranscript(tab, track, `tab-${tab}.vtt`);
+    }
+
+    // Oldest tabs must actually be removed from chrome.storage.session, not left orphaned!
+    const remainingKeys = Array.from(session.keys()).filter((k) =>
+      k.startsWith("generatedTab:"),
+    );
+    expect(remainingKeys.length).toBeLessThan(12);
+    expect(session.has("generatedTab:1")).toBe(false);
+    expect(session.has("generatedTab:12")).toBe(true);
   });
 });

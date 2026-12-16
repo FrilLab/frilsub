@@ -283,4 +283,69 @@ describe("Multilingual translation routing, script variants, and English pivot (
     if (!prepared.ok) expect(prepared.cancelled).toBe(true);
     expect(destroyLeg1).toHaveBeenCalledTimes(1);
   });
+
+  it("sets requiresDownload when one pivot leg is downloading and the other is downloadable, and ignores mismatched cached route plans", async () => {
+    const create = vi.fn(async ({ targetLanguage }) => ({
+      translate: async (text: string) => `[${targetLanguage}] ${text}`,
+      destroy: vi.fn(),
+    }));
+    const scope: ChromeAIGlobalScope = {
+      document: {},
+      Translator: {
+        availability: async ({ sourceLanguage, targetLanguage }) => {
+          if (sourceLanguage === "es" && targetLanguage === "ko") {
+            return "unavailable";
+          }
+          if (sourceLanguage === "es" && targetLanguage === "en") {
+            return "downloading";
+          }
+          if (sourceLanguage === "en" && targetLanguage === "ko") {
+            return "downloadable";
+          }
+          if (sourceLanguage === "es" && targetLanguage === "ja") {
+            return "available";
+          }
+          return "unavailable";
+        },
+        create,
+      },
+    };
+
+    const pivotPlan = await resolveTranslationRoute(
+      { sourceLanguage: "es", targetLanguage: "ko" },
+      scope,
+    );
+    expect(pivotPlan.kind).toBe("pivot-en");
+    expect(pivotPlan.state).toBe("downloading");
+    expect(pivotPlan.requiresDownload).toBe(true);
+
+    // Must refuse when allowDownload is false because leg 2 still requires download consent.
+    const blocked = await prepareRouteTranslator(pivotPlan, {
+      scope,
+      allowDownload: false,
+    });
+    expect(blocked.ok).toBe(false);
+    expect(create).not.toHaveBeenCalled();
+
+    // Passing stale es->ko plan while requesting es->ja must ignore the stale plan and translate to ja.
+    const sourceBuilt = createDerivedTimedTrack({
+      id: "es-stale-plan",
+      origin: "generated",
+      language: "es",
+      cues: [{ id: "c1", startMs: 0, endMs: 1000, text: "Hola" }],
+    });
+    if (!sourceBuilt.ok) throw new Error("fixture");
+    const result = await translateSubtitleTrack(
+      sourceBuilt.track,
+      { sourceLanguage: "es", targetLanguage: "ja" },
+      {
+        scope,
+        signal: new AbortController().signal,
+        routePlan: pivotPlan,
+      },
+    );
+    expect(result.routeKind).toBe("direct");
+    expect(result.track.language).toBe("ja");
+    expect(result.track.plainText).toBe("[ja] Hola");
+  });
 });

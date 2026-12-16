@@ -10,6 +10,7 @@ import { Button } from "../../components/ui/button";
 import { Separator } from "../../components/ui/separator";
 import { Switch } from "../../components/ui/switch";
 import { CAPTURE_ACCESS } from "../../lib/activation";
+import { normalizeLanguageTag } from "../../lib/ai/capability";
 import {
   areSameTranslationLanguage,
   DEFAULT_TARGET_LANGUAGE,
@@ -355,7 +356,7 @@ export default function App() {
   }, []);
 
   const changeText = (text: string) => {
-    if (loading) return;
+    if (loading || transcribing) return;
     resetTranslation();
     languageJob.current?.abort();
     setDetectingLanguage(false);
@@ -489,17 +490,17 @@ export default function App() {
     field: "startText" | "endText" | "text",
     value: string,
   ) => {
-    if (!cueSession || loading) return;
+    if (!cueSession || loading || transcribing) return;
     applyCueSession(updateCueField(cueSession, cueId, field, value));
   };
 
   const handleRevertCue = (cueId: string) => {
-    if (!cueSession || loading) return;
+    if (!cueSession || loading || transcribing) return;
     applyCueSession(revertCue(cueSession, cueId));
   };
 
   const handleRevertAll = () => {
-    if (!draft || loading) return;
+    if (!draft || loading || transcribing) return;
     resetTranslation();
     languageJob.current?.abort();
     setDetectingLanguage(false);
@@ -614,9 +615,14 @@ export default function App() {
     };
   }, [extractedAudio, sttLanguage]);
 
+  const targetLanguageRef = useRef(targetLanguage);
   useEffect(() => {
+    targetLanguageRef.current = targetLanguage;
+  }, [targetLanguage]);
+
+  useEffect(() => {
+    setTranslationRoutePlan(null);
     if (!sourceLanguage || !targetLanguage) {
-      setTranslationRoutePlan(null);
       return;
     }
     let mounted = true;
@@ -1017,6 +1023,7 @@ export default function App() {
           record,
           activeSource,
           activeTargetLang,
+          activeSrcLang,
         );
         if (cached && cached.status === "complete") {
           setTranslation({
@@ -1040,16 +1047,24 @@ export default function App() {
     translationJob.current = controller;
     setTranslating(true);
     try {
+      const normSrc = normalizeLanguageTag(activeSrcLang);
+      const normTgt = normalizeLanguageTag(activeTargetLang);
+      const validCachedRoute =
+        !options?.overrideSourceLang &&
+        !options?.overrideTargetLang &&
+        translationRoutePlan &&
+        normSrc &&
+        normTgt &&
+        translationRoutePlan.sourceLanguage === normSrc &&
+        translationRoutePlan.targetLanguage === normTgt
+          ? translationRoutePlan
+          : undefined;
       const result = await translateSubtitleTrack(
         activeSource,
         { sourceLanguage: activeSrcLang, targetLanguage: activeTargetLang },
         {
           signal: controller.signal,
-          ...(!options?.overrideSourceLang &&
-          !options?.overrideTargetLang &&
-          translationRoutePlan
-            ? { routePlan: translationRoutePlan }
-            : {}),
+          ...(validCachedRoute ? { routePlan: validCachedRoute } : {}),
           onRouteResolved: (plan) => {
             if (translationJob.current === controller) {
               setTranslationRoutePlan(plan);
@@ -1136,6 +1151,8 @@ export default function App() {
       toast.error(message("timingUnavailable"));
       return;
     }
+    const exportTargetLang = translatedTrack?.language ?? targetLanguage;
+    const exportSourceLang = translatedTrack?.sourceLanguage ?? sourceLanguage;
     downloadBlob(
       new Blob([result.content], { type: result.mimeType }),
       subtitleExportFilename(
@@ -1147,15 +1164,15 @@ export default function App() {
               ? "generated-edited"
               : "generated"
             : view === "translated"
-              ? `generated-${targetLanguage}`
-              : `generated-${sourceLanguage}-${targetLanguage}`
+              ? `generated-${exportTargetLang}`
+              : `generated-${exportSourceLang}-${exportTargetLang}`
           : view === "original"
             ? isEdited
               ? "edited"
               : "original"
             : view === "translated"
-              ? targetLanguage
-              : `${sourceLanguage}-${targetLanguage}`,
+              ? exportTargetLang
+              : `${exportSourceLang}-${exportTargetLang}`,
       ),
     );
   };
@@ -1490,6 +1507,7 @@ export default function App() {
           cachedMatch,
           activeTrack,
           targetLanguage,
+          resolvedSrcLang,
         );
         if (cachedTr && cachedTr.status === "complete") {
           setTranslation({
@@ -1531,6 +1549,7 @@ export default function App() {
     setSttError(null);
     resetTranslation();
     let switchedToTranslatedView = false;
+    const jobTargetLanguage = targetLanguage;
     const generatedFilename = `${source.name}.vtt`;
     const activeTabId = tabId;
     const activeOrigin = state?.origin ?? null;
@@ -1547,7 +1566,8 @@ export default function App() {
       ? findMatchingCachedTranslation(
           resumePartial,
           resumePartial.recognizedTrack,
-          targetLanguage,
+          jobTargetLanguage,
+          resumePartial.recognizedTrack.language,
         )
       : null;
     const initialTranslations =
@@ -1594,7 +1614,9 @@ export default function App() {
         setSourceLanguage(snap.outputLanguage);
       }
 
-      if (snap.translatedTrack && snap.routeKind) {
+      const targetStillMatches =
+        targetLanguageRef.current === jobTargetLanguage;
+      if (snap.translatedTrack && snap.routeKind && targetStillMatches) {
         setTranslation({
           track: snap.translatedTrack,
           failedIds: snap.failedTranslationCueIds,
@@ -1620,16 +1642,20 @@ export default function App() {
         jobRevision === accessRevision.current &&
         overlaySourceIdentityRef.current === source.id
       ) {
-        const currentView = switchedToTranslatedView
-          ? viewRef.current
-          : "original";
+        const usableTranslated = targetStillMatches
+          ? snap.translatedTrack
+          : null;
+        const currentView =
+          switchedToTranslatedView && targetStillMatches
+            ? viewRef.current
+            : "original";
         const primary =
-          currentView === "translated" && snap.translatedTrack
-            ? snap.translatedTrack
+          currentView === "translated" && usableTranslated
+            ? usableTranslated
             : snap.originalTrack;
         const secondary =
-          currentView === "bilingual" && snap.translatedTrack
-            ? snap.translatedTrack
+          currentView === "bilingual" && usableTranslated
+            ? usableTranslated
             : undefined;
         const nextCues = buildOverlayCues(primary, secondary);
         if (nextCues && nextCues.length > 0) {
@@ -1649,7 +1675,7 @@ export default function App() {
       const result = await runProgressiveSubtitleJob(source, {
         mode,
         sourceLanguage: sttLanguage,
-        targetLanguage,
+        targetLanguage: jobTargetLanguage,
         ...(resumePartial && resumePartial.recognizedTrack.timing === "timed"
           ? {
               initialCues: resumePartial.recognizedTrack.cues,
@@ -1665,12 +1691,18 @@ export default function App() {
           }
         },
         onTranslationStateChange: (status) => {
-          if (sttJob.current === controller) {
+          if (
+            sttJob.current === controller &&
+            targetLanguageRef.current === jobTargetLanguage
+          ) {
             setTranslationStatus(status);
           }
         },
         onRouteResolved: (plan) => {
-          if (sttJob.current === controller) {
+          if (
+            sttJob.current === controller &&
+            targetLanguageRef.current === jobTargetLanguage
+          ) {
             setTranslationRoutePlan(plan);
           }
         },
@@ -1842,16 +1874,15 @@ export default function App() {
       setCueSession(null);
       setEditorMode("text");
     }
-    setSourceLanguage(
-      record.recognizedTrack.language
-        ? (normalizeTranslationLanguageTag(record.recognizedTrack.language) ??
-            "")
-        : "",
-    );
+    const recordSrcLang = record.recognizedTrack.language
+      ? (normalizeTranslationLanguageTag(record.recognizedTrack.language) ?? "")
+      : "";
+    setSourceLanguage(recordSrcLang);
     const cachedTarget = findMatchingCachedTranslation(
       record,
       activeTrack,
       targetLanguage,
+      recordSrcLang,
     );
     if (cachedTarget) {
       setTranslation({
@@ -2216,6 +2247,7 @@ export default function App() {
         <CueEditor
           session={cueSession}
           validation={cueValidation}
+          readOnly={transcribing}
           canSeek={Boolean(active && playerId)}
           onChangeField={changeCueField}
           onRevertCue={handleRevertCue}
@@ -2224,7 +2256,7 @@ export default function App() {
       ) : (
         <SubtitlePreview
           text={displayText}
-          readOnly={view !== "original"}
+          readOnly={view !== "original" || transcribing}
           loading={loading}
           disabled={!memoReady && !draft}
           maxLength={draft ? MAX_DRAFT_LENGTH : MAX_MEMO_LENGTH}
@@ -2240,6 +2272,7 @@ export default function App() {
             value={sourceLanguage}
             onChange={(event) => {
               resetTranslation();
+              setTranslationRoutePlan(null);
               languageJob.current?.abort();
               setDetectingLanguage(false);
               setLanguageStatus(null);
@@ -2291,6 +2324,7 @@ export default function App() {
             onChange={(event) => {
               const nextTarget = event.target.value;
               setTargetLanguage(nextTarget);
+              setTranslationRoutePlan(null);
               void saveSessionTargetLanguage(nextTarget);
               // Switching target language never reruns STT, and reuses cached target if valid.
               if (selectedGeneratedId) {
@@ -2302,6 +2336,7 @@ export default function App() {
                     record,
                     sourceTrack,
                     nextTarget,
+                    sourceLanguage,
                   );
                   if (cached) {
                     translationJob.current?.abort();

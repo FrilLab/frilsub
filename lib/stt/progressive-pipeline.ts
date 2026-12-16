@@ -1137,8 +1137,9 @@ export async function runProgressiveSubtitleJob(
       const remaining = heldBoundary;
       heldBoundary = [];
       await commitSegments(remaining);
-    } else if (heldBoundary.length > 0 && finalizedUnits.length > 0) {
-      // On cancellation, preserve already-recognized boundary segments from completed chunks.
+    } else if (heldBoundary.length > 0) {
+      // On cancellation, preserve already-recognized boundary segments from
+      // completed chunks even if no earlier non-boundary cue was finalized yet.
       const remaining = heldBoundary;
       heldBoundary = [];
       for (const seg of remaining) {
@@ -1153,6 +1154,14 @@ export async function runProgressiveSubtitleJob(
           timingProvenance: seg.timingProvenance,
           chunkIndex: seg.chunkIndex,
         });
+        if (timeToFirstOriginalMs === null) {
+          timeToFirstOriginalMs = Math.max(0, now() - startTime);
+        }
+        if (seg.endMs !== null) {
+          generatedThroughMs = Math.max(generatedThroughMs, seg.endMs);
+        } else if (seg.startMs !== null) {
+          generatedThroughMs = Math.max(generatedThroughMs, seg.startMs);
+        }
       }
     }
 

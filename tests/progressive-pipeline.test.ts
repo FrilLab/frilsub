@@ -390,4 +390,66 @@ describe("Progressive subtitle generation and translation pipeline (#109)", () =
     expect(destroyStt).toHaveBeenCalledTimes(1);
     expect(destroyTr).toHaveBeenCalledTimes(1);
   });
+
+  it("preserves held boundary cues on cancellation even when no earlier non-boundary cue was finalized yet", async () => {
+    const controller = new AbortController();
+    const continuousFixture = createSyntheticToneFixture({
+      durationSec: 7,
+      segments: [{ startSec: 0.2, endSec: 6.8 }],
+    });
+    const continuousAudio: ExtractedAudioSource = {
+      ...makeLongAudio(7),
+      samples: continuousFixture.samples,
+      byteLength: continuousFixture.wavBuffer.byteLength,
+    };
+
+    const engine: LocalSttEngine = {
+      id: "test-cancel-boundary-only",
+      checkAvailability: async () => ({
+        engineId: "test-cancel-boundary-only",
+        state: "ready",
+        timingProvenance: "accurate",
+      }),
+      prepare: async () => ({
+        ok: true,
+        session: {
+          engineId: "test-cancel-boundary-only:wasm",
+          timingProvenance: "accurate",
+          transcribeChunk: async (input) => {
+            if (input.chunkIndex === 0) {
+              // Speech exists only inside chunk 0's trailing overlap window
+              return {
+                timingProvenance: "accurate",
+                segments: [
+                  {
+                    startOffsetMs: Math.max(0, input.durationMs - 600),
+                    endOffsetMs: input.durationMs,
+                    text: "Trailing overlap speech",
+                  },
+                ],
+              };
+            }
+            controller.abort();
+            throw new DOMException("Aborted", "AbortError");
+          },
+          destroy: () => undefined,
+        },
+      }),
+    };
+
+    const result = await runProgressiveSubtitleJob(continuousAudio, {
+      mode: "generate-only",
+      sourceLanguage: "en",
+      engine,
+      signal: controller.signal,
+      chunking: { targetChunkMs: 3_500, maxChunkMs: 4_000, overlapMs: 1_000 },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.cancelled).toBe(true);
+    expect(result.isPartial).toBe(true);
+    expect(result.track.plainText).toBe("Trailing overlap speech");
+    expect(result.snapshot.generatedThroughMs).toBeGreaterThan(5_000);
+  });
 });

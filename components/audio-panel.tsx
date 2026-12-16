@@ -1,4 +1,11 @@
-import { AudioLines, Upload, X } from "lucide-react";
+import {
+  AudioLines,
+  Download,
+  ExternalLink,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import { useRef } from "react";
 import type {
   AudioExtractionStage,
@@ -38,16 +45,21 @@ export function AudioPanel({
   stage,
   sttLanguage,
   transcribing,
+  downloadingModel,
   sttCapability,
   sttProgress,
   sttError,
+  isWorkspaceTab,
   onExtractResource,
   onImportFile,
   onCancel,
   onClearExtracted,
   onChangeSttLanguage,
+  onDownloadModel,
+  onDeleteModel,
   onGenerateSubtitles,
   onCancelTranscription,
+  onOpenWorkspaceTab,
 }: {
   active: boolean;
   resources: readonly AudioResourceSummary[];
@@ -56,16 +68,21 @@ export function AudioPanel({
   stage: AudioExtractionStage | null;
   sttLanguage: string;
   transcribing: boolean;
+  downloadingModel: boolean;
   sttCapability: LocalSttCapability | null;
   sttProgress: BatchTranscriptionProgress | null;
   sttError: string | null;
+  isWorkspaceTab: boolean;
   onExtractResource: (resource: AudioResourceSummary) => void;
   onImportFile: (file: File) => void;
   onCancel: () => void;
   onClearExtracted: () => void;
   onChangeSttLanguage: (language: string) => void;
+  onDownloadModel: () => void;
+  onDeleteModel: () => void;
   onGenerateSubtitles: () => void;
   onCancelTranscription: () => void;
+  onOpenWorkspaceTab: () => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const busy = extractingId !== null;
@@ -108,6 +125,18 @@ export function AudioPanel({
             >
               <Upload size={12} aria-hidden="true" />
               {message("importLocalAudio")}
+            </Button>
+          )}
+          {!isWorkspaceTab && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6"
+              aria-label={message("openWorkspaceTab")}
+              title={message("openWorkspaceTab")}
+              onClick={onOpenWorkspaceTab}
+            >
+              <ExternalLink size={12} aria-hidden="true" />
             </Button>
           )}
         </div>
@@ -213,7 +242,7 @@ export function AudioPanel({
               <select
                 className="rounded-md border border-border bg-background px-2 py-1"
                 value={sttLanguage}
-                disabled={transcribing}
+                disabled={transcribing || downloadingModel}
                 onChange={(event) => onChangeSttLanguage(event.target.value)}
               >
                 <option value="en">{message("languageEnglish")}</option>
@@ -221,16 +250,70 @@ export function AudioPanel({
                 <option value="ja">{message("languageJapanese")}</option>
               </select>
             </label>
+            {(sttCapability?.state === "downloadable" ||
+              sttCapability?.state === "failure") &&
+              !transcribing &&
+              !downloadingModel && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 gap-1 px-2 text-xs"
+                  disabled={busy}
+                  onClick={onDownloadModel}
+                >
+                  <Download size={12} aria-hidden="true" />
+                  {message(
+                    sttCapability.state === "failure"
+                      ? "sttRetryDownload"
+                      : "sttDownloadModel",
+                    sttCapability.modelSizeBytes
+                      ? `${Math.round(sttCapability.modelSizeBytes / (1024 * 1024))} MB`
+                      : "76 MB",
+                  )}
+                </Button>
+              )}
             <Button
               size="sm"
-              disabled={busy}
+              disabled={
+                busy ||
+                sttCapability?.state === "unsupported" ||
+                sttCapability?.state === "unavailable"
+              }
               onClick={() =>
-                transcribing ? onCancelTranscription() : onGenerateSubtitles()
+                transcribing || downloadingModel
+                  ? onCancelTranscription()
+                  : onGenerateSubtitles()
               }
             >
-              {message(transcribing ? "cancelAi" : "generateSubtitles")}
+              {message(
+                transcribing || downloadingModel
+                  ? "cancelAi"
+                  : "generateSubtitles",
+              )}
             </Button>
+            {sttCapability?.state === "ready" &&
+              !transcribing &&
+              !downloadingModel && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6"
+                  aria-label={message("sttDeleteModel")}
+                  title={message("sttDeleteModel")}
+                  onClick={onDeleteModel}
+                >
+                  <Trash2 size={12} aria-hidden="true" />
+                </Button>
+              )}
           </div>
+          {downloadingModel && (
+            <div className="audio-status" role="status">
+              <Spinner />
+              <span>
+                {`${message("aiState_downloading")} ${Math.round((sttCapability?.progress ?? 0) * 100)}%`}
+              </span>
+            </div>
+          )}
           {transcribing && sttProgress && (
             <div className="audio-status" role="status">
               <Spinner />
@@ -242,14 +325,16 @@ export function AudioPanel({
               </span>
             </div>
           )}
-          {!transcribing && sttCapability && (
+          {!transcribing && !downloadingModel && sttCapability && (
             <p className="m-0 text-xs text-muted" role="status">
               {sttCapability.reasonCode === "engine_decision_pending"
                 ? message("sttEnginePending")
-                : message(`aiState_${sttCapability.state}`)}
+                : sttCapability.reasonCode === "model_integrity_failed"
+                  ? message("sttIntegrityFailed")
+                  : `${message(`aiState_${sttCapability.state}`)}${sttCapability.backend ? ` (${sttCapability.backend.toUpperCase()})` : ""}`}
             </p>
           )}
-          {!transcribing && sttError && (
+          {!transcribing && !downloadingModel && sttError && (
             <p className="m-0 text-xs text-muted" role="alert">
               {sttError}
             </p>

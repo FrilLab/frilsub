@@ -1,0 +1,387 @@
+import type {
+  LocalSttCapability,
+  LocalSttChunkInput,
+  LocalSttChunkOutput,
+  LocalSttEngine,
+  LocalSttSession,
+} from "../../types/stt";
+import {
+  deleteWhisperModelCache,
+  downloadWhisperModel,
+  isWhisperModelCached,
+  normalizeWhisperLanguage,
+  WHISPER_BASE_Q8_ENGINE_ID,
+  WHISPER_BASE_Q8_TOTAL_BYTES,
+} from "./whisper-model";
+import type {
+  WhisperWorkerRequest,
+  WhisperWorkerResponse,
+} from "./whisper-worker";
+
+export interface WhisperWorkerAdapter {
+  postMessage(message: WhisperWorkerRequest, transfer?: Transferable[]): void;
+  terminate(): void;
+  onmessage: ((event: MessageEvent<WhisperWorkerResponse>) => void) | null;
+  onerror: ((event: ErrorEvent) => void) | null;
+}
+
+export interface CreateWhisperEngineOptions {
+  readonly preferWebGpu?: boolean;
+  readonly createWorker?: () => WhisperWorkerAdapter;
+  readonly cacheStorage?: CacheStorage;
+  readonly fetchImpl?: typeof fetch;
+}
+
+function isBrowserWhisperRuntimeSupported(): boolean {
+  return (
+    typeof WebAssembly === "object" &&
+    typeof Worker === "function" &&
+    typeof caches !== "undefined" &&
+    typeof crypto?.subtle?.digest === "function"
+  );
+}
+
+function defaultCreateWorker(): WhisperWorkerAdapter {
+  return new Worker(new URL("./whisper-worker.ts", import.meta.url), {
+    type: "module",
+  }) as unknown as WhisperWorkerAdapter;
+}
+
+type WorkerPayload =
+  | { readonly type: "init"; readonly preferWebGpu: boolean }
+  | {
+      readonly type: "transcribe";
+      readonly samples: Float32Array;
+      readonly durationMs: number;
+      readonly language: "en" | "ko" | "ja";
+    }
+  | { readonly type: "dispose" };
+
+class WorkerRpcClient {
+  private nextId = 1;
+  private disposed = false;
+  private readonly pending = new Map<
+    number,
+    {
+      resolve: (value: WhisperWorkerResponse) => void;
+      reject: (error: Error) => void;
+    }
+  >();
+
+  constructor(private readonly worker: WhisperWorkerAdapter) {
+    this.worker.onmessage = (event) => {
+      const response = event.data;
+      const entry = this.pending.get(response.id);
+      if (!entry) return;
+      this.pending.delete(response.id);
+      if (response.ok) entry.resolve(response);
+      else entry.reject(new Error(response.error));
+    };
+    this.worker.onerror = (event) => {
+      this.failAll(new Error(event.message || "Whisper worker error"));
+    };
+  }
+
+  private failAll(error: Error): void {
+    for (const entry of this.pending.values()) {
+      entry.reject(error);
+    }
+    this.pending.clear();
+  }
+
+  request(
+    payload: WorkerPayload,
+    options?: { signal?: AbortSignal; transfer?: Transferable[] },
+  ): Promise<WhisperWorkerResponse> {
+    if (this.disposed) {
+      return Promise.reject(new Error("Whisper worker already disposed"));
+    }
+    if (options?.signal?.aborted) {
+      return Promise.reject(new DOMException("Aborted", "AbortError"));
+    }
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        this.pending.delete(id);
+        this.terminate();
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+      options?.signal?.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(id, {
+        resolve: (value) => {
+          options?.signal?.removeEventListener("abort", onAbort);
+          resolve(value);
+        },
+        reject: (error) => {
+          options?.signal?.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      });
+      const message = { ...payload, id } as WhisperWorkerRequest;
+      this.worker.postMessage(message, options?.transfer);
+    });
+  }
+
+  async destroy(): Promise<void> {
+    if (this.disposed) return;
+    try {
+      await Promise.race([
+        this.request({ type: "dispose" }),
+        new Promise((resolve) => setTimeout(resolve, 1_500)),
+      ]);
+    } catch {
+      // Ignore secondary errors during teardown.
+    } finally {
+      this.terminate();
+    }
+  }
+
+  terminate(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.failAll(new DOMException("Aborted", "AbortError"));
+    this.worker.onmessage = null;
+    this.worker.onerror = null;
+    try {
+      this.worker.terminate();
+    } catch {
+      // Ignore already terminated worker.
+    }
+  }
+}
+
+export function createWhisperLocalSttEngine(
+  options: CreateWhisperEngineOptions = {},
+): LocalSttEngine {
+  const preferWebGpu = options.preferWebGpu ?? true;
+  const createWorker = options.createWorker ?? defaultCreateWorker;
+  const cacheStorage = options.cacheStorage;
+  const fetchImpl = options.fetchImpl;
+
+  const checkAvailability = async (
+    language: string,
+  ): Promise<LocalSttCapability> => {
+    if (!normalizeWhisperLanguage(language)) {
+      return {
+        engineId: WHISPER_BASE_Q8_ENGINE_ID,
+        state: "unavailable",
+        timingProvenance: "unavailable",
+        reasonCode: "unsupported_language",
+        detail: `Whisper Base Q8 supports en, ko, and ja (requested: ${language}).`,
+      };
+    }
+
+    if (!options.createWorker && !isBrowserWhisperRuntimeSupported()) {
+      return {
+        engineId: WHISPER_BASE_Q8_ENGINE_ID,
+        state: "unsupported",
+        timingProvenance: "unavailable",
+        reasonCode: "unsupported_browser",
+        detail:
+          "Local Whisper transcription requires WebAssembly, Web Workers, Cache API, and SubtleCrypto.",
+      };
+    }
+
+    const cached = await isWhisperModelCached(cacheStorage);
+    if (cached) {
+      return {
+        engineId: WHISPER_BASE_Q8_ENGINE_ID,
+        state: "ready",
+        timingProvenance: "accurate",
+        modelSizeBytes: WHISPER_BASE_Q8_TOTAL_BYTES,
+      };
+    }
+
+    return {
+      engineId: WHISPER_BASE_Q8_ENGINE_ID,
+      state: "downloadable",
+      timingProvenance: "accurate",
+      modelSizeBytes: WHISPER_BASE_Q8_TOTAL_BYTES,
+    };
+  };
+
+  const downloadModel = async (dlOptions: {
+    signal?: AbortSignal;
+    onStateChange?: (capability: LocalSttCapability) => void;
+  }): Promise<LocalSttCapability> => {
+    if (!options.createWorker && !isBrowserWhisperRuntimeSupported()) {
+      const unsupported: LocalSttCapability = {
+        engineId: WHISPER_BASE_Q8_ENGINE_ID,
+        state: "unsupported",
+        timingProvenance: "unavailable",
+        reasonCode: "unsupported_browser",
+      };
+      dlOptions.onStateChange?.(unsupported);
+      return unsupported;
+    }
+
+    dlOptions.onStateChange?.({
+      engineId: WHISPER_BASE_Q8_ENGINE_ID,
+      state: "downloading",
+      timingProvenance: "accurate",
+      modelSizeBytes: WHISPER_BASE_Q8_TOTAL_BYTES,
+      progress: 0,
+    });
+
+    try {
+      await downloadWhisperModel({
+        ...(dlOptions.signal ? { signal: dlOptions.signal } : {}),
+        ...(cacheStorage ? { cacheStorage } : {}),
+        ...(fetchImpl ? { fetchImpl } : {}),
+        onProgress: (ratio) => {
+          dlOptions.onStateChange?.({
+            engineId: WHISPER_BASE_Q8_ENGINE_ID,
+            state: "downloading",
+            timingProvenance: "accurate",
+            modelSizeBytes: WHISPER_BASE_Q8_TOTAL_BYTES,
+            progress: ratio,
+          });
+        },
+      });
+      const ready: LocalSttCapability = {
+        engineId: WHISPER_BASE_Q8_ENGINE_ID,
+        state: "ready",
+        timingProvenance: "accurate",
+        modelSizeBytes: WHISPER_BASE_Q8_TOTAL_BYTES,
+        progress: 1,
+      };
+      dlOptions.onStateChange?.(ready);
+      return ready;
+    } catch (error) {
+      const isAbort =
+        dlOptions.signal?.aborted ||
+        (error instanceof DOMException && error.name === "AbortError");
+      if (isAbort) {
+        const current = await checkAvailability("en");
+        dlOptions.onStateChange?.(current);
+        return current;
+      }
+      const isIntegrity =
+        error instanceof Error && error.message === "model_integrity_failed";
+      const failed: LocalSttCapability = {
+        engineId: WHISPER_BASE_Q8_ENGINE_ID,
+        state: "failure",
+        timingProvenance: "unavailable",
+        modelSizeBytes: WHISPER_BASE_Q8_TOTAL_BYTES,
+        reasonCode: isIntegrity
+          ? "model_integrity_failed"
+          : "model_download_failed",
+        detail: error instanceof Error ? error.message : String(error),
+      };
+      dlOptions.onStateChange?.(failed);
+      return failed;
+    }
+  };
+
+  return {
+    id: WHISPER_BASE_Q8_ENGINE_ID,
+    checkAvailability,
+    downloadModel,
+    async deleteModel(): Promise<void> {
+      await deleteWhisperModelCache(cacheStorage);
+    },
+    async prepare(prepOptions) {
+      const lang = normalizeWhisperLanguage(prepOptions.language);
+      if (!lang) {
+        const capability = await checkAvailability(prepOptions.language);
+        prepOptions.onStateChange?.(capability);
+        return { ok: false, capability };
+      }
+
+      const initial = await checkAvailability(lang);
+      if (initial.state === "unsupported" || initial.state === "unavailable") {
+        prepOptions.onStateChange?.(initial);
+        return { ok: false, capability: initial };
+      }
+
+      if (initial.state === "downloadable") {
+        const downloaded = await downloadModel({
+          ...(prepOptions.signal ? { signal: prepOptions.signal } : {}),
+          ...(prepOptions.onStateChange
+            ? { onStateChange: prepOptions.onStateChange }
+            : {}),
+        });
+        if (prepOptions.signal?.aborted) {
+          return { ok: false, capability: downloaded, cancelled: true };
+        }
+        if (downloaded.state !== "ready") {
+          return { ok: false, capability: downloaded };
+        }
+      }
+
+      let client: WorkerRpcClient | null = null;
+      try {
+        client = new WorkerRpcClient(createWorker());
+        const initReply = await client.request(
+          { type: "init", preferWebGpu },
+          prepOptions.signal ? { signal: prepOptions.signal } : undefined,
+        );
+        if (!initReply.ok || initReply.type !== "init") {
+          throw new Error("Unexpected Whisper worker init response");
+        }
+        const backend = initReply.backend;
+        prepOptions.onStateChange?.({
+          engineId: WHISPER_BASE_Q8_ENGINE_ID,
+          state: "ready",
+          timingProvenance: "accurate",
+          backend,
+          modelSizeBytes: WHISPER_BASE_Q8_TOTAL_BYTES,
+        });
+
+        const activeClient = client;
+        const session: LocalSttSession = {
+          engineId: `${WHISPER_BASE_Q8_ENGINE_ID}:${backend}`,
+          timingProvenance: "accurate",
+          async transcribeChunk(
+            input: LocalSttChunkInput,
+            chunkOptions?: { signal?: AbortSignal },
+          ): Promise<LocalSttChunkOutput> {
+            const chunkLang = normalizeWhisperLanguage(input.language) ?? lang;
+            // Transfer a dedicated copy so the caller's chunk buffer stays safe to zero.
+            const copy = new Float32Array(input.samples);
+            const reply = await activeClient.request(
+              {
+                type: "transcribe",
+                samples: copy,
+                durationMs: input.durationMs,
+                language: chunkLang,
+              },
+              {
+                ...(chunkOptions?.signal
+                  ? { signal: chunkOptions.signal }
+                  : {}),
+                transfer: [copy.buffer],
+              },
+            );
+            if (!reply.ok || reply.type !== "transcribe") {
+              throw new Error("Unexpected Whisper worker transcribe response");
+            }
+            return reply.output;
+          },
+          destroy: () => activeClient.destroy(),
+        };
+
+        return { ok: true, session };
+      } catch (error) {
+        client?.terminate();
+        const isAbort =
+          prepOptions.signal?.aborted ||
+          (error instanceof DOMException && error.name === "AbortError");
+        if (isAbort) {
+          const capability = await checkAvailability(lang);
+          prepOptions.onStateChange?.(capability);
+          return { ok: false, capability, cancelled: true };
+        }
+        const failed: LocalSttCapability = {
+          engineId: WHISPER_BASE_Q8_ENGINE_ID,
+          state: "failure",
+          timingProvenance: "unavailable",
+          reasonCode: "device_unavailable",
+          detail: error instanceof Error ? error.message : String(error),
+        };
+        prepOptions.onStateChange?.(failed);
+        return { ok: false, capability: failed };
+      }
+    },
+  };
+}

@@ -160,5 +160,29 @@
   },
   "aiState_failure": {
     "message": "실패"
+  },
+  "targetLanguage": {
+    "message": "번역 언어"
+  },
+  "translateSubtitles": {
+    "message": "번역"
+  },
+  "translationFailed": {
+    "message": "번역을 사용할 수 없거나 실패했습니다."
+  },
+  "subtitleView": {
+    "message": "보기"
+  },
+  "viewOriginal": {
+    "message": "원문"
+  },
+  "viewTranslated": {
+    "message": "번역문"
+  },
+  "viewBilingual": {
+    "message": "이중 언어"
+  },
+  "translationPartial": {
+    "message": "자막 $1개 번역 실패"
   }
 }

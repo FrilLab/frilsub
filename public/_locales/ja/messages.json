@@ -160,5 +160,29 @@
   },
   "aiState_failure": {
     "message": "失敗"
+  },
+  "targetLanguage": {
+    "message": "翻訳先"
+  },
+  "translateSubtitles": {
+    "message": "翻訳"
+  },
+  "translationFailed": {
+    "message": "翻訳できませんでした。"
+  },
+  "subtitleView": {
+    "message": "表示"
+  },
+  "viewOriginal": {
+    "message": "原文"
+  },
+  "viewTranslated": {
+    "message": "訳文"
+  },
+  "viewBilingual": {
+    "message": "二言語"
+  },
+  "translationPartial": {
+    "message": "字幕 $1 件の翻訳に失敗しました。"
   }
 }

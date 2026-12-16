@@ -160,5 +160,29 @@
   },
   "aiState_failure": {
     "message": "Failed"
+  },
+  "targetLanguage": {
+    "message": "Target"
+  },
+  "translateSubtitles": {
+    "message": "Translate"
+  },
+  "translationFailed": {
+    "message": "Translation unavailable or failed."
+  },
+  "subtitleView": {
+    "message": "View"
+  },
+  "viewOriginal": {
+    "message": "Original"
+  },
+  "viewTranslated": {
+    "message": "Translation"
+  },
+  "viewBilingual": {
+    "message": "Bilingual"
+  },
+  "translationPartial": {
+    "message": "$1 cues failed to translate."
   }
 }

@@ -205,5 +205,17 @@
   },
   "unsupportedPlayer": {
     "message": "Live or unknown"
+  },
+  "startOverlay": {
+    "message": "Show subtitles on video"
+  },
+  "updateOverlay": {
+    "message": "Update overlay"
+  },
+  "stopOverlay": {
+    "message": "Stop overlay"
+  },
+  "overlayStarted": {
+    "message": "Overlay active"
   }
 }

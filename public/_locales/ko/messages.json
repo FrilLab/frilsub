@@ -205,5 +205,17 @@
   },
   "unsupportedPlayer": {
     "message": "라이브 또는 길이 미확인"
+  },
+  "startOverlay": {
+    "message": "영상에 자막 표시"
+  },
+  "updateOverlay": {
+    "message": "오버레이 갱신"
+  },
+  "stopOverlay": {
+    "message": "오버레이 종료"
+  },
+  "overlayStarted": {
+    "message": "오버레이 활성화됨"
   }
 }

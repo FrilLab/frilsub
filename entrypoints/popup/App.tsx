@@ -27,6 +27,11 @@ import {
   serializeSubtitleTrack,
   subtitleExportFilename,
 } from "../../lib/subtitles/serializer";
+import {
+  buildOverlayCues,
+  startVideoOverlay,
+  stopVideoOverlay,
+} from "../../lib/video/overlay";
 import { findVideoPlayers, type VideoPlayer } from "../../lib/video/players";
 import type {
   SubtitleEntry,
@@ -84,6 +89,8 @@ export default function App() {
   const [detectingLanguage, setDetectingLanguage] = useState(false);
   const [players, setPlayers] = useState<VideoPlayer[]>([]);
   const [playerId, setPlayerId] = useState("");
+  const [overlayActive, setOverlayActive] = useState(false);
+  const [overlayPending, setOverlayPending] = useState(false);
   const [playerPending, setPlayerPending] = useState(false);
   const [playerSearched, setPlayerSearched] = useState(false);
   const [targetLanguage, setTargetLanguage] = useState("ko");
@@ -133,6 +140,7 @@ export default function App() {
     setPlayers([]);
     setPlayerId("");
     setPlayerSearched(false);
+    setOverlayActive(false);
     setBusyId(null);
   }, [clearSelection]);
 
@@ -585,6 +593,66 @@ export default function App() {
     }
   };
   const active = !!(state?.enabled && state.allowed && state.granted);
+  useEffect(() => {
+    if (!active || tabId === null) return;
+    let mounted = true;
+    const refreshOverlay = () =>
+      void chrome.tabs
+        .sendMessage(tabId, { type: "GET_FRILSUB_OVERLAY" }, { frameId: 0 })
+        .then((response) => {
+          if (mounted) setOverlayActive(!!response?.playerId);
+        })
+        .catch(() => {
+          if (mounted) setOverlayActive(false);
+        });
+    refreshOverlay();
+    const timer = window.setInterval(refreshOverlay, 1000);
+    return () => {
+      mounted = false;
+      window.clearInterval(timer);
+    };
+  }, [active, tabId]);
+  const overlayTrack =
+    view === "translated" && translatedTrack ? translatedTrack : sourceTrack;
+  const overlayCues = buildOverlayCues(
+    overlayTrack,
+    view === "bilingual" ? translatedTrack : undefined,
+  );
+  const applyOverlay = async () => {
+    if (
+      tabId === null ||
+      !state?.origin ||
+      !playerId ||
+      !overlayCues ||
+      !canExport
+    )
+      return;
+    setOverlayPending(true);
+    try {
+      if (
+        !(await startVideoOverlay(
+          tabId,
+          state.origin,
+          playerId,
+          overlayCues,
+          "FrilSub",
+        ))
+      )
+        throw new Error("subtitleUnavailable");
+      setOverlayActive(true);
+      toast.success(message("overlayStarted"));
+    } catch (error) {
+      toast.error(localizedError(error));
+    } finally {
+      setOverlayPending(false);
+    }
+  };
+  const stopOverlay = async () => {
+    if (tabId === null) return;
+    await stopVideoOverlay(tabId);
+    setOverlayActive(false);
+  };
+
   return (
     <main className="popup">
       <header className="header">
@@ -816,6 +884,32 @@ export default function App() {
                 ))}
               </select>
             </label>
+          )}
+        </div>
+      )}
+      {active && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <Button
+            size="sm"
+            disabled={!playerId || !overlayCues || !canExport || overlayPending}
+            onClick={() => void applyOverlay()}
+          >
+            {message(overlayActive ? "updateOverlay" : "startOverlay")}
+          </Button>
+          {overlayActive && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void stopOverlay()}
+            >
+              {message("stopOverlay")}
+            </Button>
+          )}
+          {overlayActive && (
+            <span role="status">{message("overlayStarted")}</span>
+          )}
+          {!overlayCues && (
+            <span className="text-muted">{message("timingUnavailable")}</span>
           )}
         </div>
       )}

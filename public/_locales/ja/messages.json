@@ -205,5 +205,17 @@
   },
   "unsupportedPlayer": {
     "message": "ライブまたは長さ不明"
+  },
+  "startOverlay": {
+    "message": "動画に字幕を表示"
+  },
+  "updateOverlay": {
+    "message": "字幕を更新"
+  },
+  "stopOverlay": {
+    "message": "字幕表示を停止"
+  },
+  "overlayStarted": {
+    "message": "字幕を表示中"
   }
 }

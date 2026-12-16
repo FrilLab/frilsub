@@ -190,5 +190,20 @@
   },
   "timingUnavailable": {
     "message": "SRT/VTTには完全なタイムスタンプが必要です。"
+  },
+  "findOverlayPlayer": {
+    "message": "字幕表示用の動画を探す"
+  },
+  "noPlayer": {
+    "message": "メインページにアクセス可能な動画がありません。"
+  },
+  "videoPlayer": {
+    "message": "動画"
+  },
+  "selectPlayer": {
+    "message": "動画を選択"
+  },
+  "unsupportedPlayer": {
+    "message": "ライブまたは長さ不明"
   }
 }

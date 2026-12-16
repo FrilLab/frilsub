@@ -190,5 +190,20 @@
   },
   "timingUnavailable": {
     "message": "Timed formats require complete cue timing."
+  },
+  "findOverlayPlayer": {
+    "message": "Find video for overlay"
+  },
+  "noPlayer": {
+    "message": "No accessible video in the main page."
+  },
+  "videoPlayer": {
+    "message": "Video"
+  },
+  "selectPlayer": {
+    "message": "Select video"
+  },
+  "unsupportedPlayer": {
+    "message": "Live or unknown"
   }
 }

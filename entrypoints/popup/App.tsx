@@ -27,6 +27,7 @@ import {
   serializeSubtitleTrack,
   subtitleExportFilename,
 } from "../../lib/subtitles/serializer";
+import { findVideoPlayers, type VideoPlayer } from "../../lib/video/players";
 import type {
   SubtitleEntry,
   SubtitleExportFormat,
@@ -81,6 +82,10 @@ export default function App() {
     null,
   );
   const [detectingLanguage, setDetectingLanguage] = useState(false);
+  const [players, setPlayers] = useState<VideoPlayer[]>([]);
+  const [playerId, setPlayerId] = useState("");
+  const [playerPending, setPlayerPending] = useState(false);
+  const [playerSearched, setPlayerSearched] = useState(false);
   const [targetLanguage, setTargetLanguage] = useState("ko");
   const [view, setView] = useState<"original" | "translated" | "bilingual">(
     "original",
@@ -125,6 +130,9 @@ export default function App() {
     accessRevision.current += 1;
     clearSelection();
     setItems([]);
+    setPlayers([]);
+    setPlayerId("");
+    setPlayerSearched(false);
     setBusyId(null);
   }, [clearSelection]);
 
@@ -555,6 +563,27 @@ export default function App() {
     }
   };
 
+  const searchPlayers = async () => {
+    if (!state?.origin || tabId === null) return;
+    const revision = accessRevision.current;
+    setPlayerPending(true);
+    try {
+      // Permission prompt must originate from this explicit overlay action.
+      const granted = await chrome.permissions.request({
+        permissions: ["scripting"],
+      });
+      if (!granted) throw new Error("permissionDenied");
+      const found = await findVideoPlayers(tabId, state.origin);
+      if (revision !== accessRevision.current) return;
+      setPlayers(found);
+      setPlayerId(found.find((player) => player.duration !== null)?.id ?? "");
+      setPlayerSearched(true);
+    } catch (error) {
+      toast.error(localizedError(error));
+    } finally {
+      setPlayerPending(false);
+    }
+  };
   const active = !!(state?.enabled && state.allowed && state.granted);
   return (
     <main className="popup">
@@ -751,6 +780,45 @@ export default function App() {
           <span className="text-muted">{message("timingUnavailable")}</span>
         )}
       </div>
+      {active && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <Button
+            size="sm"
+            disabled={playerPending}
+            onClick={() => void searchPlayers()}
+          >
+            {message("findOverlayPlayer")}
+          </Button>
+          {playerSearched && players.length === 0 && (
+            <span role="status">{message("noPlayer")}</span>
+          )}
+          {players.length > 0 && (
+            <label className="flex items-center gap-1">
+              {message("videoPlayer")}
+              <select
+                className="rounded-md border border-border bg-background px-2 py-1"
+                value={playerId}
+                onChange={(event) => setPlayerId(event.target.value)}
+              >
+                <option value="">{message("selectPlayer")}</option>
+                {players.map((player, index) => (
+                  <option
+                    key={player.id}
+                    value={player.id}
+                    disabled={player.duration === null}
+                  >
+                    {index + 1}. {player.width}×{player.height} (
+                    {player.duration === null
+                      ? message("unsupportedPlayer")
+                      : Math.round(player.duration) + "s"}
+                    )
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+      )}
       <div className="character-count">
         {message(
           "characterCount",

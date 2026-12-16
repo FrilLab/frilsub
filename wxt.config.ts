@@ -12,7 +12,7 @@ export default defineConfig({
     minimum_chrome_version: "102",
     default_locale: "en",
     permissions: ["storage", "activeTab"],
-    optional_permissions: ["webRequest"],
+    optional_permissions: ["webRequest", "scripting"],
     optional_host_permissions: ["http://*/*", "https://*/*"],
     icons: {
       16: "/icon/16.png",

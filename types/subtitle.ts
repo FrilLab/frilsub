@@ -97,6 +97,12 @@ export type ExtensionMessage =
       tabId: number;
       revision: number;
     }
+  | {
+      type: "SYNC_TAB_PANEL_STATE";
+      tabId: number;
+      revision: number;
+      state: Record<string, unknown>;
+    }
   | { type: "STOP_DETECTION"; tabId: number }
   | {
       type: "BEGIN_ACTIVATION";
@@ -106,6 +112,22 @@ export type ExtensionMessage =
     }
   | { type: "FINISH_ACTIVATION"; tabId: number; id: string }
   | { type: "CANCEL_ACTIVATION"; tabId: number; id: string };
+
+export type PanelRuntimeMessage =
+  | { type: "PANEL_SET_VIEW"; view: "original" | "translated" }
+  | {
+      type: "PANEL_SET_LANGUAGES";
+      sourceLanguage: string;
+      targetLanguage: string;
+    }
+  | { type: "PANEL_SELECT_PLAYER"; playerId: string }
+  | { type: "PANEL_REQUEST_TRANSLATE" }
+  | { type: "PANEL_CLOSED_BY_USER" }
+  | { type: "PANEL_VIDEO_REPLACED" }
+  | {
+      type: "PANEL_SET_POSITION";
+      position: { xRatio: number; yRatio: number };
+    };
 
 export interface SubtitleContent {
   text: string;

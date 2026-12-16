@@ -1,24 +1,21 @@
-import { Copy, RotateCcw } from "lucide-react";
+import { Captions, Check, Download, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
-import { AudioPanel } from "../../components/audio-panel";
 import { CueEditor } from "../../components/cue-editor";
-import { GeneratedList } from "../../components/generated-list";
 import { SubtitleList } from "../../components/subtitle-list";
 import { SubtitlePreview } from "../../components/subtitle-preview";
+import { SubtitleToolbar } from "../../components/subtitle-toolbar";
 import { Button } from "../../components/ui/button";
 import { Separator } from "../../components/ui/separator";
+import { Spinner } from "../../components/ui/spinner";
 import { Switch } from "../../components/ui/switch";
 import { CAPTURE_ACCESS } from "../../lib/activation";
-import { normalizeLanguageTag } from "../../lib/ai/capability";
 import {
   areSameTranslationLanguage,
   DEFAULT_TARGET_LANGUAGE,
-  formatTranslationLanguageLabel,
   getSessionTargetLanguage,
   normalizeTranslationLanguageTag,
   saveSessionTargetLanguage,
-  TRANSLATION_CATALOG_LANGUAGES,
 } from "../../lib/ai/languages";
 import { detectSubtitleLanguage } from "../../lib/ai/subtitle-language";
 import {
@@ -29,20 +26,15 @@ import {
   resolveTranslationRoute,
   type TranslationRoutePlan,
 } from "../../lib/ai/translation-route";
-import type { CapabilityStatus } from "../../lib/ai/types";
 import {
   extractAudioFromBuffer,
-  extractAudioFromFile,
   releaseExtractedAudio,
 } from "../../lib/audio/extractor";
 import { fetchAudioResource } from "../../lib/audio/fetcher";
 import {
   editedTextExport,
-  getSessionMemo,
   MAX_DRAFT_LENGTH,
-  MAX_MEMO_LENGTH,
   type SubtitleDraft,
-  saveSessionMemo,
 } from "../../lib/editor";
 import { getDefaultLocalSttEngine } from "../../lib/stt/engine";
 import {
@@ -53,12 +45,8 @@ import {
   type GeneratedCacheIdentity,
   type GeneratedTranscriptRecord,
 } from "../../lib/stt/history";
+import { WHISPER_AUTO_LANGUAGE } from "../../lib/stt/languages";
 import {
-  formatWhisperLanguageLabel,
-  WHISPER_AUTO_LANGUAGE,
-} from "../../lib/stt/languages";
-import {
-  type ProgressiveJobMode,
   type ProgressiveJobSnapshot,
   runProgressiveSubtitleJob,
 } from "../../lib/stt/progressive-pipeline";
@@ -81,36 +69,46 @@ import {
   serializeSubtitleTrack,
   subtitleExportFilename,
 } from "../../lib/subtitles/serializer";
+import { assessTabMediaAvailability } from "../../lib/video/media-association";
 import {
-  buildOverlayCues,
+  getFloatingPanelStatus,
   isGeneratedSubtitleTrack,
-  overlayTrackLabel,
-  startVideoOverlay,
+  openOrUpdateFloatingPanel,
   stopVideoOverlay,
 } from "../../lib/video/overlay";
+import { buildFloatingPanelPayload } from "../../lib/video/panel-payload";
+import {
+  createEmptyTabPanelState,
+  findCachedTabTranslation,
+  getFloatingPanelPosition,
+  type PanelGenerationStatus,
+  type PanelTranslationStatus,
+  type SubtitleViewMode,
+  type TabPanelState,
+  upsertCachedTabTranslation,
+} from "../../lib/video/panel-state";
 import {
   findVideoPlayers,
   seekVideoPlayer,
+  selectPreferredVideoPlayer,
   type VideoPlayer,
 } from "../../lib/video/players";
 import type {
   AudioEntry,
-  AudioExtractionStage,
   AudioResourceSummary,
   ExtractedAudioSource,
 } from "../../types/audio";
+import type { LocalSttCapability } from "../../types/stt";
 import type {
-  BatchTranscriptionProgress,
-  LocalSttCapability,
-  LocalSttLanguageDetectionResult,
-} from "../../types/stt";
-import type {
+  CachedTranslationPayload,
   SubtitleEntry,
   SubtitleExportFormat,
   SubtitlePreviewContent,
+  SubtitleTrack,
 } from "../../types/subtitle";
 
 type Reply<T> = ({ ok: true } & T) | { ok: false; error?: string };
+
 type DetectionState = {
   enabled: boolean;
   allowed: boolean;
@@ -121,9 +119,12 @@ type DetectionState = {
   subtitles: SubtitleEntry[];
   audioResources?: AudioResourceSummary[];
   generatedTranscripts?: GeneratedTranscriptRecord[];
+  panelState?: TabPanelState | null;
 };
+
 const message = (key: string, substitution?: string) =>
   chrome.i18n.getMessage(key, substitution);
+
 const localizedError = (error: unknown) => {
   const key = error instanceof Error ? error.message : "";
   return message(
@@ -153,198 +154,341 @@ const localizedError = (error: unknown) => {
   );
 };
 
+function formatDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  const minutes = Math.floor(totalSec / 60);
+  const seconds = totalSec % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function buildCueSessionFromTracks(
+  originalTrack: SubtitleTrack,
+  activeTrack: SubtitleTrack,
+): CueEditorSession | null {
+  if (originalTrack.timing !== "timed" || activeTrack.timing !== "timed") {
+    return null;
+  }
+  let session = createCueEditorSession(originalTrack);
+  if (activeTrack !== originalTrack) {
+    for (const cue of activeTrack.cues) {
+      session = updateCueField(
+        session,
+        cue.id,
+        "startText",
+        formatEditableTimestamp(cue.startMs),
+      );
+      session = updateCueField(
+        session,
+        cue.id,
+        "endText",
+        formatEditableTimestamp(cue.endMs),
+      );
+      session = updateCueField(session, cue.id, "text", cue.text);
+    }
+  }
+  return session;
+}
+
 export default function App() {
   const [tabId, setTabId] = useState<number | null>(null);
+  const [state, setState] = useState<DetectionState | null>(null);
   const [items, setItems] = useState<SubtitleEntry[]>([]);
   const [audioItems, setAudioItems] = useState<AudioResourceSummary[]>([]);
   const [generatedRecords, setGeneratedRecords] = useState<
     GeneratedTranscriptRecord[]
   >([]);
+  const [selected, setSelected] = useState<string | null>(null);
   const [selectedGeneratedId, setSelectedGeneratedId] = useState<string | null>(
     null,
   );
-  const [extractedAudio, setExtractedAudio] =
-    useState<ExtractedAudioSource | null>(null);
-  const [extractingAudioId, setExtractingAudioId] = useState<string | null>(
-    null,
-  );
-  const [audioStage, setAudioStage] = useState<AudioExtractionStage | null>(
-    null,
-  );
-  const [sttLanguage, setSttLanguage] = useState<string>(WHISPER_AUTO_LANGUAGE);
-  const [sttDetectedLanguage, setSttDetectedLanguage] =
-    useState<LocalSttLanguageDetectionResult | null>(null);
-  const [transcribing, setTranscribing] = useState(false);
-  const [downloadingModel, setDownloadingModel] = useState(false);
-  const [sttCapability, setSttCapability] = useState<LocalSttCapability | null>(
-    null,
-  );
-  const [sttProgress, setSttProgress] =
-    useState<BatchTranscriptionProgress | null>(null);
-  const [progressiveSnapshot, setProgressiveSnapshot] =
-    useState<ProgressiveJobSnapshot | null>(null);
-  const [sttError, setSttError] = useState<string | null>(null);
-  const isWorkspaceTab = useMemo(() => {
-    const param = new URLSearchParams(window.location.search).get("tabId");
-    return param !== null && /^\d+$/.test(param);
-  }, []);
-  const audioJob = useRef<AbortController | null>(null);
-  const audioJobSourceRef = useRef<"detected-resource" | "local-file" | null>(
-    null,
-  );
-  const sttJob = useRef<AbortController | null>(null);
-  const extractedAudioRef = useRef<ExtractedAudioSource | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<SubtitleDraft | null>(null);
   const [cueSession, setCueSession] = useState<CueEditorSession | null>(null);
   const [editorMode, setEditorMode] = useState<"text" | "cues">("text");
-  const [memo, setMemo] = useState("");
-  const [memoReady, setMemoReady] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [state, setState] = useState<DetectionState | null>(null);
   const [permissionPending, setPermissionPending] = useState(false);
+
+  // Language & translation state (shared with floating panel)
   const [sourceLanguage, setSourceLanguage] = useState("");
-  const [languageStatus, setLanguageStatus] = useState<CapabilityStatus | null>(
-    null,
-  );
-  const [detectingLanguage, setDetectingLanguage] = useState(false);
-  const [players, setPlayers] = useState<VideoPlayer[]>([]);
-  const [playerId, setPlayerId] = useState("");
-  const [overlayActive, setOverlayActive] = useState(false);
-  const [overlayPending, setOverlayPending] = useState(false);
-  const [playerPending, setPlayerPending] = useState(false);
-  const [playerSearched, setPlayerSearched] = useState(false);
+  const [detectedSourceLanguage, setDetectedSourceLanguage] = useState("");
   const [targetLanguage, setTargetLanguage] = useState<string>(
     DEFAULT_TARGET_LANGUAGE,
   );
-  const [translationRoutePlan, setTranslationRoutePlan] =
-    useState<TranslationRoutePlan | null>(null);
-  const [view, setView] = useState<"original" | "translated" | "bilingual">(
-    "original",
-  );
+  const [view, setView] = useState<SubtitleViewMode>("original");
   const [translation, setTranslation] = useState<TranslationJobResult | null>(
     null,
   );
   const [translating, setTranslating] = useState(false);
-  const [translationStatus, setTranslationStatus] =
-    useState<CapabilityStatus | null>(null);
-  const [progress, setProgress] = useState("");
-  const [translationReusedFromCache, setTranslationReusedFromCache] =
-    useState(false);
-  const translationJob = useRef<AbortController | null>(null);
-  const resetTranslation = useCallback(() => {
-    translationJob.current?.abort();
-    translationJob.current = null;
-    setTranslation(null);
-    setTranslating(false);
-    setTranslationStatus(null);
-    setTranslationReusedFromCache(false);
-    setProgress("");
-    setView("original");
-  }, []);
-  const languageJob = useRef<AbortController | null>(null);
+  const [translationProgress, setTranslationProgress] = useState("");
+  const [pendingTranslationConsent, setPendingTranslationConsent] = useState<{
+    sourceLanguage: string;
+    targetLanguage: string;
+    plan: TranslationRoutePlan;
+  } | null>(null);
+  const [cachedTranslations, setCachedTranslations] = useState<
+    Readonly<Record<string, CachedTranslationPayload>>
+  >({});
+
+  // Video & floating panel state (shared with floating panel)
+  const [players, setPlayers] = useState<VideoPlayer[]>([]);
+  const [playerId, setPlayerId] = useState<string | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [panelPending, setPanelPending] = useState(false);
+  const [panelClosedEpoch, setPanelClosedEpoch] = useState(0);
+
+  // Contextual media generation state (internal Whisper pipeline)
+  const [selectedMediaId, setSelectedMediaId] = useState<string>("");
+  const [generating, setGenerating] = useState(false);
+  const [generationStatusText, setGenerationStatusText] = useState("");
+  const [sttCapability, setSttCapability] = useState<LocalSttCapability | null>(
+    null,
+  );
+  const [pendingSttModelConsent, setPendingSttModelConsent] =
+    useState<AudioResourceSummary | null>(null);
+
   const selectionRequestId = useRef(0);
   const accessRevision = useRef(0);
   const tabRevisionRef = useRef(0);
   const selectedRef = useRef<string | null>(null);
   const selectedGeneratedIdRef = useRef<string | null>(null);
-  const selectedGeneratedSourceRef = useRef<
-    "detected-resource" | "local-file" | null
-  >(null);
   const refreshRequestId = useRef(0);
+  const hydratedPanelRef = useRef(false);
+  const translationJob = useRef<AbortController | null>(null);
+  const generationJob = useRef<AbortController | null>(null);
+  const extractedAudioRef = useRef<ExtractedAudioSource | null>(null);
+  const panelOpenRef = useRef(panelOpen);
+  const panelClosedEpochRef = useRef(panelClosedEpoch);
+
+  useEffect(() => {
+    panelOpenRef.current = panelOpen;
+  }, [panelOpen]);
+
+  useEffect(() => {
+    panelClosedEpochRef.current = panelClosedEpoch;
+  }, [panelClosedEpoch]);
+
+  const active = !!(state?.enabled && state.allowed && state.granted);
+
+  const editorText = draft?.text ?? "";
+  const cueValidation = useMemo(
+    () => (cueSession ? validateCueEditorSession(cueSession) : null),
+    [cueSession],
+  );
+  const hasCueTimingErrors = Boolean(cueValidation?.hasErrors);
+  const isEdited = draft
+    ? cueSession
+      ? hasCueEdits(cueSession)
+      : draft.originalText !== undefined && draft.text !== draft.originalText
+    : false;
+  const generatedMeta =
+    draft?.track?.generated ?? draft?.originalTrack?.generated;
+  const isGenerated =
+    isGeneratedSubtitleTrack(draft?.track) ||
+    isGeneratedSubtitleTrack(draft?.originalTrack);
+
+  const sourceTrack: SubtitleTrack | null = useMemo(() => {
+    if (!draft) return null;
+    if (
+      draft.track &&
+      draft.track.plainText === draft.text &&
+      !hasCueTimingErrors
+    ) {
+      return draft.track;
+    }
+    return createUntimedSubtitleTrack({
+      id: draft.id,
+      text: draft.text,
+      origin: isGenerated ? "generated" : "detected",
+      ...(sourceLanguage || detectedSourceLanguage
+        ? { language: sourceLanguage || detectedSourceLanguage }
+        : {}),
+      ...(generatedMeta
+        ? {
+            generated: {
+              ...generatedMeta,
+              timingProvenance: "unavailable",
+            },
+          }
+        : {}),
+    });
+  }, [
+    detectedSourceLanguage,
+    draft,
+    generatedMeta,
+    hasCueTimingErrors,
+    isGenerated,
+    sourceLanguage,
+  ]);
+
+  const translatedTrack = translation?.track ?? null;
+  const displayText =
+    view === "translated" && translatedTrack
+      ? translatedTrack.plainText
+      : view === "translated"
+        ? ""
+        : editorText;
+
+  const selectedPlayer = useMemo(
+    () =>
+      players.find((p) => p.id === playerId) ??
+      selectPreferredVideoPlayer(players),
+    [playerId, players],
+  );
+
+  const mediaAvailability = useMemo(
+    () =>
+      assessTabMediaAvailability({
+        audioResources: audioItems,
+        selectedPlayer,
+      }),
+    [audioItems, selectedPlayer],
+  );
+
+  // Sync canonical state to background & floating panel
+  const syncSharedState = useCallback(
+    (overrides?: Partial<TabPanelState>) => {
+      if (tabId === null || !state?.origin) return;
+      const tStatus: PanelTranslationStatus = translating
+        ? {
+            state: "translating",
+            ...(translationProgress
+              ? { progressText: translationProgress }
+              : {}),
+          }
+        : translatedTrack
+          ? { state: "ready" }
+          : { state: "idle" };
+      const gStatus: PanelGenerationStatus = generating
+        ? {
+            state: "generating",
+            ...(generationStatusText
+              ? { progressText: generationStatusText }
+              : {}),
+          }
+        : { state: "idle" };
+      const nextState: TabPanelState = {
+        ...createEmptyTabPanelState(
+          tabId,
+          tabRevisionRef.current,
+          state.origin,
+          targetLanguage,
+        ),
+        selectedSourceKind: selectedGeneratedId
+          ? "generated"
+          : selected
+            ? "detected"
+            : null,
+        selectedSourceId: selectedGeneratedId ?? selected,
+        selectedFilename: draft?.filename ?? null,
+        originalTrack: sourceTrack,
+        translatedTrack,
+        translationRouteKind: translation?.routeKind ?? null,
+        translationFailedIds: translation?.failedIds ?? [],
+        cachedTranslations,
+        view,
+        sourceLanguage,
+        detectedSourceLanguage,
+        targetLanguage,
+        selectedPlayerId: playerId,
+        players,
+        panelOpen: panelOpenRef.current,
+        panelClosedEpoch: panelClosedEpochRef.current,
+        translationStatus: tStatus,
+        generationStatus: gStatus,
+        ...overrides,
+      };
+      void chrome.runtime
+        .sendMessage({
+          type: "SYNC_TAB_PANEL_STATE",
+          tabId,
+          revision: tabRevisionRef.current,
+          state: nextState,
+        })
+        .catch(() => undefined);
+    },
+    [
+      cachedTranslations,
+      detectedSourceLanguage,
+      draft?.filename,
+      generating,
+      generationStatusText,
+      playerId,
+      players,
+      selected,
+      selectedGeneratedId,
+      sourceLanguage,
+      sourceTrack,
+      state?.origin,
+      tabId,
+      targetLanguage,
+      translatedTrack,
+      translating,
+      translation?.failedIds,
+      translation?.routeKind,
+      translationProgress,
+      view,
+    ],
+  );
+
+  const resetTranslation = useCallback(() => {
+    translationJob.current?.abort();
+    translationJob.current = null;
+    setTranslation(null);
+    setTranslating(false);
+    setTranslationProgress("");
+    setPendingTranslationConsent(null);
+    setView("original");
+  }, []);
 
   const clearSelection = useCallback(() => {
     selectionRequestId.current += 1;
     selectedRef.current = null;
     selectedGeneratedIdRef.current = null;
-    selectedGeneratedSourceRef.current = null;
     setSelected(null);
     setSelectedGeneratedId(null);
     setDraft(null);
     setCueSession(null);
     setEditorMode("text");
     resetTranslation();
-    languageJob.current?.abort();
-    setSourceLanguage("");
-    setLanguageStatus(null);
-    setDetectingLanguage(false);
+    setDetectedSourceLanguage("");
     setLoading(false);
   }, [resetTranslation]);
 
-  const clearExtractedAudio = useCallback((onlyDetected = false) => {
-    // Cancel in-flight jobs independently of any previously completed result.
-    if (!onlyDetected || audioJobSourceRef.current === "detected-resource") {
-      audioJob.current?.abort();
-      audioJob.current = null;
-      audioJobSourceRef.current = null;
-      setExtractingAudioId(null);
-      setAudioStage(null);
-    }
-    const current = extractedAudioRef.current;
-    if (onlyDetected && current?.sourceType === "local-file") return;
-    if (!onlyDetected || current?.sourceType === "detected-resource") {
-      sttJob.current?.abort();
-      sttJob.current = null;
-      setTranscribing(false);
-      setDownloadingModel(false);
-      setSttCapability(null);
-      setSttProgress(null);
-      setProgressiveSnapshot(null);
-      setSttDetectedLanguage(null);
-      setSttError(null);
-    }
-    if (current) {
-      releaseExtractedAudio(current);
-      extractedAudioRef.current = null;
-      setExtractedAudio(null);
-    }
-  }, []);
-
-  const clearWebCapturePreview = useCallback(() => {
-    accessRevision.current += 1;
-    if (
-      selectedRef.current !== null ||
-      selectedGeneratedSourceRef.current === "detected-resource"
-    ) {
-      clearSelection();
-    }
-    clearExtractedAudio(true);
-    setItems([]);
-    setAudioItems([]);
-    setPlayers([]);
-    setPlayerId("");
-    setPlayerSearched(false);
-    setOverlayActive(false);
-    setBusyId(null);
-  }, [clearExtractedAudio, clearSelection]);
-
   const clearPreview = useCallback(() => {
     accessRevision.current += 1;
+    generationJob.current?.abort();
+    generationJob.current = null;
+    releaseExtractedAudio(extractedAudioRef.current);
+    extractedAudioRef.current = null;
+    setGenerating(false);
+    setGenerationStatusText("");
+    setPendingSttModelConsent(null);
     clearSelection();
-    clearExtractedAudio(true);
     setItems([]);
     setAudioItems([]);
     setGeneratedRecords([]);
+    setCachedTranslations({});
     setPlayers([]);
-    setPlayerId("");
-    setPlayerSearched(false);
-    setOverlayActive(false);
+    setPlayerId(null);
+    setPanelOpen(false);
     setBusyId(null);
-  }, [clearExtractedAudio, clearSelection]);
+  }, [clearSelection]);
 
+  // Cleanup on popup unmount: abort in-flight local jobs and zero raw PCM buffers,
+  // but NEVER close the floating subtitle panel when closing the popup!
+  useEffect(
+    () => () => {
+      translationJob.current?.abort();
+      generationJob.current?.abort();
+      releaseExtractedAudio(extractedAudioRef.current);
+      extractedAudioRef.current = null;
+    },
+    [],
+  );
+
+  // Load remembered target language preference
   useEffect(() => {
     let mounted = true;
-    void getSessionMemo()
-      .then((text) => {
-        if (mounted) setMemo(text);
-      })
-      .catch(() => {
-        if (mounted) toast.error(message("memoLoadFailed"));
-      })
-      .finally(() => {
-        if (mounted) setMemoReady(true);
-      });
     void getSessionTargetLanguage()
       .then((savedTarget) => {
         if (mounted) setTargetLanguage(savedTarget);
@@ -355,234 +499,7 @@ export default function App() {
     };
   }, []);
 
-  const changeText = (text: string) => {
-    if (loading || transcribing) return;
-    resetTranslation();
-    languageJob.current?.abort();
-    setDetectingLanguage(false);
-    setLanguageStatus(null);
-    setSourceLanguage("");
-    if (draft) {
-      const nextText = text.slice(0, MAX_DRAFT_LENGTH);
-      // Restore the original timed track if the user undoes back to exact original text.
-      if (
-        draft.originalTrack &&
-        draft.originalText !== undefined &&
-        nextText === draft.originalText
-      ) {
-        setDraft({
-          ...draft,
-          text: nextText,
-          track: draft.originalTrack,
-        });
-        setCueSession(
-          draft.originalTrack.timing === "timed"
-            ? createCueEditorSession(draft.originalTrack)
-            : null,
-        );
-        if (tabId !== null && selectedGeneratedId === draft.id) {
-          void (
-            chrome.runtime.sendMessage({
-              type: "UPDATE_GENERATED_EDIT",
-              tabId,
-              revision: tabRevisionRef.current,
-              id: draft.id,
-              editedTrack: null,
-            }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
-          )
-            .then((res) => {
-              if (res.ok) setGeneratedRecords(res.records);
-            })
-            .catch(() => undefined);
-        }
-        return;
-      }
-      // Editing plain text directly drops cue-level timing rather than inventing timestamps.
-      setCueSession(null);
-      const { track: _dropped, ...rest } = draft;
-      setDraft({
-        ...rest,
-        text: nextText,
-      });
-      if (tabId !== null && selectedGeneratedId === draft.id) {
-        const baseMeta = draft.originalTrack?.generated;
-        const editedUntimed = createUntimedSubtitleTrack({
-          id: draft.id,
-          text: nextText,
-          origin: "generated",
-          ...(draft.originalTrack?.language
-            ? { language: draft.originalTrack.language }
-            : {}),
-          ...(baseMeta
-            ? {
-                generated: {
-                  ...baseMeta,
-                  timingProvenance: "unavailable",
-                },
-              }
-            : {}),
-        });
-        void (
-          chrome.runtime.sendMessage({
-            type: "UPDATE_GENERATED_EDIT",
-            tabId,
-            revision: tabRevisionRef.current,
-            id: draft.id,
-            editedTrack: { ...editedUntimed, edited: true },
-          }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
-        )
-          .then((res) => {
-            if (res.ok) setGeneratedRecords(res.records);
-          })
-          .catch(() => undefined);
-      }
-      return;
-    }
-    if (!memoReady) return;
-    const next = text.slice(0, MAX_MEMO_LENGTH);
-    setMemo(next);
-    // Send immediately so closing the popup cannot cancel a debounce timer.
-    void saveSessionMemo(next).catch(() => {
-      toast.error(message("memoSaveFailed"));
-    });
-  };
-
-  const applyCueSession = (nextSession: CueEditorSession) => {
-    if (!draft) return;
-    resetTranslation();
-    setCueSession(nextSession);
-    const built = buildEditedTimedTrack(nextSession);
-    if (built.ok) {
-      setDraft({
-        ...draft,
-        text: built.track.plainText,
-        track: built.track,
-      });
-      if (tabId !== null && selectedGeneratedId === draft.id) {
-        void (
-          chrome.runtime.sendMessage({
-            type: "UPDATE_GENERATED_EDIT",
-            tabId,
-            revision: tabRevisionRef.current,
-            id: draft.id,
-            editedTrack: built.edited ? built.track : null,
-          }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
-        )
-          .then((res) => {
-            if (res.ok) setGeneratedRecords(res.records);
-          })
-          .catch(() => undefined);
-      }
-    } else {
-      const nextText = nextSession.cues
-        .map((cue) => cue.text.trim())
-        .filter(Boolean)
-        .join("\n");
-      setDraft({
-        ...draft,
-        text: nextText,
-      });
-    }
-  };
-
-  const changeCueField = (
-    cueId: string,
-    field: "startText" | "endText" | "text",
-    value: string,
-  ) => {
-    if (!cueSession || loading || transcribing) return;
-    applyCueSession(updateCueField(cueSession, cueId, field, value));
-  };
-
-  const handleRevertCue = (cueId: string) => {
-    if (!cueSession || loading || transcribing) return;
-    applyCueSession(revertCue(cueSession, cueId));
-  };
-
-  const handleRevertAll = () => {
-    if (!draft || loading || transcribing) return;
-    resetTranslation();
-    languageJob.current?.abort();
-    setDetectingLanguage(false);
-    setLanguageStatus(null);
-    const originalTrack = draft.originalTrack;
-    const restoredText = draft.originalText ?? draft.text;
-    const { track: _previous, ...rest } = draft;
-    setDraft({
-      ...rest,
-      text: restoredText,
-      ...(originalTrack ? { track: originalTrack } : {}),
-    });
-    if (cueSession) {
-      setCueSession(revertAllCues(cueSession));
-    } else if (originalTrack?.timing === "timed") {
-      setCueSession(createCueEditorSession(originalTrack));
-    } else {
-      setCueSession(null);
-      setEditorMode("text");
-    }
-    setSourceLanguage(
-      originalTrack?.language
-        ? (normalizeTranslationLanguageTag(originalTrack.language) ?? "")
-        : "",
-    );
-    if (tabId !== null && selectedGeneratedId === draft.id) {
-      void (
-        chrome.runtime.sendMessage({
-          type: "UPDATE_GENERATED_EDIT",
-          tabId,
-          revision: tabRevisionRef.current,
-          id: draft.id,
-          editedTrack: null,
-        }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
-      )
-        .then((res) => {
-          if (res.ok) setGeneratedRecords(res.records);
-        })
-        .catch(() => undefined);
-    }
-  };
-
-  const refresh = useCallback(
-    async (id: number) => {
-      const requestId = ++refreshRequestId.current;
-      const revision = accessRevision.current;
-      const response = (await chrome.runtime.sendMessage({
-        type: "GET_STATE",
-        tabId: id,
-      })) as Reply<DetectionState>;
-      if (
-        !response.ok ||
-        requestId !== refreshRequestId.current ||
-        revision !== accessRevision.current
-      )
-        return;
-      const nextGenerated = response.generatedTranscripts ?? [];
-      if (!response.enabled || !response.allowed || !response.granted) {
-        clearWebCapturePreview();
-      } else if (
-        selectedRef.current &&
-        !response.subtitles.some((item) => item.id === selectedRef.current)
-      ) {
-        clearSelection();
-      }
-      if (
-        selectedGeneratedIdRef.current &&
-        !nextGenerated.some(
-          (record) => record.id === selectedGeneratedIdRef.current,
-        )
-      ) {
-        clearSelection();
-      }
-      tabRevisionRef.current = response.tabRevision ?? 0;
-      setState(response);
-      setItems(response.subtitles);
-      setAudioItems(response.audioResources ?? []);
-      setGeneratedRecords(nextGenerated);
-    },
-    [clearSelection, clearWebCapturePreview],
-  );
-
+  // Resolve target tabId
   useEffect(() => {
     const rawParam = new URLSearchParams(window.location.search).get("tabId");
     if (rawParam && /^\d+$/.test(rawParam)) {
@@ -601,42 +518,163 @@ export default function App() {
       .catch(() => undefined);
   }, []);
 
+  // Passively inspect Whisper local readiness only when accessible media exists
   useEffect(() => {
-    if (!extractedAudio) return;
+    if (
+      items.length > 0 ||
+      (mediaAvailability.kind !== "accessible" &&
+        mediaAvailability.kind !== "ambiguous")
+    ) {
+      return;
+    }
     let mounted = true;
     void getDefaultLocalSttEngine()
-      .checkAvailability(sttLanguage)
-      .then((capability) => {
-        if (mounted) setSttCapability(capability);
+      .checkAvailability(sourceLanguage || WHISPER_AUTO_LANGUAGE)
+      .then((cap) => {
+        if (mounted) setSttCapability(cap);
       })
       .catch(() => undefined);
     return () => {
       mounted = false;
     };
-  }, [extractedAudio, sttLanguage]);
+  }, [items.length, mediaAvailability.kind, sourceLanguage]);
 
-  const targetLanguageRef = useRef(targetLanguage);
-  useEffect(() => {
-    targetLanguageRef.current = targetLanguage;
-  }, [targetLanguage]);
+  // Apply external panel state updates (hydration on popup reopen & live sync from floating panel)
+  const applyPanelStateSnapshot = useCallback(
+    (panelState: TabPanelState, isInitialHydration: boolean) => {
+      setPanelOpen(panelState.panelOpen);
+      setPanelClosedEpoch(panelState.panelClosedEpoch);
+      if (panelState.players.length > 0) {
+        setPlayers([...panelState.players]);
+      }
+      if (panelState.selectedPlayerId) {
+        setPlayerId(panelState.selectedPlayerId);
+      }
+      setView(panelState.view);
+      setSourceLanguage(panelState.sourceLanguage);
+      setDetectedSourceLanguage(panelState.detectedSourceLanguage);
+      if (panelState.targetLanguage) {
+        setTargetLanguage(panelState.targetLanguage);
+      }
+      setCachedTranslations(panelState.cachedTranslations ?? {});
 
-  useEffect(() => {
-    setTranslationRoutePlan(null);
-    if (!sourceLanguage || !targetLanguage) {
-      return;
-    }
-    let mounted = true;
-    void resolveTranslationRoute({ sourceLanguage, targetLanguage })
-      .then((plan) => {
-        if (mounted) setTranslationRoutePlan(plan);
-      })
-      .catch(() => {
-        if (mounted) setTranslationRoutePlan(null);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [sourceLanguage, targetLanguage]);
+      if (panelState.translatedTrack) {
+        setTranslation({
+          track: panelState.translatedTrack,
+          failedIds: [...panelState.translationFailedIds],
+          cancelled: false,
+          routeKind: panelState.translationRouteKind ?? "direct",
+        });
+      } else if (!translating) {
+        setTranslation(null);
+      }
+
+      if (
+        isInitialHydration &&
+        panelState.originalTrack &&
+        panelState.selectedSourceId
+      ) {
+        const track = panelState.originalTrack;
+        if (panelState.selectedSourceKind === "generated") {
+          selectedGeneratedIdRef.current = panelState.selectedSourceId;
+          setSelectedGeneratedId(panelState.selectedSourceId);
+          selectedRef.current = null;
+          setSelected(null);
+        } else {
+          selectedRef.current = panelState.selectedSourceId;
+          setSelected(panelState.selectedSourceId);
+          selectedGeneratedIdRef.current = null;
+          setSelectedGeneratedId(null);
+        }
+        setDraft({
+          id: panelState.selectedSourceId,
+          text: track.plainText,
+          originalText: track.plainText,
+          filename: panelState.selectedFilename ?? "subtitle.vtt",
+          track,
+          originalTrack: track,
+        });
+        setCueSession(
+          track.timing === "timed" ? createCueEditorSession(track) : null,
+        );
+      } else if (
+        !isInitialHydration &&
+        !panelState.originalTrack &&
+        !generating
+      ) {
+        // Video was replaced inside the page while popup was open.
+        if (selectedRef.current || selectedGeneratedIdRef.current) {
+          clearSelection();
+        }
+      }
+    },
+    [clearSelection, generating, translating],
+  );
+
+  const refresh = useCallback(
+    async (id: number) => {
+      const requestId = ++refreshRequestId.current;
+      const revision = accessRevision.current;
+      const response = (await chrome.runtime.sendMessage({
+        type: "GET_STATE",
+        tabId: id,
+      })) as Reply<DetectionState>;
+      if (
+        !response.ok ||
+        requestId !== refreshRequestId.current ||
+        revision !== accessRevision.current
+      )
+        return;
+
+      tabRevisionRef.current = response.tabRevision ?? 0;
+      setState(response);
+      setItems(response.subtitles);
+      setAudioItems(response.audioResources ?? []);
+      setGeneratedRecords(response.generatedTranscripts ?? []);
+
+      if (!response.enabled || !response.allowed || !response.granted) {
+        if (selectedRef.current !== null) clearSelection();
+      } else if (
+        selectedRef.current &&
+        !response.subtitles.some((item) => item.id === selectedRef.current)
+      ) {
+        clearSelection();
+      }
+
+      if (response.panelState) {
+        const isFirst = !hydratedPanelRef.current;
+        hydratedPanelRef.current = true;
+        applyPanelStateSnapshot(response.panelState, isFirst);
+      } else if (!hydratedPanelRef.current) {
+        hydratedPanelRef.current = true;
+        const liveStatus = await getFloatingPanelStatus(id);
+        setPanelOpen(liveStatus.open);
+        if (liveStatus.playerId) setPlayerId(liveStatus.playerId);
+      }
+
+      // Passively inspect video players ONLY if scripting permission was already granted.
+      if (response.origin) {
+        const hasScripting = await chrome.permissions
+          .contains({ permissions: ["scripting"] })
+          .catch(() => false);
+        if (hasScripting && requestId === refreshRequestId.current) {
+          const found = await findVideoPlayers(id, response.origin).catch(
+            () => null,
+          );
+          if (found && requestId === refreshRequestId.current) {
+            setPlayers(found);
+            const preferred = selectPreferredVideoPlayer(found);
+            setPlayerId((prev) =>
+              prev && found.some((p) => p.id === prev)
+                ? prev
+                : (preferred?.id ?? null),
+            );
+          }
+        }
+      }
+    },
+    [applyPanelStateSnapshot, clearSelection],
+  );
 
   useEffect(() => {
     if (tabId === null) return;
@@ -646,14 +684,27 @@ export default function App() {
       changes: Record<string, chrome.storage.StorageChange>,
       area: string,
     ) => {
+      if (area !== "session") return;
+      if (changes.detectionSettings) {
+        clearPreview();
+        update();
+        return;
+      }
+      if (changes[`panelState:${tabId}`]) {
+        const next = changes[`panelState:${tabId}`]?.newValue as
+          | TabPanelState
+          | undefined;
+        if (next) {
+          applyPanelStateSnapshot(next, false);
+        } else {
+          setPanelOpen(false);
+        }
+      }
       if (
-        area === "session" &&
-        (changes[`tab:${tabId}`] ||
-          changes[`audioTab:${tabId}`] ||
-          changes[`generatedTab:${tabId}`] ||
-          changes.detectionSettings)
+        changes[`tab:${tabId}`] ||
+        changes[`audioTab:${tabId}`] ||
+        changes[`generatedTab:${tabId}`]
       ) {
-        if (changes.detectionSettings) clearPreview();
         update();
       }
     };
@@ -662,11 +713,13 @@ export default function App() {
       change: { status?: string; url?: string },
     ) => {
       if (id !== tabId || (change.status !== "loading" && !change.url)) return;
+      hydratedPanelRef.current = false;
       clearPreview();
       update();
     };
     const onAdded = update;
     const onRemoved = () => {
+      hydratedPanelRef.current = false;
       clearPreview();
       onAdded();
     };
@@ -680,7 +733,13 @@ export default function App() {
       chrome.permissions.onAdded.removeListener(onAdded);
       chrome.permissions.onRemoved.removeListener(onRemoved);
     };
-  }, [clearPreview, refresh, tabId]);
+  }, [applyPanelStateSnapshot, clearPreview, refresh, tabId]);
+
+  // Keep shared tab state + floating panel updated whenever canonical state changes
+  useEffect(() => {
+    if (!hydratedPanelRef.current || tabId === null || !state?.origin) return;
+    syncSharedState();
+  }, [syncSharedState, state?.origin, tabId]);
 
   const toggleDetection = async (enabled: boolean) => {
     if (tabId === null || !state) return;
@@ -690,8 +749,6 @@ export default function App() {
     try {
       if (enabled) {
         if (!state.origin) throw new Error("permissionUnavailable");
-        // Send the intent before opening the native prompt. Do not await
-        // before permissions.request: it needs the original click gesture.
         const intent = chrome.runtime.sendMessage({
           type: "BEGIN_ACTIVATION",
           tabId,
@@ -730,10 +787,99 @@ export default function App() {
     }
   };
 
+  // Independent floating panel header toggle
+  const toggleFloatingPanel = async () => {
+    if (tabId === null || !state?.origin || panelPending) return;
+    setPanelPending(true);
+    try {
+      if (panelOpen) {
+        await stopVideoOverlay(tabId);
+        const nextEpoch = panelClosedEpochRef.current + 1;
+        panelOpenRef.current = false;
+        panelClosedEpochRef.current = nextEpoch;
+        setPanelOpen(false);
+        setPanelClosedEpoch(nextEpoch);
+        syncSharedState({ panelOpen: false, panelClosedEpoch: nextEpoch });
+        return;
+      }
+
+      // Request optional scripting permission ONLY on explicit floating panel activation.
+      const granted = await chrome.permissions.request({
+        permissions: ["scripting"],
+      });
+      if (!granted) throw new Error("permissionDenied");
+
+      const foundPlayers = await findVideoPlayers(tabId, state.origin);
+      setPlayers(foundPlayers);
+      const chosen =
+        foundPlayers.find((p) => p.id === playerId) ??
+        selectPreferredVideoPlayer(foundPlayers);
+      const nextPlayerId = chosen?.id ?? null;
+      setPlayerId(nextPlayerId);
+
+      const position = await getFloatingPanelPosition();
+      const nextEpoch = panelClosedEpochRef.current;
+      const nextShared: TabPanelState = {
+        ...createEmptyTabPanelState(
+          tabId,
+          tabRevisionRef.current,
+          state.origin,
+          targetLanguage,
+        ),
+        selectedSourceKind: selectedGeneratedId
+          ? "generated"
+          : selected
+            ? "detected"
+            : null,
+        selectedSourceId: selectedGeneratedId ?? selected,
+        selectedFilename: draft?.filename ?? null,
+        originalTrack: sourceTrack,
+        translatedTrack,
+        translationRouteKind: translation?.routeKind ?? null,
+        translationFailedIds: translation?.failedIds ?? [],
+        cachedTranslations,
+        view,
+        sourceLanguage,
+        detectedSourceLanguage,
+        targetLanguage,
+        selectedPlayerId: nextPlayerId,
+        players: foundPlayers,
+        panelOpen: true,
+        panelClosedEpoch: nextEpoch,
+        translationStatus: translating
+          ? { state: "translating", progressText: translationProgress }
+          : translatedTrack
+            ? { state: "ready" }
+            : { state: "idle" },
+        generationStatus: generating
+          ? { state: "generating", progressText: generationStatusText }
+          : { state: "idle" },
+      };
+
+      const mounted = await openOrUpdateFloatingPanel(
+        tabId,
+        buildFloatingPanelPayload(nextShared, position),
+      );
+      if (!mounted) throw new Error("subtitleUnavailable");
+
+      panelOpenRef.current = true;
+      setPanelOpen(true);
+      syncSharedState({
+        panelOpen: true,
+        panelClosedEpoch: nextEpoch,
+        players: foundPlayers,
+        selectedPlayerId: nextPlayerId,
+      });
+    } catch (error) {
+      toast.error(localizedError(error));
+    } finally {
+      setPanelPending(false);
+    }
+  };
+
   const fetchEntry = async (
     entry: SubtitleEntry,
   ): Promise<SubtitlePreviewContent> => {
-    // Background checks both previously granted origins; no extra prompt here.
     const response = (await chrome.runtime.sendMessage({
       type: "GET_CONTENT",
       tabId,
@@ -751,45 +897,55 @@ export default function App() {
     const requestId = ++selectionRequestId.current;
     selectedRef.current = entry.id;
     selectedGeneratedIdRef.current = null;
-    selectedGeneratedSourceRef.current = null;
     setSelected(entry.id);
     setSelectedGeneratedId(null);
     resetTranslation();
-    languageJob.current?.abort();
-    setDetectingLanguage(false);
-    setLanguageStatus(null);
-    setSourceLanguage("");
+    setDetectedSourceLanguage("");
     setDraft(null);
     setCueSession(null);
     setEditorMode("text");
     setLoading(true);
     try {
       const fetched = await fetchEntry(entry);
-      if (requestId === selectionRequestId.current) {
-        const parsed = fetched.extractedText;
-        if (parsed === null) {
-          clearSelection();
-          toast.error(message("parseUnavailable"));
-        } else {
-          setDraft({
-            id: entry.id,
-            text: parsed,
-            originalText: parsed,
-            filename: fetched.filename,
-            ...(fetched.track
-              ? { track: fetched.track, originalTrack: fetched.track }
-              : {}),
+      if (requestId !== selectionRequestId.current) return;
+      const parsed = fetched.extractedText;
+      if (parsed === null) {
+        clearSelection();
+        toast.error(message("parseUnavailable"));
+        return;
+      }
+      const track = fetched.track;
+      setDraft({
+        id: entry.id,
+        text: parsed,
+        originalText: parsed,
+        filename: fetched.filename,
+        ...(track ? { track, originalTrack: track } : {}),
+      });
+      setCueSession(
+        track?.timing === "timed" ? createCueEditorSession(track) : null,
+      );
+      const trackLang = track?.language
+        ? (normalizeTranslationLanguageTag(track.language) ?? "")
+        : "";
+      setDetectedSourceLanguage(trackLang);
+
+      // Reuse cached translation for this detected subtitle + target language if valid.
+      if (track) {
+        const cached = findCachedTabTranslation(
+          { cachedTranslations },
+          entry.id,
+          track,
+          targetLanguage,
+          sourceLanguage || trackLang,
+        );
+        if (cached && cached.status === "complete") {
+          setTranslation({
+            track: cached.translatedTrack,
+            failedIds: cached.failedIds,
+            cancelled: false,
+            routeKind: cached.routeKind,
           });
-          if (fetched.track?.timing === "timed") {
-            setCueSession(createCueEditorSession(fetched.track));
-          } else {
-            setCueSession(null);
-          }
-          setSourceLanguage(
-            fetched.track?.language
-              ? (normalizeTranslationLanguageTag(fetched.track.language) ?? "")
-              : "",
-          );
         }
       }
     } catch (error) {
@@ -799,6 +955,747 @@ export default function App() {
       }
     } finally {
       if (requestId === selectionRequestId.current) setLoading(false);
+    }
+  };
+
+  const selectGeneratedRecord = (record: GeneratedTranscriptRecord) => {
+    if (selectedGeneratedIdRef.current === record.id) {
+      clearSelection();
+      return;
+    }
+    selectionRequestId.current += 1;
+    setLoading(false);
+    selectedRef.current = null;
+    setSelected(null);
+    selectedGeneratedIdRef.current = record.id;
+    setSelectedGeneratedId(record.id);
+    resetTranslation();
+    const activeTrack = record.editedTrack ?? record.recognizedTrack;
+    setDraft({
+      id: record.id,
+      text: activeTrack.plainText,
+      originalText: record.recognizedTrack.plainText,
+      filename: record.filename,
+      track: activeTrack,
+      originalTrack: record.recognizedTrack,
+    });
+    setCueSession(
+      buildCueSessionFromTracks(record.recognizedTrack, activeTrack),
+    );
+    setEditorMode("text");
+    const recLang = record.recognizedTrack.language
+      ? (normalizeTranslationLanguageTag(record.recognizedTrack.language) ?? "")
+      : "";
+    setDetectedSourceLanguage(recLang);
+
+    const cached =
+      findMatchingCachedTranslation(
+        record,
+        activeTrack,
+        targetLanguage,
+        sourceLanguage || recLang,
+      ) ??
+      findCachedTabTranslation(
+        { cachedTranslations },
+        record.id,
+        activeTrack,
+        targetLanguage,
+        sourceLanguage || recLang,
+      );
+    if (cached && cached.status === "complete") {
+      setTranslation({
+        track: cached.translatedTrack,
+        failedIds: cached.failedIds,
+        cancelled: false,
+        routeKind: cached.routeKind,
+      });
+    }
+  };
+
+  const changeText = (text: string) => {
+    if (loading || generating || !draft) return;
+    resetTranslation();
+    const nextText = text.slice(0, MAX_DRAFT_LENGTH);
+    if (
+      draft.originalTrack &&
+      draft.originalText !== undefined &&
+      nextText === draft.originalText
+    ) {
+      setDraft({ ...draft, text: nextText, track: draft.originalTrack });
+      setCueSession(
+        draft.originalTrack.timing === "timed"
+          ? createCueEditorSession(draft.originalTrack)
+          : null,
+      );
+      if (tabId !== null && selectedGeneratedId === draft.id) {
+        void (
+          chrome.runtime.sendMessage({
+            type: "UPDATE_GENERATED_EDIT",
+            tabId,
+            revision: tabRevisionRef.current,
+            id: draft.id,
+            editedTrack: null,
+          }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
+        )
+          .then((res) => {
+            if (res.ok) setGeneratedRecords(res.records);
+          })
+          .catch(() => undefined);
+      }
+      return;
+    }
+
+    setCueSession(null);
+    setEditorMode("text");
+    const { track: _dropped, ...rest } = draft;
+    setDraft({ ...rest, text: nextText });
+    if (tabId !== null && selectedGeneratedId === draft.id) {
+      const baseMeta = draft.originalTrack?.generated;
+      const editedUntimed = createUntimedSubtitleTrack({
+        id: draft.id,
+        text: nextText,
+        origin: "generated",
+        ...(draft.originalTrack?.language
+          ? { language: draft.originalTrack.language }
+          : {}),
+        ...(baseMeta
+          ? { generated: { ...baseMeta, timingProvenance: "unavailable" } }
+          : {}),
+      });
+      void (
+        chrome.runtime.sendMessage({
+          type: "UPDATE_GENERATED_EDIT",
+          tabId,
+          revision: tabRevisionRef.current,
+          id: draft.id,
+          editedTrack: { ...editedUntimed, edited: true },
+        }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
+      )
+        .then((res) => {
+          if (res.ok) setGeneratedRecords(res.records);
+        })
+        .catch(() => undefined);
+    }
+  };
+
+  const applyCueSession = (nextSession: CueEditorSession) => {
+    if (!draft) return;
+    resetTranslation();
+    setCueSession(nextSession);
+    const built = buildEditedTimedTrack(nextSession);
+    if (built.ok) {
+      setDraft({ ...draft, text: built.track.plainText, track: built.track });
+      if (tabId !== null && selectedGeneratedId === draft.id) {
+        void (
+          chrome.runtime.sendMessage({
+            type: "UPDATE_GENERATED_EDIT",
+            tabId,
+            revision: tabRevisionRef.current,
+            id: draft.id,
+            editedTrack: built.edited ? built.track : null,
+          }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
+        )
+          .then((res) => {
+            if (res.ok) setGeneratedRecords(res.records);
+          })
+          .catch(() => undefined);
+      }
+    } else {
+      const nextText = nextSession.cues
+        .map((cue) => cue.text.trim())
+        .filter(Boolean)
+        .join("\n");
+      setDraft({ ...draft, text: nextText });
+    }
+  };
+
+  const handleRevertAll = () => {
+    if (!draft || loading || generating) return;
+    resetTranslation();
+    const originalTrack = draft.originalTrack;
+    const restoredText = draft.originalText ?? draft.text;
+    const { track: _prev, ...rest } = draft;
+    setDraft({
+      ...rest,
+      text: restoredText,
+      ...(originalTrack ? { track: originalTrack } : {}),
+    });
+    if (cueSession) {
+      setCueSession(revertAllCues(cueSession));
+    } else if (originalTrack?.timing === "timed") {
+      setCueSession(createCueEditorSession(originalTrack));
+    } else {
+      setCueSession(null);
+      setEditorMode("text");
+    }
+    if (tabId !== null && selectedGeneratedId === draft.id) {
+      void (
+        chrome.runtime.sendMessage({
+          type: "UPDATE_GENERATED_EDIT",
+          tabId,
+          revision: tabRevisionRef.current,
+          id: draft.id,
+          editedTrack: null,
+        }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
+      )
+        .then((res) => {
+          if (res.ok) setGeneratedRecords(res.records);
+        })
+        .catch(() => undefined);
+    }
+  };
+
+  // Language change handlers — changing target language NEVER reruns STT and reuses valid cache.
+  const handleChangeSourceLanguage = (nextSource: string) => {
+    setSourceLanguage(nextSource);
+    setPendingTranslationConsent(null);
+    resetTranslation();
+  };
+
+  const handleChangeTargetLanguage = (nextTarget: string) => {
+    setTargetLanguage(nextTarget);
+    setPendingTranslationConsent(null);
+    void saveSessionTargetLanguage(nextTarget);
+
+    const activeSourceId = selectedGeneratedId ?? selected;
+    const effectiveSrc =
+      sourceLanguage || detectedSourceLanguage || sourceTrack?.language || "";
+    if (activeSourceId && sourceTrack) {
+      let cached = findCachedTabTranslation(
+        { cachedTranslations },
+        activeSourceId,
+        sourceTrack,
+        nextTarget,
+        effectiveSrc,
+      );
+      if (!cached && selectedGeneratedId) {
+        const record = generatedRecords.find(
+          (r) => r.id === selectedGeneratedId,
+        );
+        if (record) {
+          cached = findMatchingCachedTranslation(
+            record,
+            sourceTrack,
+            nextTarget,
+            effectiveSrc,
+          );
+        }
+      }
+      if (cached && cached.status === "complete") {
+        translationJob.current?.abort();
+        translationJob.current = null;
+        setTranslating(false);
+        setTranslationProgress("");
+        setTranslation({
+          track: cached.translatedTrack,
+          failedIds: cached.failedIds,
+          cancelled: false,
+          routeKind: cached.routeKind,
+        });
+        setView("translated");
+        return;
+      }
+    }
+    resetTranslation();
+  };
+
+  // Unified local translation workflow (auto-detects source if unknown, enforces download consent, reuses cache)
+  const startTranslation = useCallback(
+    async (options?: {
+      allowDownload?: boolean;
+      plan?: TranslationRoutePlan;
+    }) => {
+      if (!sourceTrack || !editorText.trim() || hasCueTimingErrors) return;
+      const activeSourceId = selectedGeneratedId ?? selected;
+
+      translationJob.current?.abort();
+      const controller = new AbortController();
+      translationJob.current = controller;
+      setTranslating(true);
+      setTranslationProgress("");
+      setPendingTranslationConsent(null);
+
+      try {
+        // 1. Determine source language automatically when Source is Auto ("").
+        let resolvedSource =
+          sourceLanguage ||
+          detectedSourceLanguage ||
+          sourceTrack.language ||
+          "";
+        if (!resolvedSource) {
+          setTranslationProgress(message("detectingLanguage"));
+          const detected = await detectSubtitleLanguage(editorText, {
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted) return;
+          if (!detected) {
+            toast.error(message("languageUndetermined"));
+            return;
+          }
+          resolvedSource = detected;
+          setDetectedSourceLanguage(detected);
+        }
+
+        if (areSameTranslationLanguage(resolvedSource, targetLanguage)) {
+          toast.info(message("translationRouteSameLanguage"));
+          return;
+        }
+
+        // 2. Reuse valid session cache before invoking Chrome Translator.
+        if (activeSourceId) {
+          let cached = findCachedTabTranslation(
+            { cachedTranslations },
+            activeSourceId,
+            sourceTrack,
+            targetLanguage,
+            resolvedSource,
+          );
+          if (!cached && selectedGeneratedId) {
+            const record = generatedRecords.find(
+              (r) => r.id === selectedGeneratedId,
+            );
+            if (record) {
+              cached = findMatchingCachedTranslation(
+                record,
+                sourceTrack,
+                targetLanguage,
+                resolvedSource,
+              );
+            }
+          }
+          if (cached && cached.status === "complete") {
+            setTranslation({
+              track: cached.translatedTrack,
+              failedIds: cached.failedIds,
+              cancelled: false,
+              routeKind: cached.routeKind,
+            });
+            setView("translated");
+            return;
+          }
+        }
+
+        // 3. Resolve direct-first / English-pivot route and require explicit consent for model download.
+        const plan =
+          options?.plan ??
+          (await resolveTranslationRoute({
+            sourceLanguage: resolvedSource,
+            targetLanguage,
+          }));
+        if (controller.signal.aborted) return;
+
+        if (plan.kind !== "direct" && plan.kind !== "pivot-en") {
+          toast.error(message("translationRouteUnavailable"));
+          return;
+        }
+
+        if (plan.requiresDownload && !options?.allowDownload) {
+          setPendingTranslationConsent({
+            sourceLanguage: resolvedSource,
+            targetLanguage,
+            plan,
+          });
+          return;
+        }
+
+        // 4. Execute local translation.
+        const result = await translateSubtitleTrack(
+          sourceTrack,
+          { sourceLanguage: resolvedSource, targetLanguage },
+          {
+            signal: controller.signal,
+            routePlan: plan,
+            allowDownload: Boolean(options?.allowDownload),
+            onStateChange: (status) => {
+              if (translationJob.current !== controller) return;
+              if (status.state === "downloading") {
+                const pct =
+                  status.progress !== undefined
+                    ? ` ${Math.round(status.progress * 100)}%`
+                    : "";
+                setTranslationProgress(
+                  `${message("aiState_downloading")}${pct}`,
+                );
+              }
+            },
+            onProgress: (done, total) => {
+              if (translationJob.current === controller) {
+                setTranslationProgress(`${done}/${total}`);
+              }
+            },
+          },
+        );
+
+        if (
+          translationJob.current !== controller ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
+
+        setTranslation(result);
+        setView("translated");
+
+        // Cache in tab session state (for both detected & generated tracks)
+        if (activeSourceId) {
+          const rev = computeTrackContentRevision(sourceTrack);
+          const lastEndMs =
+            result.track.timing === "timed"
+              ? result.track.cues.reduce(
+                  (max, cue) => Math.max(max, cue.endMs ?? cue.startMs),
+                  0,
+                )
+              : 0;
+          const entry: CachedTranslationPayload = {
+            sourceTrackRevision: rev,
+            sourceLanguage: result.track.sourceLanguage ?? resolvedSource,
+            targetLanguage: result.track.language ?? targetLanguage,
+            routeKind: result.routeKind,
+            status:
+              result.cancelled || result.failedIds.length > 0
+                ? "partial"
+                : "complete",
+            coveredThroughMs: lastEndMs,
+            failedIds: result.failedIds,
+            translatedTrack: result.track,
+            ...(result.intermediateEnglishTrack
+              ? { intermediateEnglishTrack: result.intermediateEnglishTrack }
+              : {}),
+            updatedAt: Date.now(),
+          };
+          setCachedTranslations((prev) =>
+            upsertCachedTabTranslation(
+              prev,
+              activeSourceId,
+              sourceTrack,
+              entry,
+            ),
+          );
+          if (tabId !== null && selectedGeneratedId) {
+            void (
+              chrome.runtime.sendMessage({
+                type: "SAVE_GENERATED_TRANSLATION",
+                tabId,
+                revision: tabRevisionRef.current,
+                id: selectedGeneratedId,
+                entry,
+              }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
+            )
+              .then((res) => {
+                if (res.ok) setGeneratedRecords(res.records);
+              })
+              .catch(() => undefined);
+          }
+        }
+        if (result.failedIds.length > 0) {
+          toast.error(
+            message("translationPartial", String(result.failedIds.length)),
+          );
+        }
+      } catch {
+        if (
+          translationJob.current === controller &&
+          !controller.signal.aborted
+        ) {
+          toast.error(message("translationFailed"));
+        }
+      } finally {
+        if (translationJob.current === controller) {
+          translationJob.current = null;
+          setTranslating(false);
+          setTranslationProgress("");
+        }
+      }
+    },
+    [
+      cachedTranslations,
+      detectedSourceLanguage,
+      editorText,
+      generatedRecords,
+      hasCueTimingErrors,
+      selected,
+      selectedGeneratedId,
+      sourceLanguage,
+      sourceTrack,
+      tabId,
+      targetLanguage,
+    ],
+  );
+
+  // Listen for floating panel translate triggers forwarded from background while popup is open
+  useEffect(() => {
+    if (tabId === null) return;
+    const onRuntimeMessage = (
+      msg: unknown,
+      sender: chrome.runtime.MessageSender,
+      sendResponse: (response: unknown) => void,
+    ) => {
+      if (sender.id !== chrome.runtime.id || typeof msg !== "object" || !msg) {
+        return;
+      }
+      const typed = msg as { type?: string; tabId?: number };
+      if (typed.type === "EXECUTE_PANEL_TRANSLATE" && typed.tabId === tabId) {
+        if (sourceTrack && editorText.trim()) {
+          void startTranslation();
+          sendResponse({ ok: true });
+          return true;
+        }
+        sendResponse({ ok: false });
+      }
+    };
+    chrome.runtime.onMessage.addListener(onRuntimeMessage);
+    return () => {
+      chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+    };
+  }, [editorText, sourceTrack, startTranslation, tabId]);
+
+  // Unified recorded-media subtitle generation (fetch + decode + progressive Whisper STT in one user action)
+  const generateSubtitlesFromResource = async (
+    resource: AudioResourceSummary,
+    options?: { allowModelDownload?: boolean },
+  ) => {
+    if (tabId === null) return;
+    const engine = getDefaultLocalSttEngine();
+    const sttLang = sourceLanguage || WHISPER_AUTO_LANGUAGE;
+    const cap = await engine.checkAvailability(sttLang);
+    setSttCapability(cap);
+
+    if (
+      (cap.state === "downloadable" || cap.state === "failure") &&
+      !options?.allowModelDownload
+    ) {
+      setPendingSttModelConsent(resource);
+      return;
+    }
+    if (cap.state === "unsupported" || cap.state === "unavailable") {
+      toast.error(message("sttUnavailable"));
+      return;
+    }
+
+    setPendingSttModelConsent(null);
+    generationJob.current?.abort();
+    const controller = new AbortController();
+    generationJob.current = controller;
+    const revision = accessRevision.current;
+    setGenerating(true);
+    setGenerationStatusText(message("generatingSubtitles"));
+    resetTranslation();
+
+    try {
+      // 1. Download Whisper model ONLY if explicitly consented.
+      if (cap.state !== "ready" && engine.downloadModel) {
+        const downloaded = await engine.downloadModel({
+          signal: controller.signal,
+          onStateChange: (nextCap) => {
+            if (generationJob.current !== controller) return;
+            setSttCapability(nextCap);
+            if (nextCap.state === "downloading") {
+              setGenerationStatusText(
+                `${message("aiState_downloading")} ${Math.round((nextCap.progress ?? 0) * 100)}%`,
+              );
+            }
+          },
+        });
+        if (controller.signal.aborted) return;
+        setSttCapability(downloaded);
+        if (downloaded.state !== "ready") {
+          toast.error(
+            downloaded.reasonCode === "model_integrity_failed"
+              ? message("sttIntegrityFailed")
+              : message("sttFailed"),
+          );
+          return;
+        }
+      }
+
+      // 2. Authorize & fetch recorded media buffer locally.
+      setGenerationStatusText(message("audioStage_fetching"));
+      const auth = (await chrome.runtime.sendMessage({
+        type: "AUTHORIZE_AUDIO_FETCH",
+        tabId,
+        id: resource.id,
+      })) as Reply<{ resource: AudioEntry }>;
+      if (!auth.ok) throw new Error(auth.error ?? "audioUnavailable");
+      if (controller.signal.aborted || revision !== accessRevision.current) {
+        return;
+      }
+
+      const fetched = await fetchAudioResource(
+        auth.resource.url,
+        controller.signal,
+      );
+      if (controller.signal.aborted || revision !== accessRevision.current) {
+        return;
+      }
+
+      // 3. Offline audio decode + silence-aware segmentation.
+      const extracted = await extractAudioFromBuffer(
+        fetched.buffer,
+        {
+          id: auth.resource.id,
+          sourceType: "detected-resource",
+          name: auth.resource.name,
+          format: auth.resource.format,
+          kind: auth.resource.kind,
+          ...(auth.resource.pageOrigin
+            ? { pageOrigin: auth.resource.pageOrigin }
+            : {}),
+          timelineOffsetMs: auth.resource.timelineOffsetMs,
+        },
+        {
+          signal: controller.signal,
+          onStage: (stage) => {
+            if (generationJob.current === controller) {
+              setGenerationStatusText(message(`audioStage_${stage}`));
+            }
+          },
+        },
+      );
+      if (controller.signal.aborted || revision !== accessRevision.current) {
+        releaseExtractedAudio(extracted);
+        return;
+      }
+      releaseExtractedAudio(extractedAudioRef.current);
+      extractedAudioRef.current = extracted;
+
+      // 4. Session cache reuse check (avoid redundant transcription).
+      const fingerprint = computeAudioFingerprint(extracted);
+      const cachedMatch = fingerprint
+        ? findMatchingGeneratedCache(generatedRecords, {
+            sourceType: extracted.sourceType,
+            pageOrigin: extracted.pageOrigin,
+            audioFingerprint: fingerprint,
+            durationMs: extracted.durationMs,
+            timelineOffsetMs: extracted.timelineOffsetMs,
+            modelRevision: WHISPER_BASE_Q8_REVISION,
+            requestedLanguage: sttLang,
+          })
+        : null;
+
+      if (cachedMatch && cachedMatch.status !== "partial") {
+        selectGeneratedRecord(cachedMatch);
+        return;
+      }
+
+      // 5. Progressive transcription with live UI + floating panel cue updates.
+      const generatedFilename = `${extracted.name}.vtt`;
+      const resumePartial =
+        cachedMatch?.status === "partial" &&
+        cachedMatch.recognizedTrack.timing === "timed" &&
+        Array.isArray(cachedMatch.completedChunkIndices) &&
+        cachedMatch.completedChunkIndices.length > 0
+          ? cachedMatch
+          : null;
+
+      const applySnap = (snap: ProgressiveJobSnapshot) => {
+        if (generationJob.current !== controller) return;
+        setGenerationStatusText(
+          `${message("generatingSubtitles")} ${formatDuration(snap.generatedThroughMs)} / ${formatDuration(snap.totalDurationMs)}`,
+        );
+        if (!snap.originalTrack) return;
+        selectedRef.current = null;
+        setSelected(null);
+        selectedGeneratedIdRef.current = snap.originalTrack.id;
+        setSelectedGeneratedId(snap.originalTrack.id);
+        setDraft({
+          id: snap.originalTrack.id,
+          text: snap.originalTrack.plainText,
+          originalText: snap.originalTrack.plainText,
+          filename: generatedFilename,
+          track: snap.originalTrack,
+          originalTrack: snap.originalTrack,
+        });
+        setCueSession(
+          snap.originalTrack.timing === "timed"
+            ? createCueEditorSession(snap.originalTrack)
+            : null,
+        );
+        if (snap.outputLanguage) {
+          setDetectedSourceLanguage(snap.outputLanguage);
+        }
+      };
+
+      const result = await runProgressiveSubtitleJob(extracted, {
+        mode: "generate-only",
+        sourceLanguage: sttLang,
+        ...(resumePartial && resumePartial.recognizedTrack.timing === "timed"
+          ? {
+              initialCues: resumePartial.recognizedTrack.cues,
+              skipChunkIndices: new Set(resumePartial.completedChunkIndices),
+            }
+          : {}),
+        signal: controller.signal,
+        onSnapshot: applySnap,
+      });
+
+      if (generationJob.current !== controller) return;
+      if (!result.ok) {
+        if (result.status === "language_required") {
+          toast.error(message("sttLanguageRequired"));
+        } else if (result.status === "empty") {
+          toast.error(message("sttNoSpeech"));
+        } else if (result.status === "unavailable") {
+          toast.error(message("sttUnavailable"));
+        } else if (result.status !== "cancelled") {
+          toast.error(message("sttFailed"));
+        }
+        return;
+      }
+
+      applySnap(result.snapshot);
+      setDetectedSourceLanguage(result.outputLanguage);
+
+      const cacheIdentity: GeneratedCacheIdentity | undefined = fingerprint
+        ? {
+            sourceType: extracted.sourceType,
+            ...(extracted.pageOrigin
+              ? { pageOrigin: extracted.pageOrigin }
+              : {}),
+            sourceAudioId: extracted.id,
+            audioFingerprint: fingerprint,
+            timelineOffsetMs: extracted.timelineOffsetMs,
+            durationMs: extracted.durationMs,
+            engineId: result.track.generated?.engineId ?? "whisper-base-q8",
+            modelRevision: WHISPER_BASE_Q8_REVISION,
+            requestedLanguage: result.requestedLanguage,
+            outputLanguage: result.outputLanguage,
+          }
+        : undefined;
+      const savedRes = (await chrome.runtime
+        .sendMessage({
+          type: "SAVE_GENERATED_TRANSCRIPT",
+          tabId,
+          revision: tabRevisionRef.current,
+          track: result.track,
+          filename: generatedFilename,
+          ...(cacheIdentity ? { cacheIdentity } : {}),
+          status: result.isPartial ? "partial" : "complete",
+          coveredThroughMs: result.snapshot.generatedThroughMs,
+          completedChunkIndices: result.completedChunkIndices,
+          failedChunkIndices: result.failedSttChunkIndices,
+        })
+        .catch(() => ({ ok: false }))) as Reply<{
+        records: GeneratedTranscriptRecord[];
+      }>;
+      if (savedRes.ok) setGeneratedRecords(savedRes.records);
+      if (!result.cancelled) {
+        toast.success(message("sttGenerated"));
+      }
+    } catch (error) {
+      if (
+        generationJob.current === controller &&
+        !(error instanceof Error && error.message === "audioCancelled")
+      ) {
+        toast.error(localizedError(error));
+      }
+    } finally {
+      releaseExtractedAudio(extractedAudioRef.current);
+      extractedAudioRef.current = null;
+      if (generationJob.current === controller) {
+        generationJob.current = null;
+        setGenerating(false);
+        setGenerationStatusText("");
+      }
     }
   };
 
@@ -822,7 +1719,6 @@ export default function App() {
     setBusyId(entry.id);
     const revision = accessRevision.current;
     try {
-      // Export the exact local editor snapshot without a second HTTP fetch.
       const edited = mode === "text" ? editedTextExport(draft, entry.id) : null;
       if (edited) {
         downloadBlob(
@@ -865,331 +1761,42 @@ export default function App() {
     }
   };
 
-  const editorText = draft?.text ?? memo;
-  const cueValidation = useMemo(
-    () => (cueSession ? validateCueEditorSession(cueSession) : null),
-    [cueSession],
-  );
-  const hasCueTimingErrors = Boolean(cueValidation?.hasErrors);
-  const droppedTimedEdits = Boolean(
-    draft?.originalTrack?.timing === "timed" && !cueSession,
-  );
-  const isEdited = draft
-    ? cueSession
-      ? hasCueEdits(cueSession)
-      : droppedTimedEdits ||
-        (draft.originalText !== undefined && draft.text !== draft.originalText)
-    : false;
-  const generatedMeta =
-    draft?.track?.generated ?? draft?.originalTrack?.generated;
-  const isGenerated =
-    isGeneratedSubtitleTrack(draft?.track) ||
-    isGeneratedSubtitleTrack(draft?.originalTrack);
-  const sourceTrack =
-    draft?.track && draft.track.plainText === editorText && !hasCueTimingErrors
-      ? draft.track
-      : createUntimedSubtitleTrack({
-          id: draft?.id ?? "manual-track",
-          text: editorText,
-          origin: isGenerated ? "generated" : "manual",
-          language: sourceLanguage,
-          ...(generatedMeta
-            ? {
-                generated: {
-                  ...generatedMeta,
-                  timingProvenance: "unavailable",
-                },
-              }
-            : {}),
-        });
-  const translatedTrack = translation?.track;
-  const bilingualText = translatedTrack
-    ? sourceTrack.timing === "timed" && translatedTrack.timing === "timed"
-      ? serializeSubtitleTrack(sourceTrack, "txt", {
-          secondaryTrack: translatedTrack,
-        })
-      : {
-          ok: true as const,
-          content: `${sourceTrack.plainText}\n\n${translatedTrack.plainText}`,
-        }
-    : null;
-  const displayText =
-    view === "translated" && translatedTrack
-      ? translatedTrack.plainText
-      : view === "bilingual" && bilingualText?.ok
-        ? bilingualText.content
-        : editorText;
-  const provenanceKey =
-    view === "translated" && translatedTrack
-      ? isGenerated
-        ? "provenanceGeneratedTranslated"
-        : "provenanceTranslated"
-      : view === "bilingual" && translatedTrack
-        ? isGenerated
-          ? "provenanceGeneratedBilingual"
-          : "provenanceBilingual"
-        : !draft
-          ? "provenanceManual"
-          : isGenerated
-            ? isEdited
-              ? "provenanceGeneratedEdited"
-              : "provenanceGenerated"
-            : isEdited
-              ? "provenanceEdited"
-              : "provenanceOriginal";
-  useEffect(
-    () => () => {
-      languageJob.current?.abort();
-      translationJob.current?.abort();
-      audioJob.current?.abort();
-      sttJob.current?.abort();
-      releaseExtractedAudio(extractedAudioRef.current);
-      extractedAudioRef.current = null;
-    },
-    [],
-  );
-  const saveCachedTranslation = useCallback(
-    (
-      recordId: string,
-      activeSource: typeof sourceTrack,
-      result: TranslationJobResult,
-      coveredThroughMs?: number,
-    ) => {
-      if (tabId === null) return;
-      const revision = computeTrackContentRevision(activeSource);
-      const lastEndMs =
-        coveredThroughMs ??
-        (result.track.timing === "timed"
-          ? result.track.cues.reduce(
-              (max, c) => Math.max(max, c.endMs ?? c.startMs),
-              0,
-            )
-          : 0);
-      void (
-        chrome.runtime.sendMessage({
-          type: "SAVE_GENERATED_TRANSLATION",
-          tabId,
-          revision: tabRevisionRef.current,
-          id: recordId,
-          entry: {
-            sourceTrackRevision: revision,
-            sourceLanguage:
-              result.track.sourceLanguage ??
-              activeSource.language ??
-              sourceLanguage,
-            targetLanguage: result.track.language ?? targetLanguage,
-            routeKind: result.routeKind,
-            status:
-              result.cancelled || result.failedIds.length > 0
-                ? "partial"
-                : "complete",
-            coveredThroughMs: lastEndMs,
-            failedIds: result.failedIds,
-            translatedTrack: result.track,
-            ...(result.intermediateEnglishTrack
-              ? { intermediateEnglishTrack: result.intermediateEnglishTrack }
-              : {}),
-            updatedAt: Date.now(),
-          },
-        }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
-      )
-        .then((res) => {
-          if (res.ok) setGeneratedRecords(res.records);
-        })
-        .catch(() => undefined);
-    },
-    [sourceLanguage, tabId, targetLanguage],
-  );
-
-  const startTranslation = async (options?: {
-    forceFresh?: boolean;
-    overrideSource?: typeof sourceTrack;
-    overrideSourceLang?: string;
-    overrideTargetLang?: string;
-    overrideRecordId?: string | null;
-  }) => {
-    const activeSource = options?.overrideSource ?? sourceTrack;
-    const activeSrcLang = options?.overrideSourceLang ?? sourceLanguage;
-    const activeTargetLang = options?.overrideTargetLang ?? targetLanguage;
-    const activeRecordId =
-      options?.overrideRecordId !== undefined
-        ? options.overrideRecordId
-        : selectedGeneratedId;
-
-    if (!options?.forceFresh && activeRecordId) {
-      const record = generatedRecords.find((r) => r.id === activeRecordId);
-      if (record) {
-        const cached = findMatchingCachedTranslation(
-          record,
-          activeSource,
-          activeTargetLang,
-          activeSrcLang,
-        );
-        if (cached && cached.status === "complete") {
-          setTranslation({
-            track: cached.translatedTrack,
-            failedIds: cached.failedIds,
-            cancelled: false,
-            routeKind: cached.routeKind,
-            ...(cached.intermediateEnglishTrack
-              ? { intermediateEnglishTrack: cached.intermediateEnglishTrack }
-              : {}),
-          });
-          setTranslationReusedFromCache(true);
-          setView("translated");
-          return;
-        }
-      }
-    }
-
-    resetTranslation();
-    const controller = new AbortController();
-    translationJob.current = controller;
-    setTranslating(true);
-    try {
-      const normSrc = normalizeLanguageTag(activeSrcLang);
-      const normTgt = normalizeLanguageTag(activeTargetLang);
-      const validCachedRoute =
-        !options?.overrideSourceLang &&
-        !options?.overrideTargetLang &&
-        translationRoutePlan &&
-        normSrc &&
-        normTgt &&
-        translationRoutePlan.sourceLanguage === normSrc &&
-        translationRoutePlan.targetLanguage === normTgt
-          ? translationRoutePlan
-          : undefined;
-      const result = await translateSubtitleTrack(
-        activeSource,
-        { sourceLanguage: activeSrcLang, targetLanguage: activeTargetLang },
-        {
-          signal: controller.signal,
-          ...(validCachedRoute ? { routePlan: validCachedRoute } : {}),
-          onRouteResolved: (plan) => {
-            if (translationJob.current === controller) {
-              setTranslationRoutePlan(plan);
-            }
-          },
-          onStateChange: (status) => {
-            if (translationJob.current === controller)
-              setTranslationStatus(status);
-          },
-          onProgress: (done, total) => {
-            if (translationJob.current === controller)
-              setProgress(`${done}/${total}`);
-          },
-        },
-      );
-      if (translationJob.current === controller && !controller.signal.aborted) {
-        setTranslation(result);
-        setTranslationReusedFromCache(false);
-        setView("translated");
-        if (activeRecordId) {
-          saveCachedTranslation(activeRecordId, activeSource, result);
-        }
-        // Refresh route status now that any downloaded leg is cached locally.
-        void resolveTranslationRoute({
-          sourceLanguage: activeSrcLang,
-          targetLanguage: activeTargetLang,
-        })
-          .then((plan) => setTranslationRoutePlan(plan))
-          .catch(() => undefined);
-      }
-    } catch {
-      if (translationJob.current === controller && !controller.signal.aborted)
-        toast.error(message("translationFailed"));
-    } finally {
-      if (translationJob.current === controller) setTranslating(false);
-    }
-  };
-  const detectLanguage = async () => {
-    languageJob.current?.abort();
-    const controller = new AbortController();
-    languageJob.current = controller;
-    setDetectingLanguage(true);
-    setLanguageStatus(null);
-    try {
-      const language = await detectSubtitleLanguage(editorText, {
-        signal: controller.signal,
-        onStateChange: (status) => {
-          if (!controller.signal.aborted) setLanguageStatus(status);
-        },
-      });
-      if (!controller.signal.aborted) {
-        if (language) {
-          resetTranslation();
-          setSourceLanguage(language);
-        } else toast.error(message("languageUndetermined"));
-      }
-    } catch {
-      if (!controller.signal.aborted)
-        toast.error(message("languageUnavailable"));
-    } finally {
-      if (languageJob.current === controller && !controller.signal.aborted)
-        setDetectingLanguage(false);
-    }
-  };
   const exportView = (format: SubtitleExportFormat) => {
-    if (hasCueTimingErrors) return;
-    if (translation && view !== "original" && translation.failedIds.length > 0)
+    if (!sourceTrack || hasCueTimingErrors) return;
+    if (
+      view === "translated" &&
+      (!translatedTrack || translation?.failedIds.length)
+    ) {
       return;
+    }
     const track =
       view === "translated" && translatedTrack ? translatedTrack : sourceTrack;
-    const secondary = view === "bilingual" ? translatedTrack : undefined;
-    const result =
-      secondary && track.timing === "untimed" && format === "txt"
-        ? serializeSubtitleTrack(
-            createUntimedSubtitleTrack({ text: displayText }),
-            format,
-          )
-        : serializeSubtitleTrack(
-            track,
-            format,
-            secondary ? { secondaryTrack: secondary } : undefined,
-          );
+    const result = serializeSubtitleTrack(track, format);
     if (!result.ok) {
       toast.error(message("timingUnavailable"));
       return;
     }
     const exportTargetLang = translatedTrack?.language ?? targetLanguage;
-    const exportSourceLang = translatedTrack?.sourceLanguage ?? sourceLanguage;
     downloadBlob(
       new Blob([result.content], { type: result.mimeType }),
       subtitleExportFilename(
         draft?.filename ?? "subtitle",
         format,
         isGenerated
-          ? view === "original"
-            ? isEdited
+          ? view === "translated"
+            ? `generated-${exportTargetLang}`
+            : isEdited
               ? "generated-edited"
               : "generated"
-            : view === "translated"
-              ? `generated-${exportTargetLang}`
-              : `generated-${exportSourceLang}-${exportTargetLang}`
-          : view === "original"
-            ? isEdited
+          : view === "translated"
+            ? exportTargetLang
+            : isEdited
               ? "edited"
-              : "original"
-            : view === "translated"
-              ? exportTargetLang
-              : `${exportSourceLang}-${exportTargetLang}`,
+              : "original",
       ),
     );
   };
-  const canExportTimed =
-    !hasCueTimingErrors &&
-    sourceTrack.timing === "timed" &&
-    sourceTrack.generated?.timingProvenance !== "unavailable" &&
-    sourceTrack.cues.length > 0 &&
-    sourceTrack.cues.every((cue) => cue.endMs !== null);
-  const exportIsApproximate =
-    canExportTimed && sourceTrack.generated?.timingProvenance === "approximate";
-  const canExport =
-    !loading &&
-    !hasCueTimingErrors &&
-    !!displayText.trim() &&
-    (view === "original" ||
-      (!!translation && translation.failedIds.length === 0));
+
   const copy = async () => {
     if (!displayText) return;
     try {
@@ -1200,859 +1807,42 @@ export default function App() {
     }
   };
 
-  const searchPlayers = async () => {
-    if (!state?.origin || tabId === null) return;
-    const revision = accessRevision.current;
-    setPlayerPending(true);
-    try {
-      // Permission prompt must originate from this explicit overlay action.
-      const granted = await chrome.permissions.request({
-        permissions: ["scripting"],
-      });
-      if (!granted) throw new Error("permissionDenied");
-      const found = await findVideoPlayers(tabId, state.origin);
-      if (revision !== accessRevision.current) return;
-      setPlayers(found);
-      setPlayerId(found.find((player) => player.duration !== null)?.id ?? "");
-      setPlayerSearched(true);
-    } catch (error) {
-      toast.error(localizedError(error));
-    } finally {
-      setPlayerPending(false);
-    }
-  };
-  const active = !!(state?.enabled && state.allowed && state.granted);
-  useEffect(() => {
-    if (!active || tabId === null) return;
-    let mounted = true;
-    const refreshOverlay = () =>
-      void chrome.tabs
-        .sendMessage(tabId, { type: "GET_FRILSUB_OVERLAY" }, { frameId: 0 })
-        .then((response) => {
-          if (mounted) setOverlayActive(!!response?.playerId);
-        })
-        .catch(() => {
-          if (mounted) setOverlayActive(false);
-        });
-    refreshOverlay();
-    const timer = window.setInterval(refreshOverlay, 1000);
-    return () => {
-      mounted = false;
-      window.clearInterval(timer);
-    };
-  }, [active, tabId]);
-  const overlayTrack =
-    view === "translated" && translatedTrack ? translatedTrack : sourceTrack;
-  const overlaySecondary = view === "bilingual" ? translatedTrack : undefined;
-  const overlayCues = hasCueTimingErrors
-    ? null
-    : buildOverlayCues(overlayTrack, overlaySecondary);
-  const overlayLabel = overlayTrackLabel(overlayTrack, overlaySecondary);
-  const overlayIsApproximate =
-    overlayTrack.generated?.timingProvenance === "approximate";
   const handleSeekToCue = async (startMs: number) => {
-    if (!active || tabId === null || !state?.origin || !playerId) return;
+    if (tabId === null || !state?.origin || !playerId) return;
     try {
       await seekVideoPlayer(tabId, state.origin, playerId, startMs);
     } catch (error) {
       toast.error(localizedError(error));
     }
   };
-  const overlaySourceIdentity =
-    overlayTrack.generated?.sourceAudioId ?? overlayTrack.id;
-  const overlaySourceIdentityRef = useRef<string>("");
-  const overlayActiveRef = useRef(false);
-  const viewRef = useRef(view);
-  useEffect(() => {
-    overlayActiveRef.current = overlayActive;
-  }, [overlayActive]);
-  useEffect(() => {
-    viewRef.current = view;
-  }, [view]);
 
-  const applyOverlay = async () => {
-    if (
-      tabId === null ||
-      !state?.origin ||
-      !playerId ||
-      !overlayCues ||
-      !canExport
-    )
-      return;
-    setOverlayPending(true);
-    try {
-      if (
-        !(await startVideoOverlay(
-          tabId,
-          state.origin,
-          playerId,
-          overlayCues,
-          overlayLabel,
-          overlaySourceIdentity,
-        ))
-      )
-        throw new Error("subtitleUnavailable");
-      overlaySourceIdentityRef.current = overlaySourceIdentity;
-      setOverlayActive(true);
-      toast.success(message("overlayStarted"));
-    } catch (error) {
-      toast.error(localizedError(error));
-    } finally {
-      setOverlayPending(false);
-    }
-  };
-  const stopOverlay = async () => {
-    if (tabId === null) return;
-    await stopVideoOverlay(tabId);
-    overlaySourceIdentityRef.current = "";
-    setOverlayActive(false);
-  };
-
-  const cancelAudioExtraction = () => {
-    audioJob.current?.abort();
-    audioJob.current = null;
-    audioJobSourceRef.current = null;
-    setExtractingAudioId(null);
-    setAudioStage(null);
-  };
-
-  const cancelTranscription = () => {
-    sttJob.current?.abort();
-    setDownloadingModel(false);
-  };
-
-  const downloadSttModel = async () => {
-    const engine = getDefaultLocalSttEngine();
-    if (!engine.downloadModel) return;
-    sttJob.current?.abort();
-    const controller = new AbortController();
-    sttJob.current = controller;
-    setDownloadingModel(true);
-    setSttError(null);
-    try {
-      const result = await engine.downloadModel({
-        signal: controller.signal,
-        onStateChange: (capability) => {
-          if (sttJob.current === controller) setSttCapability(capability);
-        },
-      });
-      if (sttJob.current === controller && !controller.signal.aborted) {
-        setSttCapability(result);
-        if (result.state === "failure") {
-          setSttError(
-            result.reasonCode === "model_integrity_failed"
-              ? message("sttIntegrityFailed")
-              : message("sttFailed"),
-          );
-        }
-      }
-    } finally {
-      if (sttJob.current === controller) {
-        sttJob.current = null;
-        setDownloadingModel(false);
-      }
-    }
-  };
-
-  const deleteSttModel = async () => {
-    const engine = getDefaultLocalSttEngine();
-    if (!engine.deleteModel) return;
-    sttJob.current?.abort();
-    sttJob.current = null;
-    setTranscribing(false);
-    setDownloadingModel(false);
-    setSttError(null);
-    await engine.deleteModel();
-    const next = await engine.checkAvailability(sttLanguage);
-    setSttCapability(next);
-    toast.success(message("sttModelDeleted"));
-  };
-
-  const openWorkspaceTab = () => {
-    if (tabId === null) return;
-    const url = chrome.runtime.getURL(`popup.html?tabId=${tabId}`);
-    void chrome.tabs.create({ url }).catch(() => undefined);
-  };
-
-  const handleChangeSttLanguage = (nextLanguage: string) => {
-    // Cancel any in-flight STT job for the superseded speech language.
-    if (transcribing && sttJob.current) {
-      sttJob.current.abort();
-      sttJob.current = null;
-      setTranscribing(false);
-      setSttProgress(null);
-    }
-    setSttLanguage(nextLanguage);
-    setSttError(null);
-  };
-
-  const sttLanguageStale = useMemo(() => {
-    if (!extractedAudio) return false;
-    const meta = draft?.originalTrack?.generated;
-    if (!meta || meta.sourceAudioId !== extractedAudio.id) return false;
-    const actualOutput = meta.outputLanguage ?? draft?.originalTrack?.language;
-    if (sttLanguage === WHISPER_AUTO_LANGUAGE) {
-      return meta.languageMode === "manual";
-    }
-    return Boolean(actualOutput && sttLanguage !== actualOutput);
-  }, [draft, extractedAudio, sttLanguage]);
-
-  const extractedAudioFingerprint = useMemo(
-    () => (extractedAudio ? computeAudioFingerprint(extractedAudio) : null),
-    [extractedAudio],
+  const canExportTimed = Boolean(
+    sourceTrack &&
+      !hasCueTimingErrors &&
+      sourceTrack.timing === "timed" &&
+      sourceTrack.generated?.timingProvenance !== "unavailable" &&
+      sourceTrack.cues.length > 0 &&
+      sourceTrack.cues.every((cue) => cue.endMs !== null),
   );
-
-  const matchedCachedRecord = useMemo(() => {
-    if (!extractedAudio || !extractedAudioFingerprint) return null;
-    return findMatchingGeneratedCache(generatedRecords, {
-      sourceType: extractedAudio.sourceType,
-      pageOrigin: extractedAudio.pageOrigin,
-      audioFingerprint: extractedAudioFingerprint,
-      durationMs: extractedAudio.durationMs,
-      timelineOffsetMs: extractedAudio.timelineOffsetMs,
-      modelRevision: WHISPER_BASE_Q8_REVISION,
-      requestedLanguage: sttLanguage,
-    });
-  }, [
-    extractedAudio,
-    extractedAudioFingerprint,
-    generatedRecords,
-    sttLanguage,
-  ]);
-
-  const cachedAudioStatus = useMemo(() => {
-    if (!matchedCachedRecord) return null;
-    return {
-      kind: matchedCachedRecord.status === "partial" ? "partial" : "complete",
-      coveredThroughMs:
-        matchedCachedRecord.coveredThroughMs ?? extractedAudio?.durationMs ?? 0,
-    } as const;
-  }, [extractedAudio, matchedCachedRecord]);
-
-  const runProgressiveFromExtractedAudio = async (
-    mode: ProgressiveJobMode,
-    forceFresh = false,
-  ) => {
-    const source = extractedAudioRef.current;
-    if (!source) return;
-    const fingerprint = computeAudioFingerprint(source);
-
-    // Warm session cache reuse: avoid redoing STT for complete cached matches,
-    // or resume only remaining chunks for partial matches.
-    const cachedMatch =
-      !forceFresh && fingerprint
-        ? findMatchingGeneratedCache(generatedRecords, {
-            sourceType: source.sourceType,
-            pageOrigin: source.pageOrigin,
-            audioFingerprint: fingerprint,
-            durationMs: source.durationMs,
-            timelineOffsetMs: source.timelineOffsetMs,
-            modelRevision: WHISPER_BASE_Q8_REVISION,
-            requestedLanguage: sttLanguage,
-          })
-        : null;
-
-    if (cachedMatch && cachedMatch.status !== "partial") {
-      const activeTrack =
-        cachedMatch.editedTrack ?? cachedMatch.recognizedTrack;
-      const resolvedSrcLang =
-        normalizeTranslationLanguageTag(
-          activeTrack.language ??
-            cachedMatch.cacheIdentity?.outputLanguage ??
-            "",
-        ) ?? "";
-      selectedRef.current = null;
-      setSelected(null);
-      selectedGeneratedIdRef.current = cachedMatch.id;
-      selectedGeneratedSourceRef.current = source.sourceType;
-      setSelectedGeneratedId(cachedMatch.id);
-      setDraft({
-        id: cachedMatch.id,
-        text: activeTrack.plainText,
-        originalText: cachedMatch.recognizedTrack.plainText,
-        filename: cachedMatch.filename,
-        track: activeTrack,
-        originalTrack: cachedMatch.recognizedTrack,
-      });
-      if (
-        cachedMatch.recognizedTrack.timing === "timed" &&
-        activeTrack.timing === "timed"
-      ) {
-        let session = createCueEditorSession(cachedMatch.recognizedTrack);
-        if (cachedMatch.editedTrack?.timing === "timed") {
-          for (const cue of cachedMatch.editedTrack.cues) {
-            session = updateCueField(
-              session,
-              cue.id,
-              "startText",
-              formatEditableTimestamp(cue.startMs),
-            );
-            session = updateCueField(
-              session,
-              cue.id,
-              "endText",
-              formatEditableTimestamp(cue.endMs),
-            );
-            session = updateCueField(session, cue.id, "text", cue.text);
-          }
-        }
-        setCueSession(session);
-      } else {
-        setCueSession(null);
-        setEditorMode("text");
-      }
-      setSourceLanguage(resolvedSrcLang);
-      if (mode === "generate-and-translate" && resolvedSrcLang) {
-        const cachedTr = findMatchingCachedTranslation(
-          cachedMatch,
-          activeTrack,
-          targetLanguage,
-          resolvedSrcLang,
-        );
-        if (cachedTr && cachedTr.status === "complete") {
-          setTranslation({
-            track: cachedTr.translatedTrack,
-            failedIds: cachedTr.failedIds,
-            cancelled: false,
-            routeKind: cachedTr.routeKind,
-            ...(cachedTr.intermediateEnglishTrack
-              ? { intermediateEnglishTrack: cachedTr.intermediateEnglishTrack }
-              : {}),
-          });
-          setTranslationReusedFromCache(true);
-          setView("translated");
-          toast.success(message("cacheReusedNotice"));
-          return;
-        }
-        // Reuse cached recognized transcript and translate only (0 ms STT).
-        await startTranslation({
-          overrideSource: activeTrack,
-          overrideSourceLang: resolvedSrcLang,
-          overrideTargetLang: targetLanguage,
-          overrideRecordId: cachedMatch.id,
-        });
-        return;
-      }
-      resetTranslation();
-      toast.success(message("cacheReusedNotice"));
-      return;
-    }
-
-    sttJob.current?.abort();
-    const controller = new AbortController();
-    sttJob.current = controller;
-    setTranscribing(true);
-    setSttCapability(null);
-    setSttProgress(null);
-    setProgressiveSnapshot(null);
-    setSttDetectedLanguage(null);
-    setSttError(null);
-    resetTranslation();
-    let switchedToTranslatedView = false;
-    const jobTargetLanguage = targetLanguage;
-    const generatedFilename = `${source.name}.vtt`;
-    const activeTabId = tabId;
-    const activeOrigin = state?.origin ?? null;
-    const activePlayerId = playerId;
-    const jobRevision = accessRevision.current;
-    const resumePartial =
-      cachedMatch?.status === "partial" &&
-      cachedMatch.recognizedTrack.timing === "timed" &&
-      Array.isArray(cachedMatch.completedChunkIndices) &&
-      cachedMatch.completedChunkIndices.length > 0
-        ? cachedMatch
-        : null;
-    const cachedPartialTr = resumePartial
-      ? findMatchingCachedTranslation(
-          resumePartial,
-          resumePartial.recognizedTrack,
-          jobTargetLanguage,
-          resumePartial.recognizedTrack.language,
-        )
+  const canExport = Boolean(
+    sourceTrack &&
+      !loading &&
+      !hasCueTimingErrors &&
+      displayText.trim() &&
+      (view === "original" ||
+        (translatedTrack && (translation?.failedIds.length ?? 0) === 0)),
+  );
+  const hasActiveSubtitle = Boolean(draft || loading || generating);
+  const effectiveAmbiguousResource =
+    mediaAvailability.kind === "ambiguous"
+      ? (mediaAvailability.candidates.find((c) => c.id === selectedMediaId) ??
+        mediaAvailability.candidates[0] ??
+        null)
       : null;
-    const initialTranslations =
-      cachedPartialTr?.translatedTrack.timing === "timed"
-        ? new Map(
-            cachedPartialTr.translatedTrack.cues
-              .filter((c) => c.text.trim().length > 0)
-              .map((c) => [c.id, c.text]),
-          )
-        : undefined;
-
-    const applySnapshotToUi = (snap: ProgressiveJobSnapshot) => {
-      if (sttJob.current !== controller) return;
-      setProgressiveSnapshot(snap);
-      setSttProgress({
-        completedChunks: snap.completedChunks,
-        totalChunks: snap.totalChunks,
-        spokenChunks: snap.spokenChunks,
-        skippedSilenceChunks: snap.skippedSilenceChunks,
-        failedChunks: snap.failedSttChunkIndices.length,
-      });
-      if (!snap.originalTrack) return;
-
-      selectedRef.current = null;
-      setSelected(null);
-      selectedGeneratedIdRef.current = snap.originalTrack.id;
-      selectedGeneratedSourceRef.current = source.sourceType;
-      setSelectedGeneratedId(snap.originalTrack.id);
-      setDraft({
-        id: snap.originalTrack.id,
-        text: snap.originalTrack.plainText,
-        originalText: snap.originalTrack.plainText,
-        filename: generatedFilename,
-        track: snap.originalTrack,
-        originalTrack: snap.originalTrack,
-      });
-      if (snap.originalTrack.timing === "timed") {
-        setCueSession(createCueEditorSession(snap.originalTrack));
-      } else {
-        setCueSession(null);
-        setEditorMode("text");
-      }
-      if (snap.outputLanguage) {
-        setSourceLanguage(snap.outputLanguage);
-      }
-
-      const targetStillMatches =
-        targetLanguageRef.current === jobTargetLanguage;
-      if (snap.translatedTrack && snap.routeKind && targetStillMatches) {
-        setTranslation({
-          track: snap.translatedTrack,
-          failedIds: snap.failedTranslationCueIds,
-          cancelled: snap.phase === "cancelled",
-          routeKind: snap.routeKind,
-          ...(snap.intermediateEnglishTrack
-            ? { intermediateEnglishTrack: snap.intermediateEnglishTrack }
-            : {}),
-        });
-        if (!switchedToTranslatedView && snap.completedTranslatedCues > 0) {
-          switchedToTranslatedView = true;
-          setView("translated");
-        }
-      }
-
-      // Incrementally push finalized timed cues to an already-started,
-      // user-authorized overlay matching this exact tab/origin/player/source.
-      if (
-        overlayActiveRef.current &&
-        activeTabId !== null &&
-        activeOrigin &&
-        activePlayerId &&
-        jobRevision === accessRevision.current &&
-        overlaySourceIdentityRef.current === source.id
-      ) {
-        const usableTranslated = targetStillMatches
-          ? snap.translatedTrack
-          : null;
-        const currentView =
-          switchedToTranslatedView && targetStillMatches
-            ? viewRef.current
-            : "original";
-        const primary =
-          currentView === "translated" && usableTranslated
-            ? usableTranslated
-            : snap.originalTrack;
-        const secondary =
-          currentView === "bilingual" && usableTranslated
-            ? usableTranslated
-            : undefined;
-        const nextCues = buildOverlayCues(primary, secondary);
-        if (nextCues && nextCues.length > 0) {
-          void startVideoOverlay(
-            activeTabId,
-            activeOrigin,
-            activePlayerId,
-            nextCues,
-            overlayTrackLabel(primary, secondary),
-            source.id,
-          ).catch(() => undefined);
-        }
-      }
-    };
-
-    try {
-      const result = await runProgressiveSubtitleJob(source, {
-        mode,
-        sourceLanguage: sttLanguage,
-        targetLanguage: jobTargetLanguage,
-        ...(resumePartial && resumePartial.recognizedTrack.timing === "timed"
-          ? {
-              initialCues: resumePartial.recognizedTrack.cues,
-              skipChunkIndices: new Set(resumePartial.completedChunkIndices),
-              ...(initialTranslations ? { initialTranslations } : {}),
-            }
-          : {}),
-        signal: controller.signal,
-        onSttStateChange: (capability) => {
-          if (sttJob.current === controller) {
-            setSttCapability(capability);
-            setDownloadingModel(capability.state === "downloading");
-          }
-        },
-        onTranslationStateChange: (status) => {
-          if (
-            sttJob.current === controller &&
-            targetLanguageRef.current === jobTargetLanguage
-          ) {
-            setTranslationStatus(status);
-          }
-        },
-        onRouteResolved: (plan) => {
-          if (
-            sttJob.current === controller &&
-            targetLanguageRef.current === jobTargetLanguage
-          ) {
-            setTranslationRoutePlan(plan);
-          }
-        },
-        onLanguageDetected: (detection) => {
-          if (sttJob.current === controller) setSttDetectedLanguage(detection);
-        },
-        onSnapshot: applySnapshotToUi,
-      });
-
-      if (sttJob.current !== controller) return;
-      if (!result.ok) {
-        if (result.capability) setSttCapability(result.capability);
-        if (result.languageDetection) {
-          setSttDetectedLanguage(result.languageDetection);
-        }
-        if (result.status === "language_required") {
-          setSttError(message("sttLanguageRequired"));
-        } else if (result.status === "unavailable") {
-          setSttError(
-            result.capability?.reasonCode === "engine_decision_pending"
-              ? null
-              : message("sttUnavailable"),
-          );
-        } else if (result.status === "empty") {
-          setSttError(message("sttNoSpeech"));
-        } else if (result.status === "failed") {
-          setSttError(message("sttFailed"));
-        }
-        return;
-      }
-
-      if (result.languageDetection) {
-        setSttDetectedLanguage(result.languageDetection);
-      }
-      applySnapshotToUi(result.snapshot);
-      languageJob.current?.abort();
-      setDetectingLanguage(false);
-      setLanguageStatus(null);
-      setSourceLanguage(result.outputLanguage);
-
-      if (tabId !== null) {
-        const cacheIdentity: GeneratedCacheIdentity | undefined = fingerprint
-          ? {
-              sourceType: source.sourceType,
-              ...(source.pageOrigin ? { pageOrigin: source.pageOrigin } : {}),
-              sourceAudioId: source.id,
-              audioFingerprint: fingerprint,
-              timelineOffsetMs: source.timelineOffsetMs,
-              durationMs: source.durationMs,
-              engineId: result.track.generated?.engineId ?? "whisper-base-q8",
-              modelRevision: WHISPER_BASE_Q8_REVISION,
-              requestedLanguage: result.requestedLanguage,
-              outputLanguage: result.outputLanguage,
-            }
-          : undefined;
-        const savedRes = (await chrome.runtime
-          .sendMessage({
-            type: "SAVE_GENERATED_TRANSCRIPT",
-            tabId,
-            revision: tabRevisionRef.current,
-            track: result.track,
-            filename: generatedFilename,
-            ...(cacheIdentity ? { cacheIdentity } : {}),
-            status: result.isPartial ? "partial" : "complete",
-            coveredThroughMs: result.snapshot.generatedThroughMs,
-            completedChunkIndices: result.completedChunkIndices,
-            failedChunkIndices: result.failedSttChunkIndices,
-          })
-          .catch(() => ({ ok: false }))) as Reply<{
-          records: GeneratedTranscriptRecord[];
-        }>;
-        if (savedRes.ok) setGeneratedRecords(savedRes.records);
-
-        if (result.translatedTrack && result.routeKind) {
-          saveCachedTranslation(
-            result.track.id,
-            result.track,
-            {
-              track: result.translatedTrack,
-              failedIds: result.failedTranslationCueIds,
-              cancelled: result.cancelled,
-              routeKind: result.routeKind,
-              ...(result.intermediateEnglishTrack
-                ? { intermediateEnglishTrack: result.intermediateEnglishTrack }
-                : {}),
-            },
-            result.snapshot.translatedThroughMs,
-          );
-        }
-      }
-      if (result.failedSttChunkIndices.length > 0) {
-        setSttError(
-          message(
-            "sttPartialFailure",
-            String(result.failedSttChunkIndices.length),
-          ),
-        );
-      }
-      if (!result.cancelled) {
-        toast.success(
-          message(
-            result.translatedTrack ? "progressiveCompleted" : "sttGenerated",
-          ),
-        );
-      }
-    } catch {
-      if (sttJob.current === controller && !controller.signal.aborted) {
-        setSttError(message("sttFailed"));
-      }
-    } finally {
-      if (sttJob.current === controller) {
-        sttJob.current = null;
-        setTranscribing(false);
-        setDownloadingModel(false);
-      }
-    }
-  };
-
-  const selectGeneratedRecord = (record: GeneratedTranscriptRecord) => {
-    if (selectedGeneratedId === record.id) {
-      clearSelection();
-      return;
-    }
-    selectionRequestId.current += 1;
-    setLoading(false);
-    selectedRef.current = null;
-    setSelected(null);
-    selectedGeneratedIdRef.current = record.id;
-    selectedGeneratedSourceRef.current =
-      record.recognizedTrack.generated?.sourceType ?? null;
-    setSelectedGeneratedId(record.id);
-    resetTranslation();
-    languageJob.current?.abort();
-    setDetectingLanguage(false);
-    setLanguageStatus(null);
-    const activeTrack = record.editedTrack ?? record.recognizedTrack;
-    setDraft({
-      id: record.id,
-      text: activeTrack.plainText,
-      originalText: record.recognizedTrack.plainText,
-      filename: record.filename,
-      track: activeTrack,
-      originalTrack: record.recognizedTrack,
-    });
-    if (
-      record.recognizedTrack.timing === "timed" &&
-      activeTrack.timing === "timed"
-    ) {
-      let session = createCueEditorSession(record.recognizedTrack);
-      if (record.editedTrack?.timing === "timed") {
-        for (const cue of record.editedTrack.cues) {
-          session = updateCueField(
-            session,
-            cue.id,
-            "startText",
-            formatEditableTimestamp(cue.startMs),
-          );
-          session = updateCueField(
-            session,
-            cue.id,
-            "endText",
-            formatEditableTimestamp(cue.endMs),
-          );
-          session = updateCueField(session, cue.id, "text", cue.text);
-        }
-      }
-      setCueSession(session);
-    } else {
-      setCueSession(null);
-      setEditorMode("text");
-    }
-    const recordSrcLang = record.recognizedTrack.language
-      ? (normalizeTranslationLanguageTag(record.recognizedTrack.language) ?? "")
-      : "";
-    setSourceLanguage(recordSrcLang);
-    const cachedTarget = findMatchingCachedTranslation(
-      record,
-      activeTrack,
-      targetLanguage,
-      recordSrcLang,
-    );
-    if (cachedTarget) {
-      setTranslation({
-        track: cachedTarget.translatedTrack,
-        failedIds: cachedTarget.failedIds,
-        cancelled: false,
-        routeKind: cachedTarget.routeKind,
-        ...(cachedTarget.intermediateEnglishTrack
-          ? { intermediateEnglishTrack: cachedTarget.intermediateEnglishTrack }
-          : {}),
-      });
-      setTranslationReusedFromCache(true);
-      setView("translated");
-    }
-  };
-
-  const handleClearGeneratedRecords = () => {
-    if (tabId === null) return;
-    if (selectedGeneratedId !== null) clearSelection();
-    void (
-      chrome.runtime.sendMessage({
-        type: "CLEAR_GENERATED_TRANSCRIPTS",
-        tabId,
-        revision: tabRevisionRef.current,
-      }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
-    )
-      .then((res) => {
-        if (res.ok) {
-          setGeneratedRecords([]);
-          toast.success(message("sessionCacheCleared"));
-        }
-      })
-      .catch(() => undefined);
-  };
-
-  const handleRemoveGeneratedRecord = (id: string) => {
-    if (tabId === null) return;
-    if (selectedGeneratedId === id) clearSelection();
-    void (
-      chrome.runtime.sendMessage({
-        type: "REMOVE_GENERATED_TRANSCRIPT",
-        tabId,
-        revision: tabRevisionRef.current,
-        id,
-      }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
-    )
-      .then((res) => {
-        if (res.ok) setGeneratedRecords(res.records);
-      })
-      .catch(() => undefined);
-  };
-
-  const extractDetectedAudio = async (resource: AudioResourceSummary) => {
-    if (tabId === null) return;
-    audioJob.current?.abort();
-    const controller = new AbortController();
-    audioJob.current = controller;
-    audioJobSourceRef.current = "detected-resource";
-    const revision = accessRevision.current;
-    setExtractingAudioId(resource.id);
-    setAudioStage("fetching");
-    try {
-      const auth = (await chrome.runtime.sendMessage({
-        type: "AUTHORIZE_AUDIO_FETCH",
-        tabId,
-        id: resource.id,
-      })) as Reply<{ resource: AudioEntry }>;
-      if (!auth.ok) throw new Error(auth.error ?? "audioUnavailable");
-      if (controller.signal.aborted || revision !== accessRevision.current)
-        throw new Error("audioCancelled");
-      const fetched = await fetchAudioResource(
-        auth.resource.url,
-        controller.signal,
-      );
-      if (controller.signal.aborted || revision !== accessRevision.current)
-        throw new Error("audioCancelled");
-      const extracted = await extractAudioFromBuffer(
-        fetched.buffer,
-        {
-          id: auth.resource.id,
-          sourceType: "detected-resource",
-          name: auth.resource.name,
-          format: auth.resource.format,
-          kind: auth.resource.kind,
-          ...(auth.resource.pageOrigin
-            ? { pageOrigin: auth.resource.pageOrigin }
-            : {}),
-          timelineOffsetMs: auth.resource.timelineOffsetMs,
-        },
-        {
-          signal: controller.signal,
-          onStage: (stage) => {
-            if (audioJob.current === controller) setAudioStage(stage);
-          },
-        },
-      );
-      if (
-        controller.signal.aborted ||
-        revision !== accessRevision.current ||
-        audioJob.current !== controller
-      ) {
-        releaseExtractedAudio(extracted);
-        return;
-      }
-      releaseExtractedAudio(extractedAudioRef.current);
-      extractedAudioRef.current = extracted;
-      setExtractedAudio(extracted);
-      setSttDetectedLanguage(null);
-      setSttError(null);
-      toast.success(message("audioExtracted"));
-    } catch (error) {
-      if (
-        audioJob.current === controller &&
-        !(error instanceof Error && error.message === "audioCancelled")
-      ) {
-        toast.error(localizedError(error));
-      }
-    } finally {
-      if (audioJob.current === controller) {
-        audioJob.current = null;
-        audioJobSourceRef.current = null;
-        setExtractingAudioId(null);
-        setAudioStage(null);
-      }
-    }
-  };
-
-  const importLocalAudio = async (file: File) => {
-    audioJob.current?.abort();
-    const controller = new AbortController();
-    audioJob.current = controller;
-    audioJobSourceRef.current = "local-file";
-    setExtractingAudioId("local-file");
-    setAudioStage("decode");
-    try {
-      const extracted = await extractAudioFromFile(file, {
-        signal: controller.signal,
-        onStage: (stage) => {
-          if (audioJob.current === controller) setAudioStage(stage);
-        },
-      });
-      if (controller.signal.aborted || audioJob.current !== controller) {
-        releaseExtractedAudio(extracted);
-        return;
-      }
-      releaseExtractedAudio(extractedAudioRef.current);
-      extractedAudioRef.current = extracted;
-      setExtractedAudio(extracted);
-      setSttDetectedLanguage(null);
-      setSttError(null);
-      toast.success(message("audioExtracted"));
-    } catch (error) {
-      if (
-        audioJob.current === controller &&
-        !(error instanceof Error && error.message === "audioCancelled")
-      ) {
-        toast.error(localizedError(error));
-      }
-    } finally {
-      if (audioJob.current === controller) {
-        audioJob.current = null;
-        audioJobSourceRef.current = null;
-        setExtractingAudioId(null);
-        setAudioStage(null);
-      }
-    }
-  };
 
   return (
     <main className="popup">
+      {/* 1. Header */}
       <header className="header">
         <a
           href="https://frillab.com"
@@ -2063,16 +1853,36 @@ export default function App() {
         >
           <img src="/frilsub.svg" alt="FrilSub" className="h-6 w-auto" />
         </a>
-        <div className="flex items-center gap-2">
-          <span>{message(active ? "detectionOn" : "detectionOff")}</span>
-          <Switch
-            aria-label={message("detectionToggle")}
-            checked={active}
-            disabled={permissionPending || !state?.origin}
-            onCheckedChange={(enabled) => void toggleDetection(enabled)}
-          />
+        <div className="header-controls">
+          <Button
+            variant="ghost"
+            size="icon"
+            className={`panel-toggle-btn ${panelOpen ? "active" : ""}`}
+            aria-label={message(
+              panelOpen ? "hideFloatingPanel" : "showFloatingPanel",
+            )}
+            aria-pressed={panelOpen}
+            title={message(
+              panelOpen ? "hideFloatingPanel" : "showFloatingPanel",
+            )}
+            disabled={panelPending || !state?.origin}
+            onClick={() => void toggleFloatingPanel()}
+          >
+            <Captions size={16} aria-hidden="true" />
+          </Button>
+          <div className="flex items-center gap-2">
+            <span>{message(active ? "detectionOn" : "detectionOff")}</span>
+            <Switch
+              aria-label={message("detectionToggle")}
+              checked={active}
+              disabled={permissionPending || !state?.origin}
+              onCheckedChange={(enabled) => void toggleDetection(enabled)}
+            />
+          </div>
         </div>
       </header>
+
+      {/* 2. Subtitle resource list / contextual media state */}
       {!state ? (
         <section className="empty-state">{message("loading")}</section>
       ) : !active ? (
@@ -2090,482 +1900,311 @@ export default function App() {
             </Button>
           )}
         </section>
-      ) : items.length === 0 ? (
-        <section className="empty-state">
-          <p>{message("emptyTitle")}</p>
-          <p>{message("emptyBody")}</p>
-        </section>
+      ) : items.length > 0 ? (
+        <SubtitleList
+          items={items}
+          selectedId={selected}
+          busyId={busyId}
+          onSelect={(entry) => void selectEntry(entry)}
+          onDownload={(entry, mode) => void downloadEntry(entry, mode)}
+        />
       ) : (
+        <section className="contextual-media">
+          {generatedRecords.length > 0 && (
+            <ul className="subtitle-list">
+              {generatedRecords.map((record) => {
+                const isSelected = selectedGeneratedId === record.id;
+                const label =
+                  record.recognizedTrack.generated?.sourceAudioName ??
+                  record.filename;
+                return (
+                  <li
+                    key={record.id}
+                    className={`subtitle-row ${isSelected ? "selected" : ""}`}
+                  >
+                    <button
+                      type="button"
+                      className="subtitle-select"
+                      aria-pressed={isSelected}
+                      title={label}
+                      onClick={() => selectGeneratedRecord(record)}
+                    >
+                      <span className="check-slot">
+                        {isSelected && <Check size={14} aria-hidden="true" />}
+                      </span>
+                      <span className="subtitle-name">{label}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {generating ? (
+            <div className="contextual-row" role="status">
+              <div className="flex min-w-0 items-center gap-2 text-xs text-muted">
+                <Spinner />
+                <span className="truncate">
+                  {generationStatusText || message("generatingSubtitles")}
+                </span>
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                onClick={() => generationJob.current?.abort()}
+              >
+                {message("cancelAi")}
+              </Button>
+            </div>
+          ) : pendingSttModelConsent ? (
+            <div className="consent-banner" role="status">
+              <p className="m-0 text-xs">
+                {message(
+                  "sttConsentPrompt",
+                  sttCapability?.modelSizeBytes
+                    ? `${Math.round(sttCapability.modelSizeBytes / (1024 * 1024))} MB`
+                    : "76 MB",
+                )}
+              </p>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  className="h-7 gap-1 px-2.5 text-xs"
+                  onClick={() =>
+                    void generateSubtitlesFromResource(pendingSttModelConsent, {
+                      allowModelDownload: true,
+                    })
+                  }
+                >
+                  <Download size={12} aria-hidden="true" />
+                  {message("downloadAndGenerate")}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => setPendingSttModelConsent(null)}
+                >
+                  {message("cancelAi")}
+                </Button>
+              </div>
+            </div>
+          ) : mediaAvailability.kind === "accessible" ? (
+            <div className="contextual-row">
+              <p className="m-0 text-xs text-muted">
+                {message("mediaReadyToGenerate")}
+              </p>
+              <Button
+                size="sm"
+                className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+                onClick={() =>
+                  void generateSubtitlesFromResource(mediaAvailability.resource)
+                }
+              >
+                <Sparkles size={12} aria-hidden="true" />
+                {message("generateSubtitles")}
+              </Button>
+            </div>
+          ) : mediaAvailability.kind === "ambiguous" ? (
+            <div className="contextual-stack">
+              <p className="m-0 text-xs text-muted">
+                {message("mediaSelectSource")}
+              </p>
+              <div className="flex items-center gap-1.5">
+                <select
+                  className="media-select"
+                  aria-label={message("mediaSelectSource")}
+                  value={effectiveAmbiguousResource?.id ?? ""}
+                  onChange={(event) => setSelectedMediaId(event.target.value)}
+                >
+                  {mediaAvailability.candidates.map((cand) => (
+                    <option key={cand.id} value={cand.id}>
+                      {cand.name}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  size="sm"
+                  className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+                  disabled={!effectiveAmbiguousResource}
+                  onClick={() => {
+                    if (effectiveAmbiguousResource) {
+                      void generateSubtitlesFromResource(
+                        effectiveAmbiguousResource,
+                      );
+                    }
+                  }}
+                >
+                  <Sparkles size={12} aria-hidden="true" />
+                  {message("generateSubtitles")}
+                </Button>
+              </div>
+            </div>
+          ) : mediaAvailability.kind === "unsupported_segmented" ? (
+            <section className="empty-state">
+              <p>{message("emptyTitle")}</p>
+              <p>{message("mediaUnsupportedSegmented")}</p>
+            </section>
+          ) : mediaAvailability.kind === "unsupported_drm" ? (
+            <section className="empty-state">
+              <p>{message("emptyTitle")}</p>
+              <p>{message("mediaUnsupportedDrm")}</p>
+            </section>
+          ) : mediaAvailability.kind === "unsupported_live" ? (
+            <section className="empty-state">
+              <p>{message("emptyTitle")}</p>
+              <p>{message("mediaUnsupportedLive")}</p>
+            </section>
+          ) : mediaAvailability.kind === "unsupported_oversized" ? (
+            <section className="empty-state">
+              <p>{message("emptyTitle")}</p>
+              <p>{message("mediaUnsupportedOversized")}</p>
+            </section>
+          ) : generatedRecords.length === 0 ? (
+            <section className="empty-state">
+              <p>{message("emptyTitle")}</p>
+              <p>{message("emptyBody")}</p>
+            </section>
+          ) : null}
+        </section>
+      )}
+
+      {/* 3 & 4. Subtitle toolbar + content (ONLY when a subtitle source is active) */}
+      {hasActiveSubtitle && (
         <>
-          <span className="text-xs text-muted">
-            {message(
-              "subtitleCount",
-              new Intl.NumberFormat().format(items.length),
+          <Separator />
+          <SubtitleToolbar
+            view={view}
+            onChangeView={setView}
+            hasTranslation={Boolean(translatedTrack)}
+            sourceLanguage={sourceLanguage}
+            detectedSourceLanguage={detectedSourceLanguage}
+            targetLanguage={targetLanguage}
+            onChangeSourceLanguage={handleChangeSourceLanguage}
+            onChangeTargetLanguage={handleChangeTargetLanguage}
+            translating={translating}
+            canTranslate={Boolean(
+              sourceTrack &&
+                editorText.trim() &&
+                !loading &&
+                !generating &&
+                !hasCueTimingErrors,
             )}
-          </span>
-          <SubtitleList
-            items={items}
-            selectedId={selected}
-            busyId={busyId}
-            onSelect={(entry) => void selectEntry(entry)}
-            onDownload={(entry, mode) => void downloadEntry(entry, mode)}
+            onTranslate={() => void startTranslation()}
+            onCancelTranslate={() => {
+              translationJob.current?.abort();
+              setTranslating(false);
+              setTranslationProgress("");
+            }}
+            canCopy={Boolean(displayText)}
+            onCopy={() => void copy()}
+            canExport={canExport}
+            canExportTimed={canExportTimed}
+            onExport={exportView}
+            hasTimedCues={Boolean(cueSession)}
+            editorMode={editorMode}
+            onToggleEditorMode={() =>
+              setEditorMode((prev) => (prev === "cues" ? "text" : "cues"))
+            }
+            isEdited={isEdited}
+            onRevertEdits={handleRevertAll}
+            players={players}
+            selectedPlayerId={playerId}
+            onSelectPlayer={setPlayerId}
           />
+
+          {pendingTranslationConsent && (
+            <div className="consent-banner" role="status">
+              <p className="m-0 text-xs">
+                {message(
+                  pendingTranslationConsent.plan.kind === "pivot-en"
+                    ? "translationConsentPivotPrompt"
+                    : "translationConsentPrompt",
+                )}
+              </p>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  className="h-7 px-2.5 text-xs"
+                  onClick={() =>
+                    void startTranslation({
+                      allowDownload: true,
+                      plan: pendingTranslationConsent.plan,
+                    })
+                  }
+                >
+                  {message("translationDownloadAndRun")}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7"
+                  aria-label={message("cancelAi")}
+                  onClick={() => setPendingTranslationConsent(null)}
+                >
+                  <X size={13} aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {editorMode === "cues" &&
+          cueSession &&
+          cueValidation &&
+          view === "original" ? (
+            <CueEditor
+              session={cueSession}
+              validation={cueValidation}
+              readOnly={generating}
+              canSeek={Boolean(playerId)}
+              onChangeField={(cueId, field, value) =>
+                applyCueSession(updateCueField(cueSession, cueId, field, value))
+              }
+              onRevertCue={(cueId) =>
+                applyCueSession(revertCue(cueSession, cueId))
+              }
+              onSeek={(startMs) => void handleSeekToCue(startMs)}
+            />
+          ) : (
+            <SubtitlePreview
+              text={displayText}
+              readOnly={view !== "original" || generating}
+              loading={loading}
+              maxLength={MAX_DRAFT_LENGTH}
+              placeholder={
+                view === "translated" && !translatedTrack
+                  ? message("translationEmptyHint")
+                  : ""
+              }
+              onChange={changeText}
+            />
+          )}
         </>
       )}
-      <Separator />
-      <AudioPanel
-        active={active}
-        resources={audioItems}
-        extracted={extractedAudio}
-        extractingId={extractingAudioId}
-        stage={audioStage}
-        sttLanguage={sttLanguage}
-        sttDetectedLanguage={sttDetectedLanguage}
-        sttLanguageStale={sttLanguageStale}
-        targetLanguage={targetLanguage}
-        progressiveSnapshot={progressiveSnapshot}
-        cachedStatus={cachedAudioStatus}
-        transcribing={transcribing}
-        downloadingModel={downloadingModel}
-        sttCapability={sttCapability}
-        sttProgress={sttProgress}
-        sttError={sttError}
-        isWorkspaceTab={isWorkspaceTab}
-        onExtractResource={(resource) => void extractDetectedAudio(resource)}
-        onImportFile={(file) => void importLocalAudio(file)}
-        onCancel={cancelAudioExtraction}
-        onClearExtracted={() => clearExtractedAudio(false)}
-        onChangeSttLanguage={handleChangeSttLanguage}
-        onDownloadModel={() => void downloadSttModel()}
-        onDeleteModel={() => void deleteSttModel()}
-        onGenerateSubtitles={() =>
-          void runProgressiveFromExtractedAudio("generate-only", false)
-        }
-        onGenerateAndTranslate={() =>
-          void runProgressiveFromExtractedAudio("generate-and-translate", false)
-        }
-        onForceRegenerate={() =>
-          void runProgressiveFromExtractedAudio("generate-only", true)
-        }
-        onCancelTranscription={cancelTranscription}
-        onOpenWorkspaceTab={openWorkspaceTab}
-      />
-      <GeneratedList
-        records={generatedRecords}
-        selectedId={selectedGeneratedId}
-        onSelect={selectGeneratedRecord}
-        onRemove={handleRemoveGeneratedRecord}
-        onClearAll={handleClearGeneratedRecords}
-      />
-      <Separator />
-      <div className="editor-toolbar">
-        <span className="provenance-badge">{message(provenanceKey)}</span>
-        <div className="flex items-center gap-1">
-          {cueSession && view === "original" && (
-            <>
-              <Button
-                variant={editorMode === "text" ? "default" : "ghost"}
-                size="sm"
-                className="h-6 px-2 text-xs"
-                aria-pressed={editorMode === "text"}
-                onClick={() => setEditorMode("text")}
-              >
-                {message("editorModeText")}
-              </Button>
-              <Button
-                variant={editorMode === "cues" ? "default" : "ghost"}
-                size="sm"
-                className="h-6 px-2 text-xs"
-                aria-pressed={editorMode === "cues"}
-                onClick={() => setEditorMode("cues")}
-              >
-                {message("editorModeCues", String(cueSession.cues.length))}
-              </Button>
-            </>
-          )}
-          {editorMode === "cues" && cueSession && view === "original" && (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6"
-              aria-label={message("copy")}
-              title={message("copy")}
-              disabled={!displayText}
-              onClick={() => void copy()}
-            >
-              <Copy size={13} aria-hidden="true" />
-            </Button>
-          )}
-          {draft && isEdited && view === "original" && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 gap-1 px-2 text-xs"
-              onClick={handleRevertAll}
-            >
-              <RotateCcw size={12} aria-hidden="true" />
-              {message("revertEdits")}
-            </Button>
-          )}
-        </div>
-      </div>
-      {sourceTrack.generated && (
-        <p className="m-0 text-xs text-muted" role="status">
-          {`${message(`timingProvenance_${sourceTrack.generated.timingProvenance}`)} · ${message(`timingBasis_${sourceTrack.generated.timingBasis.replace(/-/g, "_")}`)}${
-            sourceTrack.generated.requestedLanguage
-              ? ` · ${message(
-                  "sttRequestedLanguage",
-                  sourceTrack.generated.requestedLanguage ===
-                    WHISPER_AUTO_LANGUAGE
-                    ? message("sttLanguageAuto")
-                    : formatWhisperLanguageLabel(
-                        sourceTrack.generated.requestedLanguage,
-                      ),
-                )}`
-              : ""
-          }${
-            sourceTrack.generated.outputLanguage
-              ? ` · ${message(
-                  "sttOutputLanguage",
-                  formatWhisperLanguageLabel(
-                    sourceTrack.generated.outputLanguage,
-                  ),
-                )}`
-              : ""
-          }`}
-        </p>
-      )}
-      {droppedTimedEdits && view === "original" && (
-        <p className="m-0 text-xs text-muted" role="status">
-          {message("untimedTextEditNotice")}
-        </p>
-      )}
-      {editorMode === "cues" &&
-      cueSession &&
-      cueValidation &&
-      view === "original" ? (
-        <CueEditor
-          session={cueSession}
-          validation={cueValidation}
-          readOnly={transcribing}
-          canSeek={Boolean(active && playerId)}
-          onChangeField={changeCueField}
-          onRevertCue={handleRevertCue}
-          onSeek={(startMs) => void handleSeekToCue(startMs)}
-        />
-      ) : (
-        <SubtitlePreview
-          text={displayText}
-          readOnly={view !== "original" || transcribing}
-          loading={loading}
-          disabled={!memoReady && !draft}
-          maxLength={draft ? MAX_DRAFT_LENGTH : MAX_MEMO_LENGTH}
-          onChange={changeText}
-          onCopy={() => void copy()}
-        />
-      )}
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <label className="flex items-center gap-1">
-          {message("sourceLanguage")}
-          <select
-            className="rounded-md border border-border bg-background px-2 py-1"
-            value={sourceLanguage}
-            onChange={(event) => {
-              resetTranslation();
-              setTranslationRoutePlan(null);
-              languageJob.current?.abort();
-              setDetectingLanguage(false);
-              setLanguageStatus(null);
-              setSourceLanguage(event.target.value);
-            }}
-          >
-            <option value="">{message("languageUnknown")}</option>
-            {TRANSLATION_CATALOG_LANGUAGES.map((tag) => (
-              <option key={tag} value={tag}>
-                {formatTranslationLanguageLabel(tag)} ({tag})
-              </option>
-            ))}
-            {sourceLanguage &&
-              !TRANSLATION_CATALOG_LANGUAGES.includes(sourceLanguage) && (
-                <option value={sourceLanguage}>
-                  {formatTranslationLanguageLabel(sourceLanguage)} (
-                  {sourceLanguage})
-                </option>
-              )}
-          </select>
-        </label>
-        <Button
-          size="sm"
-          disabled={loading || !editorText.trim()}
-          onClick={() => {
-            if (detectingLanguage) {
-              languageJob.current?.abort();
-              setDetectingLanguage(false);
-              setLanguageStatus(null);
-            } else void detectLanguage();
-          }}
-        >
-          {message(detectingLanguage ? "cancelAi" : "detectLanguage")}
-        </Button>
-        {languageStatus && (
-          <span role="status">
-            {message(`aiState_${languageStatus.state}`)}{" "}
-            {languageStatus.progress !== undefined &&
-              `${Math.round(languageStatus.progress * 100)}%`}
-          </span>
-        )}
-      </div>
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <label className="flex items-center gap-1">
-          {message("targetLanguage")}
-          <select
-            className="rounded-md border border-border bg-background px-2 py-1"
-            value={targetLanguage}
-            onChange={(event) => {
-              const nextTarget = event.target.value;
-              setTargetLanguage(nextTarget);
-              setTranslationRoutePlan(null);
-              void saveSessionTargetLanguage(nextTarget);
-              // Switching target language never reruns STT, and reuses cached target if valid.
-              if (selectedGeneratedId) {
-                const record = generatedRecords.find(
-                  (r) => r.id === selectedGeneratedId,
-                );
-                if (record) {
-                  const cached = findMatchingCachedTranslation(
-                    record,
-                    sourceTrack,
-                    nextTarget,
-                    sourceLanguage,
-                  );
-                  if (cached) {
-                    translationJob.current?.abort();
-                    translationJob.current = null;
-                    setTranslating(false);
-                    setTranslation({
-                      track: cached.translatedTrack,
-                      failedIds: cached.failedIds,
-                      cancelled: false,
-                      routeKind: cached.routeKind,
-                      ...(cached.intermediateEnglishTrack
-                        ? {
-                            intermediateEnglishTrack:
-                              cached.intermediateEnglishTrack,
-                          }
-                        : {}),
-                    });
-                    setTranslationReusedFromCache(true);
-                    setView("translated");
-                    return;
-                  }
-                }
-              }
-              resetTranslation();
-            }}
-          >
-            {TRANSLATION_CATALOG_LANGUAGES.map((tag) => (
-              <option key={tag} value={tag}>
-                {formatTranslationLanguageLabel(tag)} ({tag})
-              </option>
-            ))}
-            {targetLanguage &&
-              !TRANSLATION_CATALOG_LANGUAGES.includes(targetLanguage) && (
-                <option value={targetLanguage}>
-                  {formatTranslationLanguageLabel(targetLanguage)} (
-                  {targetLanguage})
-                </option>
-              )}
-          </select>
-        </label>
-        <Button
-          size="sm"
-          disabled={
-            !translating &&
-            (loading ||
-              detectingLanguage ||
-              hasCueTimingErrors ||
-              !editorText.trim() ||
-              !sourceLanguage ||
-              areSameTranslationLanguage(sourceLanguage, targetLanguage) ||
-              (translationRoutePlan !== null &&
-                translationRoutePlan.kind !== "direct" &&
-                translationRoutePlan.kind !== "pivot-en"))
-          }
-          onClick={() =>
-            translating
-              ? resetTranslation()
-              : void startTranslation({
-                  forceFresh: translationReusedFromCache,
-                })
-          }
-        >
-          {message(
-            translating
-              ? "cancelAi"
-              : translationReusedFromCache
-                ? "retranslateSubtitles"
-                : translationRoutePlan?.requiresDownload
-                  ? translationRoutePlan.kind === "pivot-en"
-                    ? "translationDownloadPivotAndRun"
-                    : "translationDownloadAndRun"
-                  : "translateSubtitles",
-          )}
-        </Button>
-        {translationReusedFromCache && !translating && (
-          <span className="text-muted" role="status">
-            {message("cacheTranslationReused")}
-          </span>
-        )}
-        {translationStatus && (
-          <span role="status">
-            {message(`aiState_${translationStatus.state}`)}{" "}
-            {translationStatus.progress !== undefined &&
-              `${Math.round(translationStatus.progress * 100)}%`}{" "}
-            {progress}
-          </span>
-        )}
-        {translationRoutePlan && !translating && (
-          <span className="text-muted" role="status">
-            {translationRoutePlan.kind === "direct"
+
+      {/* 5. Footer */}
+      {(items.length > 0 || hasActiveSubtitle) && (
+        <footer className="popup-footer">
+          <span>
+            {items.length > 0
               ? message(
-                  "translationRouteDirect",
-                  `${translationRoutePlan.sourceLanguage} → ${translationRoutePlan.targetLanguage}`,
+                  "subtitleCount",
+                  new Intl.NumberFormat().format(items.length),
                 )
-              : translationRoutePlan.kind === "pivot-en"
-                ? message(
-                    "translationRoutePivotEn",
-                    `${translationRoutePlan.sourceLanguage} → en → ${translationRoutePlan.targetLanguage}`,
-                  )
-                : translationRoutePlan.kind === "same-language"
-                  ? message("translationRouteSameLanguage")
-                  : message("translationRouteUnavailable")}
+              : ""}
           </span>
-        )}
-        {translation && (
-          <label className="flex items-center gap-1">
-            {message("subtitleView")}
-            <select
-              className="rounded-md border border-border bg-background px-2 py-1"
-              value={view}
-              onChange={(event) => setView(event.target.value as typeof view)}
-            >
-              <option value="original">
-                {message(isGenerated ? "viewGenerated" : "viewOriginal")}
-              </option>
-              <option value="translated">{message("viewTranslated")}</option>
-              <option value="bilingual">{message("viewBilingual")}</option>
-            </select>
-          </label>
-        )}
-        {translation && translation.failedIds.length > 0 && (
-          <p role="alert">
-            {message(
-              "translationPartial",
-              String(translation.failedIds.length),
-            )}
-          </p>
-        )}
-      </div>
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <span>{message("exportView")}</span>
-        {(["txt", "srt", "vtt"] as const).map((format) => (
-          <Button
-            key={format}
-            variant="ghost"
-            size="sm"
-            disabled={!canExport || (format !== "txt" && !canExportTimed)}
-            onClick={() => exportView(format)}
-          >
-            {format.toUpperCase()}
-          </Button>
-        ))}
-        {exportIsApproximate && (
-          <span className="text-muted">
-            {message("exportApproximateNotice")}
+          <span>
+            {hasActiveSubtitle && !loading
+              ? message(
+                  "characterCount",
+                  new Intl.NumberFormat().format(countCodePoints(displayText)),
+                )
+              : ""}
           </span>
-        )}
-        {!canExportTimed && (
-          <span className="text-muted">
-            {message(isGenerated ? "exportUntimedUseTxt" : "timingUnavailable")}
-          </span>
-        )}
-      </div>
-      {active && (
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <Button
-            size="sm"
-            disabled={playerPending}
-            onClick={() => void searchPlayers()}
-          >
-            {message("findOverlayPlayer")}
-          </Button>
-          {playerSearched && players.length === 0 && (
-            <span role="status">{message("noPlayer")}</span>
-          )}
-          {players.length > 0 && (
-            <label className="flex items-center gap-1">
-              {message("videoPlayer")}
-              <select
-                className="rounded-md border border-border bg-background px-2 py-1"
-                value={playerId}
-                onChange={(event) => setPlayerId(event.target.value)}
-              >
-                <option value="">{message("selectPlayer")}</option>
-                {players.map((player, index) => (
-                  <option
-                    key={player.id}
-                    value={player.id}
-                    disabled={player.duration === null}
-                  >
-                    {index + 1}. {player.width}×{player.height} (
-                    {player.duration === null
-                      ? message("unsupportedPlayer")
-                      : Math.round(player.duration) + "s"}
-                    )
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-        </div>
+        </footer>
       )}
-      {active && (
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <Button
-            size="sm"
-            disabled={!playerId || !overlayCues || !canExport || overlayPending}
-            onClick={() => void applyOverlay()}
-          >
-            {message(overlayActive ? "updateOverlay" : "startOverlay")}
-          </Button>
-          {overlayActive && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void stopOverlay()}
-            >
-              {message("stopOverlay")}
-            </Button>
-          )}
-          {overlayActive && (
-            <span role="status">{message("overlayStarted")}</span>
-          )}
-          {overlayCues && overlayIsApproximate && (
-            <span className="text-muted">
-              {message("overlayApproximateNotice")}
-            </span>
-          )}
-          {!overlayCues && (
-            <span className="text-muted">{message("timingUnavailable")}</span>
-          )}
-        </div>
-      )}
-      <div className="character-count">
-        {message(
-          "characterCount",
-          new Intl.NumberFormat().format(countCodePoints(displayText)),
-        )}
-      </div>
+
       <Toaster position="bottom-center" closeButton={false} duration={2400} />
     </main>
   );

@@ -559,5 +559,83 @@
   },
   "cachedTargetsSummary": {
     "message": "キャッシュ: $1"
+  },
+  "showFloatingPanel": {
+    "message": "フローティング字幕パネルを表示"
+  },
+  "hideFloatingPanel": {
+    "message": "フローティング字幕パネルを閉じる"
+  },
+  "languageSettings": {
+    "message": "言語設定"
+  },
+  "languageAuto": {
+    "message": "自動"
+  },
+  "detectingLanguage": {
+    "message": "言語を検出中…"
+  },
+  "translatingSubtitles": {
+    "message": "翻訳中…"
+  },
+  "translationEmptyHint": {
+    "message": "翻訳アイコンをクリックしてローカル翻訳を開始します。"
+  },
+  "translationConsentPrompt": {
+    "message": "翻訳するためにローカル翻訳モデルをこのデバイスへダウンロードしますか？"
+  },
+  "translationConsentPivotPrompt": {
+    "message": "翻訳するためにローカル翻訳モデル（英語経由）をダウンロードしますか？"
+  },
+  "exportSubtitles": {
+    "message": "字幕をエクスポート"
+  },
+  "editTimestamps": {
+    "message": "タイムスタンプを編集"
+  },
+  "mediaReadyToGenerate": {
+    "message": "字幕は検出されませんでした。録画メディアから字幕を生成できます。"
+  },
+  "mediaSelectSource": {
+    "message": "字幕を生成するメディアを選択してください："
+  },
+  "mediaUnsupportedSegmented": {
+    "message": "分割ストリーム（HLS/DASH/MSE）はローカル字幕生成に対応していません。"
+  },
+  "mediaUnsupportedDrm": {
+    "message": "DRMで保護された動画音声にはアクセスできません。"
+  },
+  "mediaUnsupportedLive": {
+    "message": "ライブストリームは字幕生成に対応していません。"
+  },
+  "mediaUnsupportedOversized": {
+    "message": "このメディアは 50 MB のローカル処理上限を超えています。"
+  },
+  "generatingSubtitles": {
+    "message": "字幕を生成中…"
+  },
+  "sttConsentPrompt": {
+    "message": "字幕生成のためにローカル音声モデル（$1）をダウンロードしますか？"
+  },
+  "downloadAndGenerate": {
+    "message": "ダウンロードして生成"
+  },
+  "panelDragHandle": {
+    "message": "字幕パネルを移動（ドラッグまたは矢印キー）"
+  },
+  "closePanel": {
+    "message": "字幕パネルを閉じる"
+  },
+  "panelWaitingSubtitles": {
+    "message": "字幕を待機中…"
+  },
+  "panelNotTranslatedYet": {
+    "message": "未翻訳です。翻訳をクリックしてください。"
+  },
+  "panelOpenPopupToTranslate": {
+    "message": "ローカル翻訳を実行するにはツールバーから FrilSub を開いてください。"
+  },
+  "panelUntimedHint": {
+    "message": "同期再生に必要なタイムスタンプがありません。"
   }
 }

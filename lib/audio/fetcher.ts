@@ -57,11 +57,14 @@ export async function fetchAudioResource(
     }
 
     const contentType = response.headers.get("content-type") ?? "";
+    const contentRange = response.headers.get("content-range") ?? undefined;
+    const contentLengthHeader =
+      response.headers.get("content-length") ?? undefined;
     const detected = detectAudioResource(
       parsed.href,
       contentType,
-      response.headers.get("content-length") ?? undefined,
-      response.headers.get("content-range") ?? undefined,
+      contentLengthHeader,
+      contentRange,
     );
     if (detected?.kind === "unsupported-stream") {
       await response.body?.cancel();
@@ -72,7 +75,32 @@ export async function fetchAudioResource(
       throw new Error("audioUnsupportedCodec");
     }
 
-    const headerLength = Number(response.headers.get("content-length") ?? 0);
+    // Reject incomplete byte-range 206 responses rather than feeding partial
+    // chunks to offline audio decoding as if they were a complete file.
+    if (response.status === 206 && contentRange) {
+      const rangeMatch = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(
+        contentRange.trim(),
+      );
+      if (rangeMatch) {
+        const rangeStart = Number(rangeMatch[1]);
+        const rangeEnd = Number(rangeMatch[2]);
+        const totalBytes = rangeMatch[3] === "*" ? null : Number(rangeMatch[3]);
+        if (totalBytes !== null && totalBytes > maxBytes) {
+          await response.body?.cancel();
+          throw new Error("audioTooLarge");
+        }
+        if (
+          rangeStart > 0 ||
+          totalBytes === null ||
+          rangeEnd + 1 < totalBytes
+        ) {
+          await response.body?.cancel();
+          throw new Error("audioUnsupportedStream");
+        }
+      }
+    }
+
+    const headerLength = Number(contentLengthHeader ?? 0);
     if (Number.isFinite(headerLength) && headerLength > maxBytes) {
       await response.body?.cancel();
       throw new Error("audioTooLarge");

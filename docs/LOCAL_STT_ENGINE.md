@@ -8,8 +8,15 @@ This document records the exact dependency versions, model artifact pins, SHA-25
 - **Inference backend:** `onnxruntime-web@1.31.0-dev.20260914-8d85527a0` (MIT), preferring **WebGPU** when an adapter is available and falling back automatically to locally bundled **WASM SIMD** (`numThreads: 1`).
 - **Model:** Multilingual OpenAI Whisper Base quantized to 8-bit (`onnx-community/whisper-base`, pinned commit `27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c`).
 - **Model licenses:** OpenAI Whisper Base upstream weights are **MIT**; the Hugging Face `onnx-community/whisper-base` ONNX conversion repository is **Apache-2.0**.
-- **Supported languages:** English (`en`), Korean (`ko`), Japanese (`ja`).
+- **Supported languages:** Multilingual Whisper speech recognition (auto acoustic detection with manual override across the Whisper catalog).
 - **Timestamp provenance:** Genuine Whisper segment timestamps (`return_timestamps: true`). Segments with complete `[start, end]` timestamps are tagged `accurate`; segments with a missing end timestamp fall back to `approximate`; text without timestamps is tagged `unavailable` and normalized to an untimed track.
+
+## Video-to-Audio Association and Segmented Media Boundary
+
+- **Direct recorded media (supported):** When a video element uses a direct HTTP/HTTPS progressive audio or muxed video URL (including HTTP 206 byte-range playback that serves the complete resource on a full GET), FrilSub strictly associates the selected `<video>` element with the matching authorized `webRequest`-detected media resource via a non-reversible URL hash (`srcHash`) or canonical path without exposing signed URLs to UI components. Ambiguous multi-resource pages require explicit user selection rather than guessing.
+- **Segmented streams (currently unsupported for local STT generation):** Platforms using Media Source Extensions (`blob:` `<video>` sources) and adaptive chunk endpoints—such as YouTube/GoogleVideo `/videoplayback?...&range=...`, HLS (`.m3u8` / `.ts`), DASH (`.mpd` / `.m4s`), or servers returning incomplete `206 Partial Content` slices—are classified as `segmented_stream` and reported truthfully to the user instead of attempting to decode truncated fragments or auto-associating unrelated audio. Existing platform caption resources (e.g., `/api/timedtext` when captions are present) continue to be detected and prioritized as subtitle tracks.
+- **Future segmented media support (separate architectural work):** Supporting non-DRM segmented HLS/DASH/MSE audio without live capture or DRM bypass would require dedicated manifest/segment parsing, initialization-segment + media-segment reassembly, bounded multi-request fetching, and per-site verification. This is tracked separately from the video-first UI and floating subtitle panel refactor.
+- **Excluded media:** DRM-protected media (`video.mediaKeys`), live streams (`duration === Infinity`), and media exceeding the 50 MB / 30-minute local processing limits are surfaced truthfully without workarounds.
 
 ## Pinned Model Artifacts & Integrity Digests
 

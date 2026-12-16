@@ -559,5 +559,83 @@
   },
   "cachedTargetsSummary": {
     "message": "Cached: $1"
+  },
+  "showFloatingPanel": {
+    "message": "Show floating subtitle panel"
+  },
+  "hideFloatingPanel": {
+    "message": "Hide floating subtitle panel"
+  },
+  "languageSettings": {
+    "message": "Language settings"
+  },
+  "languageAuto": {
+    "message": "Auto"
+  },
+  "detectingLanguage": {
+    "message": "Detecting language…"
+  },
+  "translatingSubtitles": {
+    "message": "Translating…"
+  },
+  "translationEmptyHint": {
+    "message": "Click Translate to translate subtitles locally."
+  },
+  "translationConsentPrompt": {
+    "message": "Download the local translation model on this device to translate?"
+  },
+  "translationConsentPivotPrompt": {
+    "message": "Download the local translation models (via English) to translate?"
+  },
+  "exportSubtitles": {
+    "message": "Export subtitles"
+  },
+  "editTimestamps": {
+    "message": "Edit timestamps"
+  },
+  "mediaReadyToGenerate": {
+    "message": "No subtitles detected. Recorded media is available."
+  },
+  "mediaSelectSource": {
+    "message": "Select media source to generate subtitles:"
+  },
+  "mediaUnsupportedSegmented": {
+    "message": "Segmented streams (HLS/DASH/MSE) are not supported for local subtitle generation."
+  },
+  "mediaUnsupportedDrm": {
+    "message": "DRM-protected video audio cannot be accessed."
+  },
+  "mediaUnsupportedLive": {
+    "message": "Live streams are not supported for subtitle generation."
+  },
+  "mediaUnsupportedOversized": {
+    "message": "This media exceeds the 50 MB local processing limit."
+  },
+  "generatingSubtitles": {
+    "message": "Generating subtitles…"
+  },
+  "sttConsentPrompt": {
+    "message": "Download the local speech model ($1) on this device to generate subtitles?"
+  },
+  "downloadAndGenerate": {
+    "message": "Download & generate"
+  },
+  "panelDragHandle": {
+    "message": "Move subtitle panel (drag or use arrow keys)"
+  },
+  "closePanel": {
+    "message": "Close subtitle panel"
+  },
+  "panelWaitingSubtitles": {
+    "message": "Waiting for subtitles…"
+  },
+  "panelNotTranslatedYet": {
+    "message": "Not translated yet. Click Translate."
+  },
+  "panelOpenPopupToTranslate": {
+    "message": "Open FrilSub from the toolbar to translate locally."
+  },
+  "panelUntimedHint": {
+    "message": "Timestamps are unavailable for synchronized playback."
   }
 }

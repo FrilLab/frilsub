@@ -1,24 +1,22 @@
-import { Copy } from "lucide-react";
-import { Button } from "./ui/button";
 import { Spinner } from "./ui/spinner";
 import { Textarea } from "./ui/textarea";
 
 export function SubtitlePreview({
   text,
   loading,
-  disabled,
+  disabled = false,
   readOnly = false,
   maxLength,
+  placeholder,
   onChange,
-  onCopy,
 }: {
   text: string;
   loading: boolean;
-  disabled: boolean;
+  disabled?: boolean;
   readOnly?: boolean;
   maxLength: number;
+  placeholder?: string;
   onChange: (text: string) => void;
-  onCopy: () => void;
 }) {
   return (
     <div className="preview-wrap">
@@ -28,29 +26,16 @@ export function SubtitlePreview({
           <span>{chrome.i18n.getMessage("loading")}</span>
         </div>
       ) : (
-        <>
-          <Textarea
-            aria-label={chrome.i18n.getMessage("previewLabel")}
-            placeholder={chrome.i18n.getMessage("editorPlaceholder")}
-            disabled={disabled}
-            readOnly={readOnly}
-            maxLength={maxLength}
-            value={text}
-            onChange={(event) => onChange(event.target.value)}
-            className="preview-textarea"
-          />
-          <Button
-            variant="ghost"
-            size="icon"
-            className="copy-button"
-            aria-label={chrome.i18n.getMessage("copy")}
-            title={chrome.i18n.getMessage("copy")}
-            disabled={disabled || !text}
-            onClick={onCopy}
-          >
-            <Copy size={15} />
-          </Button>
-        </>
+        <Textarea
+          aria-label={chrome.i18n.getMessage("previewLabel")}
+          placeholder={placeholder ?? ""}
+          disabled={disabled}
+          readOnly={readOnly}
+          maxLength={maxLength}
+          value={text}
+          onChange={(event) => onChange(event.target.value)}
+          className="preview-textarea"
+        />
       )}
     </div>
   );

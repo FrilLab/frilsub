@@ -13,6 +13,8 @@ async function readAudioEntries(tabId: number): Promise<AudioEntry[]> {
 export function sanitizeAudioEntry(entry: AudioEntry): AudioResourceSummary {
   return {
     id: entry.id,
+    ...(entry.urlHash ? { urlHash: entry.urlHash } : {}),
+    ...(entry.canonicalPath ? { canonicalPath: entry.canonicalPath } : {}),
     name: entry.name,
     format: entry.format,
     kind: entry.kind,
@@ -42,6 +44,22 @@ export async function addAudioResource(
     if (
       list.length >= MAX_AUDIO_PER_TAB ||
       list.some((item) => item.url === entry.url)
+    ) {
+      return false;
+    }
+    // Deduplicate repeated segmented adaptive-stream chunk requests by
+    // canonical endpoint + format so DASH/MSE players do not flood the tab list.
+    if (
+      entry.kind === "unsupported-stream" &&
+      entry.unsupportedReason === "segmented_stream" &&
+      entry.canonicalPath &&
+      list.some(
+        (item) =>
+          item.kind === "unsupported-stream" &&
+          item.unsupportedReason === "segmented_stream" &&
+          item.canonicalPath === entry.canonicalPath &&
+          item.format === entry.format,
+      )
     ) {
       return false;
     }

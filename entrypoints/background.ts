@@ -4,6 +4,11 @@ import {
   hasCrossSiteAccess,
   validActivation,
 } from "../lib/activation";
+import {
+  getSessionTargetLanguage,
+  normalizeTranslationLanguageTag,
+  saveSessionTargetLanguage,
+} from "../lib/ai/languages";
 import { detectAudioResource, isReplayableAudio } from "../lib/audio/detector";
 import {
   addAudioResource,
@@ -23,7 +28,7 @@ import {
   getDetectionSettings,
   saveDetectionSettings,
 } from "../lib/detection-state";
-import { isExtensionMessage } from "../lib/messaging";
+import { isExtensionMessage, isPanelRuntimeMessage } from "../lib/messaging";
 import {
   hasHostAccess,
   isReplayable,
@@ -40,6 +45,7 @@ import {
 import {
   clearDetectedGeneratedTranscripts,
   clearTabGeneratedTranscripts,
+  findMatchingCachedTranslation,
   getTabGeneratedTranscripts,
   removeGeneratedTranscript,
   saveGeneratedTranscript,
@@ -49,8 +55,22 @@ import {
 import { detectSubtitle } from "../lib/subtitles/detector";
 import { fetchSubtitle } from "../lib/subtitles/fetcher";
 import { parseSubtitleTrack } from "../lib/subtitles/parser";
-import { stopVideoOverlay } from "../lib/video/overlay";
-import type { ExtensionMessage } from "../types/subtitle";
+import {
+  pushFloatingPanelUpdate,
+  stopVideoOverlay,
+} from "../lib/video/overlay";
+import { buildFloatingPanelPayload } from "../lib/video/panel-payload";
+import {
+  clearTabPanelState,
+  createEmptyTabPanelState,
+  findCachedTabTranslation,
+  getFloatingPanelPosition,
+  getTabPanelState,
+  saveFloatingPanelPosition,
+  saveTabPanelState,
+  type TabPanelState,
+} from "../lib/video/panel-state";
+import type { ExtensionMessage, PanelRuntimeMessage } from "../types/subtitle";
 
 const MAX_IN_FLIGHT = 2;
 const requests = new Map<AbortController, number>();
@@ -98,9 +118,13 @@ async function resetCapture(clearActivation = true, clearAllGenerated = true) {
   const generatedKeys = Object.keys(data).filter((key) =>
     /^generatedTab:\d+$/.test(key),
   );
+  const panelKeys = Object.keys(data).filter((key) =>
+    /^panelState:\d+$/.test(key),
+  );
   await chrome.storage.session.remove([
     ...subtitleKeys,
     ...audioKeys,
+    ...panelKeys,
     ...(clearAllGenerated ? generatedKeys : []),
     "captureScope",
     ...(clearActivation ? [ACTIVATION_KEY] : []),
@@ -190,6 +214,11 @@ async function stateFor(tabId: number) {
         .map(sanitizeAudioEntry)
     : [];
   const generatedTranscripts = await getTabGeneratedTranscripts(tabId);
+  const existingPanelState = await getTabPanelState(tabId);
+  const panelState =
+    existingPanelState && existingPanelState.pageOrigin === (origin ?? "")
+      ? existingPanelState
+      : null;
   await setTabAppearance(tabId, active, subtitles.length);
   return {
     ok: true,
@@ -202,6 +231,7 @@ async function stateFor(tabId: number) {
     subtitles,
     audioResources,
     generatedTranscripts,
+    panelState,
   };
 }
 
@@ -295,6 +325,8 @@ const capture = createCaptureListener((details): undefined => {
       await addAudioResource(details.tabId, {
         id: crypto.randomUUID(),
         url: details.url,
+        urlHash: audioCandidate.urlHash,
+        canonicalPath: audioCandidate.canonicalPath,
         name: audioCandidate.name,
         format: audioCandidate.format,
         kind: audioCandidate.kind,
@@ -320,6 +352,7 @@ export default defineBackground(() => {
       await clearTab(tabId);
       await clearTabAudioResources(tabId);
       await clearTabGeneratedTranscripts(tabId);
+      await clearTabPanelState(tabId);
       await cancelPendingForTab(tabId);
       await stateFor(tabId);
     }).catch(() => undefined);
@@ -333,6 +366,7 @@ export default defineBackground(() => {
       await clearTab(tabId);
       await clearTabAudioResources(tabId);
       await clearTabGeneratedTranscripts(tabId);
+      await clearTabPanelState(tabId);
       await cancelPendingForTab(tabId);
       tabRevisions.delete(tabId);
     }).catch(() => undefined);
@@ -363,26 +397,45 @@ export default defineBackground(() => {
 
   chrome.runtime.onMessage.addListener(
     (message: unknown, sender, sendResponse) => {
+      if (sender.id !== chrome.runtime.id) return;
+
       const popupUrl = chrome.runtime.getURL("popup.html");
       const fromPopup =
         sender.url === popupUrl ||
         (typeof sender.url === "string" &&
           sender.url.startsWith(`${popupUrl}?`));
-      if (
-        sender.id !== chrome.runtime.id ||
-        !fromPopup ||
-        !isExtensionMessage(message)
-      )
-        return;
-      void handle(message)
-        .then(sendResponse)
-        .catch((error: unknown) => {
-          sendResponse({
-            ok: false,
-            error: error instanceof Error ? error.message : "requestFailed",
+
+      if (fromPopup && isExtensionMessage(message)) {
+        void handle(message)
+          .then(sendResponse)
+          .catch((error: unknown) => {
+            sendResponse({
+              ok: false,
+              error: error instanceof Error ? error.message : "requestFailed",
+            });
           });
-        });
-      return true;
+        return true;
+      }
+
+      if (
+        !fromPopup &&
+        sender.frameId === 0 &&
+        typeof sender.tab?.id === "number" &&
+        isPanelRuntimeMessage(message)
+      ) {
+        const senderTabId = sender.tab.id;
+        const senderOrigin = webOrigin(sender.url);
+        if (!senderOrigin) return;
+        void handlePanelMessage(senderTabId, senderOrigin, message)
+          .then(sendResponse)
+          .catch((error: unknown) => {
+            sendResponse({
+              ok: false,
+              error: error instanceof Error ? error.message : "requestFailed",
+            });
+          });
+        return true;
+      }
     },
   );
 
@@ -393,11 +446,278 @@ export default defineBackground(() => {
   void serial(reconcileCapture).catch(() => undefined);
 });
 
+async function handlePanelMessage(
+  tabId: number,
+  senderOrigin: string,
+  message: PanelRuntimeMessage,
+): Promise<Record<string, unknown>> {
+  return serial(async () => {
+    const hasScripting = await chrome.permissions.contains({
+      permissions: ["scripting"],
+    });
+    if (!hasScripting) throw new Error("permissionDenied");
+    const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+    if (!tab || webOrigin(tab.url) !== senderOrigin) {
+      throw new Error("permissionDenied");
+    }
+
+    if (message.type === "PANEL_SET_POSITION") {
+      await saveFloatingPanelPosition(message.position);
+      return { ok: true };
+    }
+
+    const existing =
+      (await getTabPanelState(tabId)) ??
+      createEmptyTabPanelState(
+        tabId,
+        revisionFor(tabId),
+        senderOrigin,
+        await getSessionTargetLanguage(),
+      );
+
+    if (existing.pageOrigin && existing.pageOrigin !== senderOrigin) {
+      throw new Error("permissionDenied");
+    }
+
+    if (message.type === "PANEL_CLOSED_BY_USER") {
+      const next: TabPanelState = {
+        ...existing,
+        panelOpen: false,
+        panelClosedEpoch: existing.panelClosedEpoch + 1,
+      };
+      await saveTabPanelState(tabId, next);
+      return { ok: true, panelState: next };
+    }
+
+    if (message.type === "PANEL_VIDEO_REPLACED") {
+      const next: TabPanelState = {
+        ...existing,
+        selectedSourceKind: null,
+        selectedSourceId: null,
+        selectedFilename: null,
+        originalTrack: null,
+        translatedTrack: null,
+        translationRouteKind: null,
+        translationFailedIds: [],
+        view: "original",
+        detectedSourceLanguage: "",
+        translationStatus: { state: "idle" },
+        generationStatus: { state: "idle" },
+      };
+      await saveTabPanelState(tabId, next);
+      if (next.panelOpen) {
+        const position = await getFloatingPanelPosition();
+        await pushFloatingPanelUpdate(
+          tabId,
+          buildFloatingPanelPayload(next, position),
+        );
+      }
+      return { ok: true, panelState: next };
+    }
+
+    if (message.type === "PANEL_SET_VIEW") {
+      const next: TabPanelState = { ...existing, view: message.view };
+      await saveTabPanelState(tabId, next);
+      return { ok: true, panelState: next };
+    }
+
+    if (message.type === "PANEL_SELECT_PLAYER") {
+      const next: TabPanelState = {
+        ...existing,
+        selectedPlayerId: message.playerId || null,
+      };
+      await saveTabPanelState(tabId, next);
+      return { ok: true, panelState: next };
+    }
+
+    if (message.type === "PANEL_SET_LANGUAGES") {
+      const nextSource = message.sourceLanguage
+        ? (normalizeTranslationLanguageTag(message.sourceLanguage) ?? "")
+        : "";
+      const nextTarget =
+        normalizeTranslationLanguageTag(message.targetLanguage) ??
+        existing.targetLanguage;
+      await saveSessionTargetLanguage(nextTarget);
+
+      // Reuse cached translation for the new target language if valid without rerunning STT.
+      const effectiveSource =
+        nextSource ||
+        existing.detectedSourceLanguage ||
+        existing.originalTrack?.language ||
+        "";
+      let cached = findCachedTabTranslation(
+        existing,
+        existing.selectedSourceId,
+        existing.originalTrack,
+        nextTarget,
+        effectiveSource,
+      );
+      if (
+        !cached &&
+        existing.selectedSourceKind === "generated" &&
+        existing.selectedSourceId &&
+        existing.originalTrack
+      ) {
+        const generated = await getTabGeneratedTranscripts(tabId);
+        const record = generated.find(
+          (r) => r.id === existing.selectedSourceId,
+        );
+        if (record) {
+          cached = findMatchingCachedTranslation(
+            record,
+            existing.originalTrack,
+            nextTarget,
+            effectiveSource,
+          );
+        }
+      }
+
+      const next: TabPanelState = {
+        ...existing,
+        sourceLanguage: nextSource,
+        targetLanguage: nextTarget,
+        translatedTrack: cached ? cached.translatedTrack : null,
+        translationRouteKind: cached ? cached.routeKind : null,
+        translationFailedIds: cached ? [...cached.failedIds] : [],
+        translationStatus: cached ? { state: "ready" } : { state: "idle" },
+      };
+      await saveTabPanelState(tabId, next);
+      if (next.panelOpen) {
+        const position = await getFloatingPanelPosition();
+        await pushFloatingPanelUpdate(
+          tabId,
+          buildFloatingPanelPayload(next, position),
+        );
+      }
+      return { ok: true, panelState: next };
+    }
+
+    if (message.type === "PANEL_REQUEST_TRANSLATE") {
+      if (!existing.originalTrack) {
+        return { ok: false, reason: "no_subtitles" };
+      }
+      const effectiveSource =
+        existing.sourceLanguage ||
+        existing.detectedSourceLanguage ||
+        existing.originalTrack.language ||
+        "";
+      let cached = findCachedTabTranslation(
+        existing,
+        existing.selectedSourceId,
+        existing.originalTrack,
+        existing.targetLanguage,
+        effectiveSource,
+      );
+      if (
+        !cached &&
+        existing.selectedSourceKind === "generated" &&
+        existing.selectedSourceId
+      ) {
+        const generated = await getTabGeneratedTranscripts(tabId);
+        const record = generated.find(
+          (r) => r.id === existing.selectedSourceId,
+        );
+        if (record) {
+          cached = findMatchingCachedTranslation(
+            record,
+            existing.originalTrack,
+            existing.targetLanguage,
+            effectiveSource,
+          );
+        }
+      }
+
+      if (cached && cached.status === "complete") {
+        const next: TabPanelState = {
+          ...existing,
+          translatedTrack: cached.translatedTrack,
+          translationRouteKind: cached.routeKind,
+          translationFailedIds: [...cached.failedIds],
+          view: "translated",
+          translationStatus: { state: "ready" },
+        };
+        await saveTabPanelState(tabId, next);
+        if (next.panelOpen) {
+          const position = await getFloatingPanelPosition();
+          await pushFloatingPanelUpdate(
+            tabId,
+            buildFloatingPanelPayload(next, position),
+          );
+        }
+        return { ok: true, fromCache: true };
+      }
+
+      // Forward to an already-open FrilSub popup/extension document if present.
+      const popupHandled = (await chrome.runtime
+        .sendMessage({ type: "EXECUTE_PANEL_TRANSLATE", tabId })
+        .catch(() => null)) as { ok?: boolean } | null;
+
+      if (popupHandled?.ok) {
+        return { ok: true };
+      }
+
+      // Chrome Translator API / model download consent requires an extension
+      // document context. Never fake translation silently.
+      const next: TabPanelState = {
+        ...existing,
+        translationStatus: { state: "needs_popup" },
+      };
+      await saveTabPanelState(tabId, next);
+      if (next.panelOpen) {
+        const position = await getFloatingPanelPosition();
+        await pushFloatingPanelUpdate(
+          tabId,
+          buildFloatingPanelPayload(next, position),
+        );
+      }
+      return { ok: false, reason: "open_popup_required" };
+    }
+
+    return { ok: false };
+  });
+}
+
 async function handle(
   message: ExtensionMessage,
 ): Promise<Record<string, unknown>> {
   if (message.type === "GET_STATE")
     return serial(() => stateFor(message.tabId));
+  if (message.type === "SYNC_TAB_PANEL_STATE") {
+    return serial(async () => {
+      if (message.revision !== revisionFor(message.tabId)) {
+        return { ok: false, error: "staleRevision" };
+      }
+      const existing = await getTabPanelState(message.tabId);
+      const incoming = message.state as unknown as TabPanelState;
+      const incomingEpoch =
+        typeof incoming.panelClosedEpoch === "number"
+          ? incoming.panelClosedEpoch
+          : 0;
+      const existingEpoch = existing?.panelClosedEpoch ?? 0;
+      const explicitReopen =
+        Boolean(incoming.panelOpen) && incomingEpoch >= existingEpoch;
+      const panelOpen =
+        existing && incomingEpoch < existingEpoch
+          ? false
+          : explicitReopen || Boolean(incoming.panelOpen);
+      const merged: TabPanelState = {
+        ...incoming,
+        tabId: message.tabId,
+        revision: message.revision,
+        panelOpen,
+        panelClosedEpoch: Math.max(incomingEpoch, existingEpoch),
+      };
+      const saved = await saveTabPanelState(message.tabId, merged);
+      if (saved.panelOpen) {
+        const position = await getFloatingPanelPosition();
+        await pushFloatingPanelUpdate(
+          message.tabId,
+          buildFloatingPanelPayload(saved, position),
+        );
+      }
+      return { ok: true, panelState: saved };
+    });
+  }
   if (message.type === "STOP_DETECTION") {
     invalidate();
     return serial(async () => {

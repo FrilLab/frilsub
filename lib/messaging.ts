@@ -1,4 +1,4 @@
-import type { ExtensionMessage } from "../types/subtitle";
+import type { ExtensionMessage, PanelRuntimeMessage } from "../types/subtitle";
 
 export function isExtensionMessage(value: unknown): value is ExtensionMessage {
   if (!value || typeof value !== "object") return false;
@@ -10,6 +10,12 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
       return true;
     case "STOP_DETECTION":
       return true;
+    case "SYNC_TAB_PANEL_STATE":
+      return (
+        validRevision(message.revision) &&
+        typeof message.state === "object" &&
+        message.state !== null
+      );
     case "BEGIN_ACTIVATION":
       return (
         typeof message.origin === "string" &&
@@ -125,4 +131,44 @@ function isCachedTranslationObject(value: unknown): boolean {
     (entry.intermediateEnglishTrack === undefined ||
       isTrackObject(entry.intermediateEnglishTrack))
   );
+}
+
+export function isPanelRuntimeMessage(
+  value: unknown,
+): value is PanelRuntimeMessage {
+  if (!value || typeof value !== "object") return false;
+  const message = value as Record<string, unknown>;
+  switch (message.type) {
+    case "PANEL_SET_VIEW":
+      return message.view === "original" || message.view === "translated";
+    case "PANEL_SET_LANGUAGES":
+      return (
+        typeof message.sourceLanguage === "string" &&
+        message.sourceLanguage.length <= 32 &&
+        typeof message.targetLanguage === "string" &&
+        message.targetLanguage.length > 0 &&
+        message.targetLanguage.length <= 32
+      );
+    case "PANEL_SELECT_PLAYER":
+      return (
+        typeof message.playerId === "string" && message.playerId.length <= 128
+      );
+    case "PANEL_REQUEST_TRANSLATE":
+    case "PANEL_CLOSED_BY_USER":
+    case "PANEL_VIDEO_REPLACED":
+      return true;
+    case "PANEL_SET_POSITION": {
+      const pos = message.position as Record<string, unknown> | undefined;
+      return (
+        typeof pos === "object" &&
+        pos !== null &&
+        typeof pos.xRatio === "number" &&
+        Number.isFinite(pos.xRatio) &&
+        typeof pos.yRatio === "number" &&
+        Number.isFinite(pos.yRatio)
+      );
+    }
+    default:
+      return false;
+  }
 }

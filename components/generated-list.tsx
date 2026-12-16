@@ -10,11 +10,13 @@ export function GeneratedList({
   selectedId,
   onSelect,
   onRemove,
+  onClearAll,
 }: {
   records: readonly GeneratedTranscriptRecord[];
   selectedId: string | null;
   onSelect: (record: GeneratedTranscriptRecord) => void;
   onRemove: (id: string) => void;
+  onClearAll: () => void;
 }) {
   if (records.length === 0) return null;
 
@@ -23,12 +25,22 @@ export function GeneratedList({
       className="audio-panel"
       aria-label={message("generatedHistoryLabel")}
     >
-      <span className="text-xs text-muted">
-        {message(
-          "generatedCount",
-          new Intl.NumberFormat().format(records.length),
-        )}
-      </span>
+      <div className="audio-panel-header">
+        <span className="text-xs text-muted">
+          {message(
+            "generatedCount",
+            new Intl.NumberFormat().format(records.length),
+          )}
+        </span>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-6 px-2 text-xs"
+          onClick={onClearAll}
+        >
+          {message("clearSessionCache")}
+        </Button>
+      </div>
       <ul className="audio-list">
         {records.map((record) => {
           const active = selectedId === record.id;
@@ -39,6 +51,7 @@ export function GeneratedList({
           const label =
             record.recognizedTrack.generated?.sourceAudioName ??
             record.filename;
+          const cachedTargets = Object.keys(record.translations ?? {});
           return (
             <li
               key={record.id}
@@ -63,6 +76,10 @@ export function GeneratedList({
                         : "provenanceGenerated",
                     )}{" "}
                     · {message(`timingProvenance_${provenance}`)}
+                    {record.status === "partial" ? " · partial" : ""}
+                    {cachedTargets.length > 0
+                      ? ` · ${message("cachedTargetsSummary", cachedTargets.join(", "))}`
+                      : ""}
                   </span>
                 </span>
               </button>

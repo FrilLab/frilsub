@@ -55,6 +55,7 @@ export function AudioPanel({
   sttLanguageStale,
   targetLanguage,
   progressiveSnapshot,
+  cachedStatus,
   transcribing,
   downloadingModel,
   sttCapability,
@@ -70,6 +71,7 @@ export function AudioPanel({
   onDeleteModel,
   onGenerateSubtitles,
   onGenerateAndTranslate,
+  onForceRegenerate,
   onCancelTranscription,
   onOpenWorkspaceTab,
 }: {
@@ -83,6 +85,10 @@ export function AudioPanel({
   sttLanguageStale: boolean;
   targetLanguage: string;
   progressiveSnapshot: ProgressiveJobSnapshot | null;
+  cachedStatus: {
+    readonly kind: "complete" | "partial";
+    readonly coveredThroughMs: number;
+  } | null;
   transcribing: boolean;
   downloadingModel: boolean;
   sttCapability: LocalSttCapability | null;
@@ -98,6 +104,7 @@ export function AudioPanel({
   onDeleteModel: () => void;
   onGenerateSubtitles: () => void;
   onGenerateAndTranslate: () => void;
+  onForceRegenerate: () => void;
   onCancelTranscription: () => void;
   onOpenWorkspaceTab: () => void;
 }) {
@@ -336,11 +343,24 @@ export function AudioPanel({
               {message(
                 transcribing || downloadingModel
                   ? "cancelAi"
-                  : sttLanguageStale
-                    ? "regenerateSubtitles"
-                    : "generateSubtitles",
+                  : cachedStatus?.kind === "partial"
+                    ? "resumeRemaining"
+                    : sttLanguageStale
+                      ? "regenerateSubtitles"
+                      : "generateSubtitles",
               )}
             </Button>
+            {cachedStatus && !transcribing && !downloadingModel && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2 text-xs"
+                disabled={busy || sttCapability?.state !== "ready"}
+                onClick={onForceRegenerate}
+              >
+                {message("regenerateSubtitles")}
+              </Button>
+            )}
             {sttCapability?.state === "ready" &&
               !transcribing &&
               !downloadingModel && (
@@ -373,6 +393,16 @@ export function AudioPanel({
               {message("sttLanguageUncertain")}
             </p>
           )}
+          {cachedStatus && !transcribing && !downloadingModel && (
+            <p className="m-0 text-xs text-muted" role="status">
+              {cachedStatus.kind === "complete"
+                ? message("cacheReusedNotice")
+                : message(
+                    "cachePartialNotice",
+                    `${formatDuration(cachedStatus.coveredThroughMs)} / ${formatDuration(extracted.durationMs)}`,
+                  )}
+            </p>
+          )}
           {sttLanguageStale && !transcribing && !downloadingModel && (
             <p className="m-0 text-xs text-muted" role="status">
               {message("sttLanguageStaleNotice")}
@@ -386,7 +416,7 @@ export function AudioPanel({
               </span>
             </div>
           )}
-          {transcribing && (progressiveSnapshot || sttProgress) && (
+          {transcribing && (
             <div className="audio-status flex-wrap" role="status">
               <Spinner />
               <span>
@@ -395,10 +425,12 @@ export function AudioPanel({
                       "progressiveGeneratedCoverage",
                       `${formatDuration(progressiveSnapshot.generatedThroughMs)} / ${formatDuration(progressiveSnapshot.totalDurationMs)}`,
                     )} (${progressiveSnapshot.completedChunks}/${progressiveSnapshot.totalChunks})`
-                  : message(
-                      "sttProgressChunks",
-                      `${sttProgress?.completedChunks ?? 0}/${sttProgress?.totalChunks ?? 0}`,
-                    )}
+                  : sttProgress
+                    ? message(
+                        "sttProgressChunks",
+                        `${sttProgress.completedChunks}/${sttProgress.totalChunks}`,
+                      )
+                    : message("loading")}
               </span>
               {progressiveSnapshot &&
                 progressiveSnapshot.mode === "generate-and-translate" &&

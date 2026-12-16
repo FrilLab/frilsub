@@ -28,7 +28,9 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
         typeof message.filename === "string" &&
         message.filename.length > 0 &&
         message.filename.length <= 256 &&
-        isTrackObject(message.track)
+        isTrackObject(message.track) &&
+        (message.cacheIdentity === undefined ||
+          isCacheIdentityObject(message.cacheIdentity))
       );
     case "UPDATE_GENERATED_EDIT":
       return (
@@ -36,8 +38,16 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
         validId(message.id) &&
         (message.editedTrack === null || isTrackObject(message.editedTrack))
       );
+    case "SAVE_GENERATED_TRANSLATION":
+      return (
+        validRevision(message.revision) &&
+        validId(message.id) &&
+        isCachedTranslationObject(message.entry)
+      );
     case "REMOVE_GENERATED_TRANSCRIPT":
       return validRevision(message.revision) && validId(message.id);
+    case "CLEAR_GENERATED_TRANSCRIPTS":
+      return validRevision(message.revision);
     default:
       return false;
   }
@@ -57,8 +67,62 @@ function isTrackObject(value: unknown): boolean {
   return (
     typeof track.id === "string" &&
     track.id.length > 0 &&
-    track.id.length <= 128 &&
+    track.id.length <= 256 &&
     typeof track.plainText === "string" &&
     (track.timing === "timed" || track.timing === "untimed")
+  );
+}
+
+function isCacheIdentityObject(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const id = value as Record<string, unknown>;
+  return (
+    (id.sourceType === "detected-resource" || id.sourceType === "local-file") &&
+    typeof id.sourceAudioId === "string" &&
+    id.sourceAudioId.length > 0 &&
+    id.sourceAudioId.length <= 256 &&
+    typeof id.audioFingerprint === "string" &&
+    id.audioFingerprint.length > 0 &&
+    id.audioFingerprint.length <= 128 &&
+    typeof id.durationMs === "number" &&
+    Number.isFinite(id.durationMs) &&
+    id.durationMs > 0 &&
+    typeof id.timelineOffsetMs === "number" &&
+    Number.isFinite(id.timelineOffsetMs) &&
+    id.timelineOffsetMs >= 0 &&
+    typeof id.modelRevision === "string" &&
+    id.modelRevision.length > 0 &&
+    id.modelRevision.length <= 128 &&
+    typeof id.requestedLanguage === "string" &&
+    id.requestedLanguage.length > 0 &&
+    id.requestedLanguage.length <= 32 &&
+    typeof id.outputLanguage === "string" &&
+    id.outputLanguage.length > 0 &&
+    id.outputLanguage.length <= 32
+  );
+}
+
+function isCachedTranslationObject(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const entry = value as Record<string, unknown>;
+  return (
+    typeof entry.sourceTrackRevision === "string" &&
+    entry.sourceTrackRevision.length > 0 &&
+    entry.sourceTrackRevision.length <= 128 &&
+    typeof entry.sourceLanguage === "string" &&
+    entry.sourceLanguage.length > 0 &&
+    entry.sourceLanguage.length <= 32 &&
+    typeof entry.targetLanguage === "string" &&
+    entry.targetLanguage.length > 0 &&
+    entry.targetLanguage.length <= 32 &&
+    (entry.routeKind === "direct" || entry.routeKind === "pivot-en") &&
+    (entry.status === "complete" || entry.status === "partial") &&
+    typeof entry.coveredThroughMs === "number" &&
+    Number.isFinite(entry.coveredThroughMs) &&
+    entry.coveredThroughMs >= 0 &&
+    Array.isArray(entry.failedIds) &&
+    isTrackObject(entry.translatedTrack) &&
+    (entry.intermediateEnglishTrack === undefined ||
+      isTrackObject(entry.intermediateEnglishTrack))
   );
 }

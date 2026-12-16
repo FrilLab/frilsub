@@ -535,5 +535,29 @@
   },
   "progressiveStrategyPipelined": {
     "message": "점진 파이프라인 모드"
+  },
+  "cacheReusedNotice": {
+    "message": "세션 캐시에서 재사용됨 (재변환 없음)."
+  },
+  "cachePartialNotice": {
+    "message": "부분 자막이 캐시됨 ($1) — 남은 구간을 이어서 처리할 수 있습니다."
+  },
+  "cacheTranslationReused": {
+    "message": "캐시된 번역을 재사용했습니다."
+  },
+  "clearSessionCache": {
+    "message": "세션 캐시 지우기"
+  },
+  "sessionCacheCleared": {
+    "message": "탭 세션 캐시를 지웠습니다."
+  },
+  "retranslateSubtitles": {
+    "message": "다시 번역"
+  },
+  "resumeRemaining": {
+    "message": "남은 구간 이어하기"
+  },
+  "cachedTargetsSummary": {
+    "message": "캐시됨: $1"
   }
 }

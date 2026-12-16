@@ -4,6 +4,14 @@ import {
   hasCrossSiteAccess,
   validActivation,
 } from "../lib/activation";
+import { detectAudioResource, isReplayableAudio } from "../lib/audio/detector";
+import {
+  addAudioResource,
+  clearTabAudioResources,
+  findAudioResource,
+  getTabAudioResources,
+  sanitizeAudioEntry,
+} from "../lib/audio/storage";
 import { setTabAppearance } from "../lib/badge";
 import {
   createCaptureListener,
@@ -74,14 +82,18 @@ async function resetCapture(clearActivation = true) {
     ),
   );
   const data = await chrome.storage.session.get(null);
-  const keys = Object.keys(data).filter((key) => /^tab:\d+$/.test(key));
+  const subtitleKeys = Object.keys(data).filter((key) => /^tab:\d+$/.test(key));
+  const audioKeys = Object.keys(data).filter((key) =>
+    /^audioTab:\d+$/.test(key),
+  );
   await chrome.storage.session.remove([
-    ...keys,
+    ...subtitleKeys,
+    ...audioKeys,
     "captureScope",
     ...(clearActivation ? [ACTIVATION_KEY] : []),
   ]);
   await Promise.all(
-    keys.map((key) => setTabAppearance(Number(key.slice(4)), false, 0)),
+    subtitleKeys.map((key) => setTabAppearance(Number(key.slice(4)), false, 0)),
   );
 }
 
@@ -152,6 +164,11 @@ async function stateFor(tabId: number) {
         (entry) => entry.pageOrigin === origin,
       )
     : [];
+  const audioResources = active
+    ? (await getTabAudioResources(tabId))
+        .filter((entry) => entry.pageOrigin === origin)
+        .map(sanitizeAudioEntry)
+    : [];
   await setTabAppearance(tabId, active, subtitles.length);
   return {
     ok: true,
@@ -161,6 +178,7 @@ async function stateFor(tabId: number) {
     crossSiteGranted,
     origin,
     subtitles,
+    audioResources,
   };
 }
 
@@ -194,41 +212,80 @@ async function reconcileCapture() {
 }
 
 const capture = createCaptureListener((details): undefined => {
-  if (
-    details.tabId < 0 ||
-    !isReplayable(details.method, details.statusCode, details.type)
-  )
-    return;
-  const contentType =
+  if (details.tabId < 0) return;
+  const headerValue = (name: string) =>
     details.responseHeaders?.find(
-      (header) => header.name.toLowerCase() === "content-type",
+      (header) => header.name.toLowerCase() === name,
     )?.value ?? "";
-  if (!isSafeSubtitleMime(contentType)) return;
-  const candidate = detectSubtitle(details.url, contentType);
-  if (!candidate || !webOrigin(details.url)) return;
-  const observedRevision = revisionFor(details.tabId);
-  void serial(async () => {
-    const origin = await authorizedOrigin(details.tabId);
-    if (
-      !origin ||
-      webOrigin(details.initiator) !== origin ||
-      !(await hasHostAccess(details.url)) ||
-      observedRevision !== revisionFor(details.tabId)
-    )
-      return;
-    const added = await addSubtitle(details.tabId, {
-      id: crypto.randomUUID(),
-      url: details.url,
-      name: candidate.name,
-      format: candidate.format,
-      contentType,
-      detectedAt: Date.now(),
-      pageOrigin: origin,
-    });
-    if (added) {
-      await stateFor(details.tabId);
+  const contentType = headerValue("content-type");
+
+  if (isReplayable(details.method, details.statusCode, details.type)) {
+    if (isSafeSubtitleMime(contentType)) {
+      const candidate = detectSubtitle(details.url, contentType);
+      if (candidate && webOrigin(details.url)) {
+        const observedRevision = revisionFor(details.tabId);
+        void serial(async () => {
+          const origin = await authorizedOrigin(details.tabId);
+          if (
+            !origin ||
+            webOrigin(details.initiator) !== origin ||
+            !(await hasHostAccess(details.url)) ||
+            observedRevision !== revisionFor(details.tabId)
+          )
+            return;
+          const added = await addSubtitle(details.tabId, {
+            id: crypto.randomUUID(),
+            url: details.url,
+            name: candidate.name,
+            format: candidate.format,
+            contentType,
+            detectedAt: Date.now(),
+            pageOrigin: origin,
+          });
+          if (added) {
+            await stateFor(details.tabId);
+          }
+        }).catch(() => undefined);
+        return;
+      }
     }
-  }).catch(() => undefined);
+  }
+
+  if (isReplayableAudio(details.method, details.statusCode, details.type)) {
+    const audioCandidate = detectAudioResource(
+      details.url,
+      contentType,
+      headerValue("content-length") || undefined,
+      headerValue("content-range") || undefined,
+    );
+    if (!audioCandidate || !webOrigin(details.url)) return;
+    const observedRevision = revisionFor(details.tabId);
+    void serial(async () => {
+      const origin = await authorizedOrigin(details.tabId);
+      if (
+        !origin ||
+        webOrigin(details.initiator) !== origin ||
+        !(await hasHostAccess(details.url)) ||
+        observedRevision !== revisionFor(details.tabId)
+      )
+        return;
+      await addAudioResource(details.tabId, {
+        id: crypto.randomUUID(),
+        url: details.url,
+        name: audioCandidate.name,
+        format: audioCandidate.format,
+        kind: audioCandidate.kind,
+        contentType,
+        contentLength: audioCandidate.contentLength,
+        timelineOffsetMs: audioCandidate.timelineOffsetMs,
+        detectedAt: Date.now(),
+        pageOrigin: origin,
+        ...(audioCandidate.unsupportedReason
+          ? { unsupportedReason: audioCandidate.unsupportedReason }
+          : {}),
+      });
+    }).catch(() => undefined);
+  }
 });
 
 export default defineBackground(() => {
@@ -238,6 +295,7 @@ export default defineBackground(() => {
     void serial(async () => {
       await stopVideoOverlay(tabId);
       await clearTab(tabId);
+      await clearTabAudioResources(tabId);
       await cancelPendingForTab(tabId);
       await stateFor(tabId);
     }).catch(() => undefined);
@@ -249,6 +307,7 @@ export default defineBackground(() => {
     invalidate(tabId);
     void serial(async () => {
       await clearTab(tabId);
+      await clearTabAudioResources(tabId);
       await cancelPendingForTab(tabId);
       tabRevisions.delete(tabId);
     }).catch(() => undefined);
@@ -362,6 +421,21 @@ async function handle(
       )
         await chrome.storage.session.remove(ACTIVATION_KEY);
       return { ok: true };
+    });
+  }
+  if (message.type === "AUTHORIZE_AUDIO_FETCH") {
+    return serial(async () => {
+      const origin = await authorizedOrigin(message.tabId);
+      if (!origin) throw new Error("permissionDenied");
+      const item = await findAudioResource(message.tabId, message.id);
+      if (!item || item.pageOrigin !== origin || !webOrigin(item.url))
+        throw new Error("audioUnavailable");
+      if (!(await hasHostAccess(item.url))) throw new Error("permissionDenied");
+      if (item.kind === "unsupported-stream")
+        throw new Error("audioUnsupportedStream");
+      if (item.unsupportedReason === "oversized")
+        throw new Error("audioTooLarge");
+      return { ok: true, resource: item };
     });
   }
   const controller = new AbortController();

@@ -1,0 +1,270 @@
+import type {
+  AudioContainerFormat,
+  AudioResourceKind,
+  AudioUnsupportedReason,
+} from "../../types/audio";
+import { webOrigin } from "../permissions";
+import { MAX_AUDIO_INPUT_BYTES } from "../stt-poc/audio";
+import { mimeType } from "../subtitles/formats";
+
+export const MAX_AUDIO_URL_LENGTH = 8192;
+
+const STANDALONE_AUDIO_EXT: Readonly<Record<string, AudioContainerFormat>> = {
+  mp3: "mp3",
+  wav: "wav",
+  aac: "aac",
+  m4a: "m4a",
+  ogg: "ogg",
+  oga: "ogg",
+  opus: "opus",
+  flac: "flac",
+  weba: "webm",
+};
+
+const MUXED_MEDIA_EXT: Readonly<Record<string, AudioContainerFormat>> = {
+  mp4: "mp4",
+  m4v: "mp4",
+  webm: "webm",
+};
+
+const UNSUPPORTED_STREAM_EXT: Readonly<Record<string, AudioContainerFormat>> = {
+  m3u8: "m3u8",
+  mpd: "mpd",
+  m4s: "mp4",
+  ts: "unknown",
+};
+
+const STANDALONE_AUDIO_MIME: Readonly<Record<string, AudioContainerFormat>> = {
+  "audio/mpeg": "mp3",
+  "audio/mp3": "mp3",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+  "audio/wave": "wav",
+  "audio/aac": "aac",
+  "audio/mp4": "m4a",
+  "audio/x-m4a": "m4a",
+  "audio/ogg": "ogg",
+  "audio/opus": "opus",
+  "audio/flac": "flac",
+  "audio/x-flac": "flac",
+  "audio/webm": "webm",
+};
+
+const MUXED_MEDIA_MIME: Readonly<Record<string, AudioContainerFormat>> = {
+  "video/mp4": "mp4",
+  "video/webm": "webm",
+};
+
+const UNSUPPORTED_STREAM_MIME: Readonly<Record<string, AudioContainerFormat>> =
+  {
+    "application/vnd.apple.mpegurl": "m3u8",
+    "application/x-mpegurl": "m3u8",
+    "audio/mpegurl": "m3u8",
+    "audio/x-mpegurl": "m3u8",
+    "application/dash+xml": "mpd",
+    "video/mp2t": "unknown",
+  };
+
+const NON_AUDIO_EXT =
+  /^(?:srt|vtt|ttml|dfxp|ass|ssa|json3?|srv[123]|smi|sami|sbv|itt|scc|mpsub|xml|txt|png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|css|m?js|cjs|woff2?|ttf|otf|eot|pdf|zip|html?)$/;
+
+export interface DetectedAudioCandidate {
+  readonly format: AudioContainerFormat;
+  readonly kind: AudioResourceKind;
+  readonly name: string;
+  readonly contentLength: number | null;
+  readonly timelineOffsetMs: number;
+  readonly unsupportedReason?: AudioUnsupportedReason;
+}
+
+function lookup<T>(
+  map: Readonly<Record<string, T>>,
+  key: string,
+): T | undefined {
+  return Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
+export function isReplayableAudio(
+  method: string,
+  statusCode: number,
+  type: string,
+): boolean {
+  return (
+    method === "GET" &&
+    (statusCode === 200 || statusCode === 206) &&
+    ["media", "xmlhttprequest", "other"].includes(type)
+  );
+}
+
+export function parseAudioContentLength(
+  contentLengthHeader?: string,
+  contentRangeHeader?: string,
+): number | null {
+  if (contentRangeHeader) {
+    const match = /\/\s*(\d+)\s*$/.exec(contentRangeHeader.trim());
+    if (match?.[1]) {
+      const total = Number(match[1]);
+      if (Number.isSafeInteger(total) && total > 0) return total;
+    }
+  }
+  if (contentLengthHeader) {
+    const parsed = Number(contentLengthHeader.trim());
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
+/**
+ * Extracts a W3C Media Fragments start time (`#t=12.5` or `#t=00:01:15`) if
+ * present in the resource URL so absolute media-time offsets are preserved.
+ */
+export function parseMediaFragmentOffsetMs(url: URL): number {
+  const hash = url.hash.replace(/^#/, "");
+  if (!hash) return 0;
+  for (const part of hash.split("&")) {
+    const [key, rawVal] = part.split("=", 2);
+    if (key !== "t" || !rawVal) continue;
+    const startToken = rawVal.split(",", 1)[0]?.trim() ?? "";
+    if (!startToken) return 0;
+    if (/^\d+(?:\.\d+)?$/.test(startToken)) {
+      const sec = Number(startToken);
+      return Number.isFinite(sec) && sec >= 0 ? Math.round(sec * 1000) : 0;
+    }
+    const clock = /^(?:(\d+):)?(\d{2}):(\d{2})(?:\.(\d{1,3}))?$/.exec(
+      startToken,
+    );
+    if (clock) {
+      const hours = clock[1] ? Number(clock[1]) : 0;
+      const minutes = Number(clock[2]);
+      const seconds = Number(clock[3]);
+      const millis = clock[4] ? Number(clock[4].padEnd(3, "0")) : 0;
+      if (minutes < 60 && seconds < 60) {
+        const ms =
+          hours * 3_600_000 + minutes * 60_000 + seconds * 1_000 + millis;
+        return Number.isSafeInteger(ms) && ms >= 0 ? ms : 0;
+      }
+    }
+  }
+  return 0;
+}
+
+export function inferAudioFormatFromFilename(
+  filename: string,
+  contentType = "",
+): AudioContainerFormat {
+  const mime = mimeType(contentType);
+  const byMime =
+    lookup(STANDALONE_AUDIO_MIME, mime) ??
+    lookup(MUXED_MEDIA_MIME, mime) ??
+    lookup(UNSUPPORTED_STREAM_MIME, mime);
+  if (byMime) return byMime;
+  const ext = filename.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? "";
+  return (
+    lookup(STANDALONE_AUDIO_EXT, ext) ??
+    lookup(MUXED_MEDIA_EXT, ext) ??
+    lookup(UNSUPPORTED_STREAM_EXT, ext) ??
+    "unknown"
+  );
+}
+
+export function isSupportedAudioResponseMime(contentType: string): boolean {
+  const mime = mimeType(contentType);
+  return (
+    mime === "" ||
+    mime === "application/octet-stream" ||
+    Object.hasOwn(STANDALONE_AUDIO_MIME, mime) ||
+    Object.hasOwn(MUXED_MEDIA_MIME, mime)
+  );
+}
+
+export function detectAudioResource(
+  urlString: string,
+  contentType = "",
+  contentLengthHeader?: string,
+  contentRangeHeader?: string,
+): DetectedAudioCandidate | null {
+  if (urlString.length > MAX_AUDIO_URL_LENGTH || !webOrigin(urlString)) {
+    return null;
+  }
+  let url: URL;
+  try {
+    url = new URL(urlString);
+  } catch {
+    return null;
+  }
+
+  const ext = url.pathname.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? "";
+  if (ext && NON_AUDIO_EXT.test(ext)) return null;
+
+  const mime = mimeType(contentType);
+  if (
+    mime &&
+    (mime.startsWith("text/") ||
+      mime.startsWith("image/") ||
+      mime.startsWith("font/") ||
+      mime === "application/json" ||
+      mime === "application/javascript" ||
+      mime === "application/xml")
+  ) {
+    return null;
+  }
+
+  const contentLength = parseAudioContentLength(
+    contentLengthHeader,
+    contentRangeHeader,
+  );
+  const timelineOffsetMs = parseMediaFragmentOffsetMs(url);
+  const lastSegment = url.pathname.split("/").filter(Boolean).at(-1);
+  const name =
+    lastSegment && lastSegment.length <= 120
+      ? lastSegment
+      : url.hostname.slice(0, 80) || "audio";
+
+  const streamFormat =
+    lookup(UNSUPPORTED_STREAM_MIME, mime) ??
+    (ext ? lookup(UNSUPPORTED_STREAM_EXT, ext) : undefined);
+  if (streamFormat) {
+    return {
+      format: streamFormat,
+      kind: "unsupported-stream",
+      name,
+      contentLength,
+      timelineOffsetMs,
+      unsupportedReason: "segmented_stream",
+    };
+  }
+
+  const standaloneFormat =
+    lookup(STANDALONE_AUDIO_MIME, mime) ??
+    (ext ? lookup(STANDALONE_AUDIO_EXT, ext) : undefined);
+  if (standaloneFormat) {
+    const oversized =
+      contentLength !== null && contentLength > MAX_AUDIO_INPUT_BYTES;
+    return {
+      format: standaloneFormat,
+      kind: "standalone",
+      name,
+      contentLength,
+      timelineOffsetMs,
+      ...(oversized ? { unsupportedReason: "oversized" as const } : {}),
+    };
+  }
+
+  const muxedFormat =
+    lookup(MUXED_MEDIA_MIME, mime) ??
+    (ext ? lookup(MUXED_MEDIA_EXT, ext) : undefined);
+  if (muxedFormat) {
+    const oversized =
+      contentLength !== null && contentLength > MAX_AUDIO_INPUT_BYTES;
+    return {
+      format: muxedFormat,
+      kind: "muxed",
+      name,
+      contentLength,
+      timelineOffsetMs,
+      ...(oversized ? { unsupportedReason: "oversized" as const } : {}),
+    };
+  }
+
+  return null;
+}

@@ -292,5 +292,89 @@
   },
   "untimedTextEditNotice": {
     "message": "텍스트를 직접 편집하면 시간 정보가 해제됩니다. 되돌리기로 원본 시간을 복원할 수 있습니다."
+  },
+  "audioSectionLabel": {
+    "message": "녹화된 오디오"
+  },
+  "audioCount": {
+    "message": "오디오 리소스: $1"
+  },
+  "importLocalAudio": {
+    "message": "오디오 가져오기"
+  },
+  "extractAudio": {
+    "message": "추출"
+  },
+  "clearAudio": {
+    "message": "오디오 버퍼 해제"
+  },
+  "audioKind_standalone": {
+    "message": "오디오"
+  },
+  "audioKind_muxed": {
+    "message": "영상 오디오"
+  },
+  "audioKind_unsupported_stream": {
+    "message": "스트림"
+  },
+  "audioUnsupported_segmented_stream": {
+    "message": "분할 스트림(HLS/DASH)은 지원하지 않습니다."
+  },
+  "audioUnsupported_oversized": {
+    "message": "50MB 오디오 크기 제한을 초과합니다."
+  },
+  "audioUnsupported_unsupported_codec": {
+    "message": "지원하지 않는 오디오 코덱입니다."
+  },
+  "audioStage_fetching": {
+    "message": "선택한 오디오 가져오는 중…"
+  },
+  "audioStage_decode": {
+    "message": "오프라인 오디오 디코딩 중…"
+  },
+  "audioStage_resample": {
+    "message": "16 kHz 모노 리샘플링 중…"
+  },
+  "audioStage_segment": {
+    "message": "음성 및 무음 구간 분석 중…"
+  },
+  "audioSourceLocal": {
+    "message": "로컬 파일"
+  },
+  "audioSourceDetected": {
+    "message": "감지된 오디오"
+  },
+  "audioIntervalsSummary": {
+    "message": "음성/무음: $1"
+  },
+  "audioTimelineOffset": {
+    "message": "오프셋 +$1"
+  },
+  "audioUnavailable": {
+    "message": "이 오디오 리소스를 더 이상 사용할 수 없습니다."
+  },
+  "audioUnsupportedStream": {
+    "message": "분할 스트림(HLS/DASH)은 지원하지 않습니다."
+  },
+  "audioUnsupportedCodec": {
+    "message": "이 오디오 형식 또는 코덱을 디코딩할 수 없습니다."
+  },
+  "audioTooLarge": {
+    "message": "오디오 크기가 50MB 제한을 초과합니다."
+  },
+  "audioTooLong": {
+    "message": "오디오 길이가 30분 제한을 초과합니다."
+  },
+  "audioEmpty": {
+    "message": "사용 가능한 오디오 샘플이 없습니다."
+  },
+  "audioCancelled": {
+    "message": "오디오 추출을 취소했습니다."
+  },
+  "audioDecoderUnavailable": {
+    "message": "이 브라우저에서는 오프라인 오디오 디코딩을 사용할 수 없습니다."
+  },
+  "audioExtracted": {
+    "message": "오디오를 로컬에서 추출했습니다."
   }
 }

@@ -1,6 +1,7 @@
 import { Copy, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
+import { AudioPanel } from "../../components/audio-panel";
 import { CueEditor } from "../../components/cue-editor";
 import { SubtitleList } from "../../components/subtitle-list";
 import { SubtitlePreview } from "../../components/subtitle-preview";
@@ -14,6 +15,12 @@ import {
   translateSubtitleTrack,
 } from "../../lib/ai/translation-job";
 import type { CapabilityStatus } from "../../lib/ai/types";
+import {
+  extractAudioFromBuffer,
+  extractAudioFromFile,
+  releaseExtractedAudio,
+} from "../../lib/audio/extractor";
+import { fetchAudioResource } from "../../lib/audio/fetcher";
 import {
   editedTextExport,
   getSessionMemo,
@@ -50,6 +57,12 @@ import {
   type VideoPlayer,
 } from "../../lib/video/players";
 import type {
+  AudioEntry,
+  AudioExtractionStage,
+  AudioResourceSummary,
+  ExtractedAudioSource,
+} from "../../types/audio";
+import type {
   SubtitleEntry,
   SubtitleExportFormat,
   SubtitlePreviewContent,
@@ -63,6 +76,7 @@ type DetectionState = {
   origin: string | null;
   crossSiteGranted: boolean;
   subtitles: SubtitleEntry[];
+  audioResources?: AudioResourceSummary[];
 };
 const message = (key: string, substitution?: string) =>
   chrome.i18n.getMessage(key, substitution);
@@ -77,6 +91,14 @@ const localizedError = (error: unknown) => {
       "invalidUrl",
       "subtitleUnavailable",
       "thumbnailExcluded",
+      "audioUnavailable",
+      "audioUnsupportedStream",
+      "audioUnsupportedCodec",
+      "audioTooLarge",
+      "audioTooLong",
+      "audioEmpty",
+      "audioCancelled",
+      "audioDecoderUnavailable",
       "http403",
       "http404",
       "http429",
@@ -90,6 +112,20 @@ const localizedError = (error: unknown) => {
 export default function App() {
   const [tabId, setTabId] = useState<number | null>(null);
   const [items, setItems] = useState<SubtitleEntry[]>([]);
+  const [audioItems, setAudioItems] = useState<AudioResourceSummary[]>([]);
+  const [extractedAudio, setExtractedAudio] =
+    useState<ExtractedAudioSource | null>(null);
+  const [extractingAudioId, setExtractingAudioId] = useState<string | null>(
+    null,
+  );
+  const [audioStage, setAudioStage] = useState<AudioExtractionStage | null>(
+    null,
+  );
+  const audioJob = useRef<AbortController | null>(null);
+  const audioJobSourceRef = useRef<"detected-resource" | "local-file" | null>(
+    null,
+  );
+  const extractedAudioRef = useRef<ExtractedAudioSource | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<SubtitleDraft | null>(null);
   const [cueSession, setCueSession] = useState<CueEditorSession | null>(null);
@@ -153,16 +189,36 @@ export default function App() {
     setLoading(false);
   }, [resetTranslation]);
 
+  const clearExtractedAudio = useCallback((onlyDetected = false) => {
+    // Cancel in-flight jobs independently of any previously completed result.
+    if (!onlyDetected || audioJobSourceRef.current === "detected-resource") {
+      audioJob.current?.abort();
+      audioJob.current = null;
+      audioJobSourceRef.current = null;
+      setExtractingAudioId(null);
+      setAudioStage(null);
+    }
+    const current = extractedAudioRef.current;
+    if (onlyDetected && current?.sourceType === "local-file") return;
+    if (current) {
+      releaseExtractedAudio(current);
+      extractedAudioRef.current = null;
+      setExtractedAudio(null);
+    }
+  }, []);
+
   const clearPreview = useCallback(() => {
     accessRevision.current += 1;
     clearSelection();
+    clearExtractedAudio(true);
     setItems([]);
+    setAudioItems([]);
     setPlayers([]);
     setPlayerId("");
     setPlayerSearched(false);
     setOverlayActive(false);
     setBusyId(null);
-  }, [clearSelection]);
+  }, [clearExtractedAudio, clearSelection]);
 
   useEffect(() => {
     let mounted = true;
@@ -312,6 +368,7 @@ export default function App() {
         clearPreview();
       setState(response);
       setItems(response.subtitles);
+      setAudioItems(response.audioResources ?? []);
     },
     [clearPreview],
   );
@@ -336,7 +393,9 @@ export default function App() {
     ) => {
       if (
         area === "session" &&
-        (changes[`tab:${tabId}`] || changes.detectionSettings)
+        (changes[`tab:${tabId}`] ||
+          changes[`audioTab:${tabId}`] ||
+          changes.detectionSettings)
       ) {
         if (changes.detectionSettings) clearPreview();
         update();
@@ -597,6 +656,9 @@ export default function App() {
     () => () => {
       languageJob.current?.abort();
       translationJob.current?.abort();
+      audioJob.current?.abort();
+      releaseExtractedAudio(extractedAudioRef.current);
+      extractedAudioRef.current = null;
     },
     [],
   );
@@ -809,6 +871,126 @@ export default function App() {
     setOverlayActive(false);
   };
 
+  const cancelAudioExtraction = () => {
+    audioJob.current?.abort();
+    audioJob.current = null;
+    audioJobSourceRef.current = null;
+    setExtractingAudioId(null);
+    setAudioStage(null);
+  };
+
+  const extractDetectedAudio = async (resource: AudioResourceSummary) => {
+    if (tabId === null) return;
+    audioJob.current?.abort();
+    const controller = new AbortController();
+    audioJob.current = controller;
+    audioJobSourceRef.current = "detected-resource";
+    const revision = accessRevision.current;
+    setExtractingAudioId(resource.id);
+    setAudioStage("fetching");
+    try {
+      const auth = (await chrome.runtime.sendMessage({
+        type: "AUTHORIZE_AUDIO_FETCH",
+        tabId,
+        id: resource.id,
+      })) as Reply<{ resource: AudioEntry }>;
+      if (!auth.ok) throw new Error(auth.error ?? "audioUnavailable");
+      if (controller.signal.aborted || revision !== accessRevision.current)
+        throw new Error("audioCancelled");
+      const fetched = await fetchAudioResource(
+        auth.resource.url,
+        controller.signal,
+      );
+      if (controller.signal.aborted || revision !== accessRevision.current)
+        throw new Error("audioCancelled");
+      const extracted = await extractAudioFromBuffer(
+        fetched.buffer,
+        {
+          id: auth.resource.id,
+          sourceType: "detected-resource",
+          name: auth.resource.name,
+          format: auth.resource.format,
+          kind: auth.resource.kind,
+          ...(auth.resource.pageOrigin
+            ? { pageOrigin: auth.resource.pageOrigin }
+            : {}),
+          timelineOffsetMs: auth.resource.timelineOffsetMs,
+        },
+        {
+          signal: controller.signal,
+          onStage: (stage) => {
+            if (audioJob.current === controller) setAudioStage(stage);
+          },
+        },
+      );
+      if (
+        controller.signal.aborted ||
+        revision !== accessRevision.current ||
+        audioJob.current !== controller
+      ) {
+        releaseExtractedAudio(extracted);
+        return;
+      }
+      releaseExtractedAudio(extractedAudioRef.current);
+      extractedAudioRef.current = extracted;
+      setExtractedAudio(extracted);
+      toast.success(message("audioExtracted"));
+    } catch (error) {
+      if (
+        audioJob.current === controller &&
+        !(error instanceof Error && error.message === "audioCancelled")
+      ) {
+        toast.error(localizedError(error));
+      }
+    } finally {
+      if (audioJob.current === controller) {
+        audioJob.current = null;
+        audioJobSourceRef.current = null;
+        setExtractingAudioId(null);
+        setAudioStage(null);
+      }
+    }
+  };
+
+  const importLocalAudio = async (file: File) => {
+    audioJob.current?.abort();
+    const controller = new AbortController();
+    audioJob.current = controller;
+    audioJobSourceRef.current = "local-file";
+    setExtractingAudioId("local-file");
+    setAudioStage("decode");
+    try {
+      const extracted = await extractAudioFromFile(file, {
+        signal: controller.signal,
+        onStage: (stage) => {
+          if (audioJob.current === controller) setAudioStage(stage);
+        },
+      });
+      if (controller.signal.aborted || audioJob.current !== controller) {
+        releaseExtractedAudio(extracted);
+        return;
+      }
+      releaseExtractedAudio(extractedAudioRef.current);
+      extractedAudioRef.current = extracted;
+      setExtractedAudio(extracted);
+      toast.success(message("audioExtracted"));
+    } catch (error) {
+      if (
+        audioJob.current === controller &&
+        !(error instanceof Error && error.message === "audioCancelled")
+      ) {
+        toast.error(localizedError(error));
+      }
+    } finally {
+      if (audioJob.current === controller) {
+        audioJob.current = null;
+        audioJobSourceRef.current = null;
+        setExtractingAudioId(null);
+        setAudioStage(null);
+      }
+    }
+  };
+
   return (
     <main className="popup">
       <header className="header">
@@ -870,6 +1052,18 @@ export default function App() {
           />
         </>
       )}
+      <Separator />
+      <AudioPanel
+        active={active}
+        resources={audioItems}
+        extracted={extractedAudio}
+        extractingId={extractingAudioId}
+        stage={audioStage}
+        onExtractResource={(resource) => void extractDetectedAudio(resource)}
+        onImportFile={(file) => void importLocalAudio(file)}
+        onCancel={cancelAudioExtraction}
+        onClearExtracted={() => clearExtractedAudio(false)}
+      />
       <Separator />
       <div className="editor-toolbar">
         <span className="provenance-badge">{message(provenanceKey)}</span>

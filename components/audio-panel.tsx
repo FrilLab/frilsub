@@ -12,6 +12,7 @@ import {
   WHISPER_AUTO_LANGUAGE,
   WHISPER_CATALOG_LANGUAGES,
 } from "../lib/stt/languages";
+import type { ProgressiveJobSnapshot } from "../lib/stt/progressive-pipeline";
 import type {
   AudioExtractionStage,
   AudioResourceSummary,
@@ -52,6 +53,8 @@ export function AudioPanel({
   sttLanguage,
   sttDetectedLanguage,
   sttLanguageStale,
+  targetLanguage,
+  progressiveSnapshot,
   transcribing,
   downloadingModel,
   sttCapability,
@@ -66,6 +69,7 @@ export function AudioPanel({
   onDownloadModel,
   onDeleteModel,
   onGenerateSubtitles,
+  onGenerateAndTranslate,
   onCancelTranscription,
   onOpenWorkspaceTab,
 }: {
@@ -77,6 +81,8 @@ export function AudioPanel({
   sttLanguage: string;
   sttDetectedLanguage: LocalSttLanguageDetectionResult | null;
   sttLanguageStale: boolean;
+  targetLanguage: string;
+  progressiveSnapshot: ProgressiveJobSnapshot | null;
   transcribing: boolean;
   downloadingModel: boolean;
   sttCapability: LocalSttCapability | null;
@@ -91,6 +97,7 @@ export function AudioPanel({
   onDownloadModel: () => void;
   onDeleteModel: () => void;
   onGenerateSubtitles: () => void;
+  onGenerateAndTranslate: () => void;
   onCancelTranscription: () => void;
   onOpenWorkspaceTab: () => void;
 }) {
@@ -297,7 +304,22 @@ export function AudioPanel({
                   )}
                 </Button>
               )}
+            {!transcribing && !downloadingModel && (
+              <Button
+                size="sm"
+                disabled={busy || sttCapability?.state !== "ready"}
+                onClick={onGenerateAndTranslate}
+                title={`${message("generateAndTranslateSubtitles")} (${targetLanguage})`}
+              >
+                {message(
+                  sttLanguageStale
+                    ? "regenerateAndTranslateSubtitles"
+                    : "generateAndTranslateSubtitles",
+                )}
+              </Button>
+            )}
             <Button
+              variant={transcribing || downloadingModel ? "default" : "ghost"}
               size="sm"
               disabled={
                 busy ||
@@ -364,17 +386,43 @@ export function AudioPanel({
               </span>
             </div>
           )}
-          {transcribing && sttProgress && (
-            <div className="audio-status" role="status">
+          {transcribing && (progressiveSnapshot || sttProgress) && (
+            <div className="audio-status flex-wrap" role="status">
               <Spinner />
               <span>
-                {message(
-                  "sttProgressChunks",
-                  `${sttProgress.completedChunks}/${sttProgress.totalChunks}`,
-                )}
+                {progressiveSnapshot
+                  ? `${message(
+                      "progressiveGeneratedCoverage",
+                      `${formatDuration(progressiveSnapshot.generatedThroughMs)} / ${formatDuration(progressiveSnapshot.totalDurationMs)}`,
+                    )} (${progressiveSnapshot.completedChunks}/${progressiveSnapshot.totalChunks})`
+                  : message(
+                      "sttProgressChunks",
+                      `${sttProgress?.completedChunks ?? 0}/${sttProgress?.totalChunks ?? 0}`,
+                    )}
               </span>
+              {progressiveSnapshot &&
+                progressiveSnapshot.mode === "generate-and-translate" &&
+                progressiveSnapshot.routeKind && (
+                  <span>
+                    ·{" "}
+                    {`${message(
+                      "progressiveTranslatedCoverage",
+                      `${formatDuration(progressiveSnapshot.translatedThroughMs)} / ${formatDuration(progressiveSnapshot.totalDurationMs)}`,
+                    )} (${progressiveSnapshot.completedTranslatedCues}/${progressiveSnapshot.completedOriginalCues})`}
+                  </span>
+                )}
             </div>
           )}
+          {!transcribing &&
+            !downloadingModel &&
+            progressiveSnapshot?.isPartial && (
+              <p className="m-0 text-xs text-muted" role="status">
+                {message(
+                  "progressivePartialNotice",
+                  `${formatDuration(progressiveSnapshot.generatedThroughMs)} / ${formatDuration(progressiveSnapshot.totalDurationMs)}`,
+                )}
+              </p>
+            )}
           {!transcribing && !downloadingModel && sttCapability && (
             <p className="m-0 text-xs text-muted" role="status">
               {sttCapability.reasonCode === "engine_decision_pending"

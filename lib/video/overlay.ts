@@ -79,7 +79,13 @@ export function buildOverlayCues(
   return cues.length ? cues : null;
 }
 
-type OverlayState = { stop: () => void; playerId: string; label: string };
+type OverlayState = {
+  stop: () => void;
+  syncCues: (nextCues: OverlayCue[]) => boolean;
+  playerId: string;
+  label: string;
+  sourceIdentity: string;
+};
 
 // Chrome serializes this function. The native text track follows currentTime,
 // seeking, pause, playbackRate and fullscreen without capturing any media.
@@ -88,6 +94,7 @@ export function installVideoOverlay(
   playerId: string,
   cues: OverlayCue[],
   label: string,
+  sourceIdentity = "",
 ): boolean {
   if (location.origin !== origin || typeof VTTCue !== "function") return false;
   const scope = globalThis as typeof globalThis & {
@@ -100,6 +107,19 @@ export function installVideoOverlay(
   );
   if (!video || !Number.isFinite(video.duration) || video.duration <= 0)
     return false;
+
+  // In-place progressive sync when updating the same authorized player, label,
+  // and source identity so previously rendered cues never flicker or disappear.
+  if (
+    sourceIdentity &&
+    scope.__frilsubOverlay &&
+    scope.__frilsubOverlay.playerId === playerId &&
+    scope.__frilsubOverlay.label === label &&
+    scope.__frilsubOverlay.sourceIdentity === sourceIdentity
+  ) {
+    return scope.__frilsubOverlay.syncCues(cues);
+  }
+
   scope.__frilsubOverlay?.stop();
   scope.__frilsubNativeTracks ??= new WeakMap<
     HTMLVideoElement,
@@ -117,17 +137,55 @@ export function installVideoOverlay(
   }
   const nativeTrack = track;
   nativeTrack.mode = "hidden";
-  const installed: VTTCue[] = [];
+  const installedByKey = new Map<string, VTTCue>();
+  const cueKey = (item: OverlayCue) =>
+    `${item.startMs}:${item.endMs}:${item.text}`;
+  const encodeCueText = (text: string) =>
+    text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+  const syncCues = (nextCues: OverlayCue[]): boolean => {
+    try {
+      const nextKeys = new Set<string>();
+      for (const item of nextCues) {
+        const key = cueKey(item);
+        nextKeys.add(key);
+        if (!installedByKey.has(key)) {
+          const cue = new VTTCue(
+            item.startMs / 1000,
+            item.endMs / 1000,
+            encodeCueText(item.text),
+          );
+          nativeTrack.addCue(cue);
+          installedByKey.set(key, cue);
+        }
+      }
+      for (const [key, cue] of installedByKey.entries()) {
+        if (!nextKeys.has(key)) {
+          try {
+            nativeTrack.removeCue(cue);
+          } catch {
+            /* already detached */
+          }
+          installedByKey.delete(key);
+        }
+      }
+      nativeTrack.mode = "showing";
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const stop = () => {
     nativeTrack.mode = "disabled";
-    for (const cue of installed) {
+    for (const cue of installedByKey.values()) {
       try {
         nativeTrack.removeCue(cue);
       } catch {
         /* already detached */
       }
     }
-    installed.length = 0;
+    installedByKey.clear();
     observer.disconnect();
     video.removeEventListener("emptied", stop);
     video.removeEventListener("loadstart", stop);
@@ -150,24 +208,24 @@ export function installVideoOverlay(
       stop();
       sendResponse({ ok: true });
     } else if ((message as { type?: string }).type === "GET_FRILSUB_OVERLAY") {
-      sendResponse({ playerId, label });
+      sendResponse({ playerId, label, sourceIdentity });
     }
   };
   const observer = new MutationObserver(() => {
     if (!video.isConnected) stop();
   });
   try {
-    for (const item of cues) {
-      // VTTCue is markup-aware: encode user-controlled subtitle text.
-      const escaped = item.text
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
-      const cue = new VTTCue(item.startMs / 1000, item.endMs / 1000, escaped);
-      nativeTrack.addCue(cue);
-      installed.push(cue);
+    if (!syncCues(cues)) {
+      stop();
+      return false;
     }
-    scope.__frilsubOverlay = { stop, playerId, label };
+    scope.__frilsubOverlay = {
+      stop,
+      syncCues,
+      playerId,
+      label,
+      sourceIdentity,
+    };
     observer.observe(document.documentElement, {
       childList: true,
       subtree: true,
@@ -190,12 +248,13 @@ export async function startVideoOverlay(
   playerId: string,
   cues: OverlayCue[],
   label: string,
+  sourceIdentity = "",
 ) {
   await assertPlayerAccess(tabId, origin);
   const result = await chrome.scripting.executeScript({
     target: { tabId, frameIds: [0] },
     func: installVideoOverlay,
-    args: [origin, playerId, cues, label],
+    args: [origin, playerId, cues, label, sourceIdentity],
   });
   try {
     await assertPlayerAccess(tabId, origin);

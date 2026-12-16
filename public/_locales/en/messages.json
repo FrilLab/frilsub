@@ -511,5 +511,29 @@
   },
   "translationDownloadPivotAndRun": {
     "message": "Download via English & translate"
+  },
+  "generateAndTranslateSubtitles": {
+    "message": "Generate & translate"
+  },
+  "regenerateAndTranslateSubtitles": {
+    "message": "Regenerate & translate"
+  },
+  "progressiveGeneratedCoverage": {
+    "message": "Generated through $1"
+  },
+  "progressiveTranslatedCoverage": {
+    "message": "Translated through $1"
+  },
+  "progressivePartialNotice": {
+    "message": "Partial subtitles ($1) — remaining audio was not processed."
+  },
+  "progressiveCompleted": {
+    "message": "Generated and translated local subtitles."
+  },
+  "progressiveStrategySequential": {
+    "message": "Safe sequential mode"
+  },
+  "progressiveStrategyPipelined": {
+    "message": "Progressive pipelined mode"
   }
 }

@@ -4,6 +4,10 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ## Unreleased
 
+### Changed
+
+- Document FrilSub's local-first subtitle roadmap, on-device AI safeguards, permission boundaries and real-Chrome verification gates.
+
 ## [1.0.2] - 2026-12-04
 
 ### Added

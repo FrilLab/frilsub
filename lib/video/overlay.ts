@@ -7,12 +7,38 @@ export interface OverlayCue {
   text: string;
 }
 
+export function isGeneratedSubtitleTrack(
+  track: SubtitleTrack | undefined,
+): boolean {
+  return Boolean(track && (track.origin === "generated" || track.generated));
+}
+
+export function overlayTrackLabel(
+  track: SubtitleTrack,
+  secondary?: SubtitleTrack,
+): string {
+  const generated = track.generated ?? secondary?.generated;
+  if (
+    !generated &&
+    !isGeneratedSubtitleTrack(track) &&
+    !isGeneratedSubtitleTrack(secondary)
+  ) {
+    return "FrilSub";
+  }
+  if (generated?.timingProvenance === "approximate") {
+    return "FrilSub (Generated · Approx.)";
+  }
+  return "FrilSub (Generated)";
+}
+
 export function buildOverlayCues(
   track: SubtitleTrack,
   secondary?: SubtitleTrack,
 ): OverlayCue[] | null {
   if (
     track.timing !== "timed" ||
+    track.generated?.timingProvenance === "unavailable" ||
+    secondary?.generated?.timingProvenance === "unavailable" ||
     !track.cues.length ||
     track.cues.length > 10_000
   )
@@ -53,7 +79,7 @@ export function buildOverlayCues(
   return cues.length ? cues : null;
 }
 
-type OverlayState = { stop: () => void; playerId: string };
+type OverlayState = { stop: () => void; playerId: string; label: string };
 
 // Chrome serializes this function. The native text track follows currentTime,
 // seeking, pause, playbackRate and fullscreen without capturing any media.
@@ -67,7 +93,7 @@ export function installVideoOverlay(
   const scope = globalThis as typeof globalThis & {
     __frilsubPlayers?: { ids: WeakMap<HTMLVideoElement, string> };
     __frilsubOverlay?: OverlayState;
-    __frilsubNativeTracks?: WeakMap<HTMLVideoElement, TextTrack>;
+    __frilsubNativeTracks?: WeakMap<HTMLVideoElement, Map<string, TextTrack>>;
   };
   const video = Array.from(document.querySelectorAll("video")).find(
     (element) => scope.__frilsubPlayers?.ids.get(element) === playerId,
@@ -75,11 +101,19 @@ export function installVideoOverlay(
   if (!video || !Number.isFinite(video.duration) || video.duration <= 0)
     return false;
   scope.__frilsubOverlay?.stop();
-  scope.__frilsubNativeTracks ??= new WeakMap<HTMLVideoElement, TextTrack>();
-  let track = scope.__frilsubNativeTracks.get(video);
+  scope.__frilsubNativeTracks ??= new WeakMap<
+    HTMLVideoElement,
+    Map<string, TextTrack>
+  >();
+  let tracksByLabel = scope.__frilsubNativeTracks.get(video);
+  if (!tracksByLabel) {
+    tracksByLabel = new Map<string, TextTrack>();
+    scope.__frilsubNativeTracks.set(video, tracksByLabel);
+  }
+  let track = tracksByLabel.get(label);
   if (!track) {
     track = video.addTextTrack("subtitles", label);
-    scope.__frilsubNativeTracks.set(video, track);
+    tracksByLabel.set(label, track);
   }
   const nativeTrack = track;
   nativeTrack.mode = "hidden";
@@ -116,7 +150,7 @@ export function installVideoOverlay(
       stop();
       sendResponse({ ok: true });
     } else if ((message as { type?: string }).type === "GET_FRILSUB_OVERLAY") {
-      sendResponse({ playerId });
+      sendResponse({ playerId, label });
     }
   };
   const observer = new MutationObserver(() => {
@@ -133,7 +167,7 @@ export function installVideoOverlay(
       nativeTrack.addCue(cue);
       installed.push(cue);
     }
-    scope.__frilsubOverlay = { stop, playerId };
+    scope.__frilsubOverlay = { stop, playerId, label };
     observer.observe(document.documentElement, {
       childList: true,
       subtree: true,

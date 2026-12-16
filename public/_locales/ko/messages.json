@@ -403,5 +403,38 @@
   },
   "sttGenerated": {
     "message": "로컬 자막 트랙을 생성했습니다."
+  },
+  "provenanceGenerated": {
+    "message": "생성됨"
+  },
+  "provenanceGeneratedEdited": {
+    "message": "생성됨 · 편집됨"
+  },
+  "provenanceGeneratedTranslated": {
+    "message": "생성됨 · 번역됨"
+  },
+  "provenanceGeneratedBilingual": {
+    "message": "생성됨 · 이중 언어"
+  },
+  "viewGenerated": {
+    "message": "생성된 원문"
+  },
+  "timingProvenance_accurate": {
+    "message": "정확한 시간 정보"
+  },
+  "timingProvenance_approximate": {
+    "message": "근사 시간 정보"
+  },
+  "timingProvenance_unavailable": {
+    "message": "시간 정보 없음"
+  },
+  "timingBasis_media-time": {
+    "message": "미디어 타임라인"
+  },
+  "timingBasis_local-file-time": {
+    "message": "로컬 파일 타임라인"
+  },
+  "overlayApproximateNotice": {
+    "message": "오버레이에 생성된 근사 타임스탬프가 사용됩니다."
   }
 }

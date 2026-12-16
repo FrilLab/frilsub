@@ -403,5 +403,38 @@
   },
   "sttGenerated": {
     "message": "ローカル字幕トラックを生成しました。"
+  },
+  "provenanceGenerated": {
+    "message": "生成済み"
+  },
+  "provenanceGeneratedEdited": {
+    "message": "生成済み · 編集済み"
+  },
+  "provenanceGeneratedTranslated": {
+    "message": "生成済み · 翻訳済み"
+  },
+  "provenanceGeneratedBilingual": {
+    "message": "生成済み · 二言語"
+  },
+  "viewGenerated": {
+    "message": "生成テキスト"
+  },
+  "timingProvenance_accurate": {
+    "message": "正確なタイムスタンプ"
+  },
+  "timingProvenance_approximate": {
+    "message": "おおよそのタイムスタンプ"
+  },
+  "timingProvenance_unavailable": {
+    "message": "タイムスタンプなし"
+  },
+  "timingBasis_media-time": {
+    "message": "メディア時間軸"
+  },
+  "timingBasis_local-file-time": {
+    "message": "ローカルファイル時間軸"
+  },
+  "overlayApproximateNotice": {
+    "message": "オーバーレイには生成されたおおよそのタイムスタンプが使われます。"
   }
 }

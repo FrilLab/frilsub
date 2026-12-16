@@ -7,6 +7,7 @@ import type {
 } from "../../types/audio";
 import {
   type BrowserDecodeAdapter,
+  createOfflineAudioDecodeAdapter,
   DEFAULT_TARGET_SAMPLE_RATE,
   decodeAndSegmentAudio,
   MAX_AUDIO_DURATION_MS,
@@ -119,47 +120,90 @@ export async function extractAudioFromBuffer(
       : 0;
 
   try {
-    const decoded = await decodeAndSegmentAudio(buffer, {
-      targetSampleRate: options.targetSampleRate ?? DEFAULT_TARGET_SAMPLE_RATE,
-      ...(options.chunking ? { chunking: options.chunking } : {}),
-      ...(options.adapter ? { adapter: options.adapter } : {}),
-      onStage: (stage) => {
-        throwIfAborted(options.signal);
-        options.onStage?.(stage);
+    let ownedMonoSamples: Float32Array | null = null;
+    const baseAdapter = options.adapter ?? createOfflineAudioDecodeAdapter();
+    const trackedAdapter: BrowserDecodeAdapter = {
+      decodeAudioData: (buf) => baseAdapter.decodeAudioData(buf),
+      resampleToMono: async (dec, sr) => {
+        const samples = await baseAdapter.resampleToMono(dec, sr);
+        ownedMonoSamples = samples;
+        if (options.signal?.aborted) {
+          samples.fill(0);
+          ownedMonoSamples = null;
+          throw new Error("audioCancelled");
+        }
+        return samples;
       },
-    });
-    throwIfAborted(options.signal);
-
-    const intervals: AudioSpeechInterval[] = decoded.chunks.map((chunk) => ({
-      index: chunk.index,
-      startMs: timelineOffsetMs + chunk.sourceStartMs,
-      endMs: timelineOffsetMs + chunk.sourceEndMs,
-      durationMs: chunk.durationMs,
-      isSilence: chunk.isSilence,
-      rms: chunk.rms,
-    }));
-
-    const speechIntervalCount = intervals.filter((i) => !i.isSilence).length;
-    const silenceIntervalCount = intervals.filter((i) => i.isSilence).length;
-
-    return {
-      id: meta.id,
-      sourceType: meta.sourceType,
-      name: meta.name,
-      format: meta.format,
-      kind: meta.kind,
-      ...(meta.pageOrigin ? { pageOrigin: meta.pageOrigin } : {}),
-      timelineOffsetMs,
-      durationMs: decoded.summary.durationMs,
-      sampleRate: decoded.summary.targetSampleRate,
-      originalChannels: decoded.summary.originalChannels,
-      byteLength: decoded.summary.byteLength,
-      samples: decoded.monoSamples,
-      intervals,
-      speechIntervalCount,
-      silenceIntervalCount,
-      silenceRatio: decoded.summary.silenceRatio,
     };
+
+    try {
+      const decoded = await decodeAndSegmentAudio(buffer, {
+        targetSampleRate:
+          options.targetSampleRate ?? DEFAULT_TARGET_SAMPLE_RATE,
+        ...(options.chunking ? { chunking: options.chunking } : {}),
+        adapter: trackedAdapter,
+        onStage: (stage) => {
+          throwIfAborted(options.signal);
+          options.onStage?.(stage);
+        },
+      });
+      ownedMonoSamples = decoded.monoSamples;
+
+      // Immediately release discarded chunk sample copies after extracting intervals.
+      const intervals: AudioSpeechInterval[] = decoded.chunks.map((chunk) => {
+        const interval: AudioSpeechInterval = {
+          index: chunk.index,
+          startMs: timelineOffsetMs + chunk.sourceStartMs,
+          endMs: timelineOffsetMs + chunk.sourceEndMs,
+          durationMs: chunk.durationMs,
+          isSilence: chunk.isSilence,
+          rms: chunk.rms,
+        };
+        try {
+          chunk.samples.fill(0);
+        } catch {
+          // Ignore already detached buffers.
+        }
+        return interval;
+      });
+
+      if (options.signal?.aborted) {
+        decoded.monoSamples.fill(0);
+        ownedMonoSamples = null;
+        throw new Error("audioCancelled");
+      }
+
+      const speechIntervalCount = intervals.filter((i) => !i.isSilence).length;
+      const silenceIntervalCount = intervals.filter((i) => i.isSilence).length;
+
+      return {
+        id: meta.id,
+        sourceType: meta.sourceType,
+        name: meta.name,
+        format: meta.format,
+        kind: meta.kind,
+        ...(meta.pageOrigin ? { pageOrigin: meta.pageOrigin } : {}),
+        timelineOffsetMs,
+        durationMs: decoded.summary.durationMs,
+        sampleRate: decoded.summary.targetSampleRate,
+        originalChannels: decoded.summary.originalChannels,
+        byteLength: decoded.summary.byteLength,
+        samples: decoded.monoSamples,
+        intervals,
+        speechIntervalCount,
+        silenceIntervalCount,
+        silenceRatio: decoded.summary.silenceRatio,
+      };
+    } catch (innerError) {
+      if (ownedMonoSamples) {
+        try {
+          ownedMonoSamples.fill(0);
+        } catch {
+          // Ignore already detached buffers.
+        }
+      }
+      throw innerError;
+    }
   } catch (error) {
     throw normalizeAudioDecodeError(error, options.signal);
   }

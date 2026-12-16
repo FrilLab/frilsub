@@ -137,6 +137,9 @@ export default function App() {
     useState<BatchTranscriptionProgress | null>(null);
   const [sttError, setSttError] = useState<string | null>(null);
   const audioJob = useRef<AbortController | null>(null);
+  const audioJobSourceRef = useRef<"detected-resource" | "local-file" | null>(
+    null,
+  );
   const sttJob = useRef<AbortController | null>(null);
   const extractedAudioRef = useRef<ExtractedAudioSource | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -203,15 +206,19 @@ export default function App() {
   }, [resetTranslation]);
 
   const clearExtractedAudio = useCallback((onlyDetected = false) => {
+    // Cancel in-flight jobs independently of any previously completed result.
+    if (!onlyDetected || audioJobSourceRef.current === "detected-resource") {
+      audioJob.current?.abort();
+      audioJob.current = null;
+      audioJobSourceRef.current = null;
+      setExtractingAudioId(null);
+      setAudioStage(null);
+    }
     const current = extractedAudioRef.current;
     if (onlyDetected && current?.sourceType === "local-file") return;
     if (!onlyDetected || current?.sourceType === "detected-resource") {
-      audioJob.current?.abort();
-      audioJob.current = null;
       sttJob.current?.abort();
       sttJob.current = null;
-      setExtractingAudioId(null);
-      setAudioStage(null);
       setTranscribing(false);
       setSttCapability(null);
       setSttProgress(null);
@@ -262,12 +269,31 @@ export default function App() {
     setLanguageStatus(null);
     setSourceLanguage("");
     if (draft) {
+      const nextText = text.slice(0, MAX_DRAFT_LENGTH);
+      // Restore the original timed track if the user undoes back to exact original text.
+      if (
+        draft.originalTrack &&
+        draft.originalText !== undefined &&
+        nextText === draft.originalText
+      ) {
+        setDraft({
+          ...draft,
+          text: nextText,
+          track: draft.originalTrack,
+        });
+        setCueSession(
+          draft.originalTrack.timing === "timed"
+            ? createCueEditorSession(draft.originalTrack)
+            : null,
+        );
+        return;
+      }
       // Editing plain text directly drops cue-level timing rather than inventing timestamps.
       setCueSession(null);
       const { track: _dropped, ...rest } = draft;
       setDraft({
         ...rest,
-        text: text.slice(0, MAX_DRAFT_LENGTH),
+        text: nextText,
       });
       return;
     }
@@ -606,10 +632,14 @@ export default function App() {
     [cueSession],
   );
   const hasCueTimingErrors = Boolean(cueValidation?.hasErrors);
+  const droppedTimedEdits = Boolean(
+    draft?.originalTrack?.timing === "timed" && !cueSession,
+  );
   const isEdited = draft
     ? cueSession
       ? hasCueEdits(cueSession)
-      : draft.originalText !== undefined && draft.text !== draft.originalText
+      : droppedTimedEdits ||
+        (draft.originalText !== undefined && draft.text !== draft.originalText)
     : false;
   const generatedMeta =
     draft?.track?.generated ?? draft?.originalTrack?.generated;
@@ -668,9 +698,6 @@ export default function App() {
             : isEdited
               ? "provenanceEdited"
               : "provenanceOriginal";
-  const droppedTimedEdits = Boolean(
-    draft?.originalTrack?.timing === "timed" && !cueSession,
-  );
   useEffect(
     () => () => {
       languageJob.current?.abort();
@@ -895,6 +922,7 @@ export default function App() {
   const cancelAudioExtraction = () => {
     audioJob.current?.abort();
     audioJob.current = null;
+    audioJobSourceRef.current = null;
     setExtractingAudioId(null);
     setAudioStage(null);
   };
@@ -990,6 +1018,7 @@ export default function App() {
     audioJob.current?.abort();
     const controller = new AbortController();
     audioJob.current = controller;
+    audioJobSourceRef.current = "detected-resource";
     const revision = accessRevision.current;
     setExtractingAudioId(resource.id);
     setAudioStage("fetching");
@@ -1050,6 +1079,7 @@ export default function App() {
     } finally {
       if (audioJob.current === controller) {
         audioJob.current = null;
+        audioJobSourceRef.current = null;
         setExtractingAudioId(null);
         setAudioStage(null);
       }
@@ -1060,6 +1090,7 @@ export default function App() {
     audioJob.current?.abort();
     const controller = new AbortController();
     audioJob.current = controller;
+    audioJobSourceRef.current = "local-file";
     setExtractingAudioId("local-file");
     setAudioStage("decode");
     try {
@@ -1087,6 +1118,7 @@ export default function App() {
     } finally {
       if (audioJob.current === controller) {
         audioJob.current = null;
+        audioJobSourceRef.current = null;
         setExtractingAudioId(null);
         setAudioStage(null);
       }
@@ -1228,7 +1260,7 @@ export default function App() {
       </div>
       {sourceTrack.generated && (
         <p className="m-0 text-xs text-muted" role="status">
-          {`${message(`timingProvenance_${sourceTrack.generated.timingProvenance}`)} · ${message(`timingBasis_${sourceTrack.generated.timingBasis}`)}`}
+          {`${message(`timingProvenance_${sourceTrack.generated.timingProvenance}`)} · ${message(`timingBasis_${sourceTrack.generated.timingBasis.replace(/-/g, "_")}`)}`}
         </p>
       )}
       {droppedTimedEdits && view === "original" && (

@@ -19,6 +19,7 @@ import {
 import { getDefaultLocalSttEngine } from "./engine";
 
 interface CollectedSegment {
+  readonly chunkIndex: number;
   readonly chunkStartMs: number;
   readonly chunkEndMs: number;
   readonly startMs: number | null;
@@ -249,6 +250,7 @@ export async function runBatchTranscriptionJob(
             endMs >= startMs;
 
           collected.push({
+            chunkIndex: chunk.index,
             chunkStartMs: chunkAbsStartMs,
             chunkEndMs: chunkAbsEndMs,
             startMs: validAbsoluteRange ? startMs : null,
@@ -290,12 +292,14 @@ export async function runBatchTranscriptionJob(
     };
   }
 
-  // Merge overlap boundary duplicates only when adjacent chunks overlapped.
+  // Merge overlap boundary duplicates only across distinct overlapping chunks.
   const merged: CollectedSegment[] = [];
   for (const segment of collected) {
     const previous = merged[merged.length - 1];
     const overlapped =
-      previous !== undefined && segment.chunkStartMs < previous.chunkEndMs;
+      previous !== undefined &&
+      segment.chunkIndex !== previous.chunkIndex &&
+      segment.chunkStartMs < previous.chunkEndMs;
     const dedupedText = previous
       ? trimOverlappingBoundaryDuplicate(
           previous.text,

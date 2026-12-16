@@ -511,5 +511,29 @@
   },
   "translationDownloadPivotAndRun": {
     "message": "英語経由モデルをダウンロードして翻訳"
+  },
+  "generateAndTranslateSubtitles": {
+    "message": "生成して翻訳"
+  },
+  "regenerateAndTranslateSubtitles": {
+    "message": "再生成して翻訳"
+  },
+  "progressiveGeneratedCoverage": {
+    "message": "生成済み範囲: $1"
+  },
+  "progressiveTranslatedCoverage": {
+    "message": "翻訳済み範囲: $1"
+  },
+  "progressivePartialNotice": {
+    "message": "部分字幕 ($1) — 残りの音声は処理されていません。"
+  },
+  "progressiveCompleted": {
+    "message": "ローカル字幕の生成と翻訳が完了しました。"
+  },
+  "progressiveStrategySequential": {
+    "message": "安全順次モード"
+  },
+  "progressiveStrategyPipelined": {
+    "message": "段階的パイプラインモード"
   }
 }

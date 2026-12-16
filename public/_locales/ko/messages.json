@@ -511,5 +511,29 @@
   },
   "translationDownloadPivotAndRun": {
     "message": "영어 경유 모델 다운로드 후 번역"
+  },
+  "generateAndTranslateSubtitles": {
+    "message": "생성 및 번역"
+  },
+  "regenerateAndTranslateSubtitles": {
+    "message": "다시 생성 및 번역"
+  },
+  "progressiveGeneratedCoverage": {
+    "message": "생성 완료 구간: $1"
+  },
+  "progressiveTranslatedCoverage": {
+    "message": "번역 완료 구간: $1"
+  },
+  "progressivePartialNotice": {
+    "message": "부분 자막 ($1) — 나머지 오디오는 처리되지 않았습니다."
+  },
+  "progressiveCompleted": {
+    "message": "로컬 자막 생성 및 번역을 완료했습니다."
+  },
+  "progressiveStrategySequential": {
+    "message": "안전 순차 모드"
+  },
+  "progressiveStrategyPipelined": {
+    "message": "점진 파이프라인 모드"
   }
 }

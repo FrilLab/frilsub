@@ -49,7 +49,11 @@ import {
   formatWhisperLanguageLabel,
   WHISPER_AUTO_LANGUAGE,
 } from "../../lib/stt/languages";
-import { runBatchTranscriptionJob } from "../../lib/stt/pipeline";
+import {
+  type ProgressiveJobMode,
+  type ProgressiveJobSnapshot,
+  runProgressiveSubtitleJob,
+} from "../../lib/stt/progressive-pipeline";
 import {
   buildEditedTimedTrack,
   type CueEditorSession,
@@ -168,6 +172,8 @@ export default function App() {
   );
   const [sttProgress, setSttProgress] =
     useState<BatchTranscriptionProgress | null>(null);
+  const [progressiveSnapshot, setProgressiveSnapshot] =
+    useState<ProgressiveJobSnapshot | null>(null);
   const [sttError, setSttError] = useState<string | null>(null);
   const isWorkspaceTab = useMemo(() => {
     const param = new URLSearchParams(window.location.search).get("tabId");
@@ -272,6 +278,7 @@ export default function App() {
       setDownloadingModel(false);
       setSttCapability(null);
       setSttProgress(null);
+      setProgressiveSnapshot(null);
       setSttDetectedLanguage(null);
       setSttError(null);
     }
@@ -1120,6 +1127,18 @@ export default function App() {
       toast.error(localizedError(error));
     }
   };
+  const overlaySourceIdentity =
+    overlayTrack.generated?.sourceAudioId ?? overlayTrack.id;
+  const overlaySourceIdentityRef = useRef<string>("");
+  const overlayActiveRef = useRef(false);
+  const viewRef = useRef(view);
+  useEffect(() => {
+    overlayActiveRef.current = overlayActive;
+  }, [overlayActive]);
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
+
   const applyOverlay = async () => {
     if (
       tabId === null ||
@@ -1138,9 +1157,11 @@ export default function App() {
           playerId,
           overlayCues,
           overlayLabel,
+          overlaySourceIdentity,
         ))
       )
         throw new Error("subtitleUnavailable");
+      overlaySourceIdentityRef.current = overlaySourceIdentity;
       setOverlayActive(true);
       toast.success(message("overlayStarted"));
     } catch (error) {
@@ -1152,6 +1173,7 @@ export default function App() {
   const stopOverlay = async () => {
     if (tabId === null) return;
     await stopVideoOverlay(tabId);
+    overlaySourceIdentityRef.current = "";
     setOverlayActive(false);
   };
 
@@ -1165,10 +1187,7 @@ export default function App() {
 
   const cancelTranscription = () => {
     sttJob.current?.abort();
-    sttJob.current = null;
-    setTranscribing(false);
     setDownloadingModel(false);
-    setSttProgress(null);
   };
 
   const downloadSttModel = async () => {
@@ -1247,7 +1266,7 @@ export default function App() {
     return Boolean(actualOutput && sttLanguage !== actualOutput);
   }, [draft, extractedAudio, sttLanguage]);
 
-  const generateFromExtractedAudio = async () => {
+  const runProgressiveFromExtractedAudio = async (mode: ProgressiveJobMode) => {
     const source = extractedAudioRef.current;
     if (!source) return;
     sttJob.current?.abort();
@@ -1256,26 +1275,132 @@ export default function App() {
     setTranscribing(true);
     setSttCapability(null);
     setSttProgress(null);
+    setProgressiveSnapshot(null);
     setSttDetectedLanguage(null);
     setSttError(null);
+    resetTranslation();
+    let switchedToTranslatedView = false;
+    const generatedFilename = `${source.name}.vtt`;
+    const activeTabId = tabId;
+    const activeOrigin = state?.origin ?? null;
+    const activePlayerId = playerId;
+    const jobRevision = accessRevision.current;
+
+    const applySnapshotToUi = (snap: ProgressiveJobSnapshot) => {
+      if (sttJob.current !== controller) return;
+      setProgressiveSnapshot(snap);
+      setSttProgress({
+        completedChunks: snap.completedChunks,
+        totalChunks: snap.totalChunks,
+        spokenChunks: snap.spokenChunks,
+        skippedSilenceChunks: snap.skippedSilenceChunks,
+        failedChunks: snap.failedSttChunkIndices.length,
+      });
+      if (!snap.originalTrack) return;
+
+      selectedRef.current = null;
+      setSelected(null);
+      selectedGeneratedIdRef.current = snap.originalTrack.id;
+      selectedGeneratedSourceRef.current = source.sourceType;
+      setSelectedGeneratedId(snap.originalTrack.id);
+      setDraft({
+        id: snap.originalTrack.id,
+        text: snap.originalTrack.plainText,
+        originalText: snap.originalTrack.plainText,
+        filename: generatedFilename,
+        track: snap.originalTrack,
+        originalTrack: snap.originalTrack,
+      });
+      if (snap.originalTrack.timing === "timed") {
+        setCueSession(createCueEditorSession(snap.originalTrack));
+      } else {
+        setCueSession(null);
+        setEditorMode("text");
+      }
+      if (snap.outputLanguage) {
+        setSourceLanguage(snap.outputLanguage);
+      }
+
+      if (snap.translatedTrack && snap.routeKind) {
+        setTranslation({
+          track: snap.translatedTrack,
+          failedIds: snap.failedTranslationCueIds,
+          cancelled: snap.phase === "cancelled",
+          routeKind: snap.routeKind,
+          ...(snap.intermediateEnglishTrack
+            ? { intermediateEnglishTrack: snap.intermediateEnglishTrack }
+            : {}),
+        });
+        if (!switchedToTranslatedView && snap.completedTranslatedCues > 0) {
+          switchedToTranslatedView = true;
+          setView("translated");
+        }
+      }
+
+      // Incrementally push finalized timed cues to an already-started,
+      // user-authorized overlay matching this exact tab/origin/player/source.
+      if (
+        overlayActiveRef.current &&
+        activeTabId !== null &&
+        activeOrigin &&
+        activePlayerId &&
+        jobRevision === accessRevision.current &&
+        overlaySourceIdentityRef.current === source.id
+      ) {
+        const currentView = switchedToTranslatedView
+          ? viewRef.current
+          : "original";
+        const primary =
+          currentView === "translated" && snap.translatedTrack
+            ? snap.translatedTrack
+            : snap.originalTrack;
+        const secondary =
+          currentView === "bilingual" && snap.translatedTrack
+            ? snap.translatedTrack
+            : undefined;
+        const nextCues = buildOverlayCues(primary, secondary);
+        if (nextCues && nextCues.length > 0) {
+          void startVideoOverlay(
+            activeTabId,
+            activeOrigin,
+            activePlayerId,
+            nextCues,
+            overlayTrackLabel(primary, secondary),
+            source.id,
+          ).catch(() => undefined);
+        }
+      }
+    };
+
     try {
-      const result = await runBatchTranscriptionJob(source, {
-        language: sttLanguage,
+      const result = await runProgressiveSubtitleJob(source, {
+        mode,
+        sourceLanguage: sttLanguage,
+        targetLanguage,
         signal: controller.signal,
-        onStateChange: (capability) => {
+        onSttStateChange: (capability) => {
           if (sttJob.current === controller) {
             setSttCapability(capability);
             setDownloadingModel(capability.state === "downloading");
           }
         },
-        onProgress: (nextProgress) => {
-          if (sttJob.current === controller) setSttProgress(nextProgress);
+        onTranslationStateChange: (status) => {
+          if (sttJob.current === controller) {
+            setTranslationStatus(status);
+          }
+        },
+        onRouteResolved: (plan) => {
+          if (sttJob.current === controller) {
+            setTranslationRoutePlan(plan);
+          }
         },
         onLanguageDetected: (detection) => {
           if (sttJob.current === controller) setSttDetectedLanguage(detection);
         },
+        onSnapshot: applySnapshotToUi,
       });
-      if (sttJob.current !== controller || controller.signal.aborted) return;
+
+      if (sttJob.current !== controller) return;
       if (!result.ok) {
         if (result.capability) setSttCapability(result.capability);
         if (result.languageDetection) {
@@ -1296,34 +1421,16 @@ export default function App() {
         }
         return;
       }
+
       if (result.languageDetection) {
         setSttDetectedLanguage(result.languageDetection);
       }
-      resetTranslation();
+      applySnapshotToUi(result.snapshot);
       languageJob.current?.abort();
       setDetectingLanguage(false);
       setLanguageStatus(null);
-      selectedRef.current = null;
-      setSelected(null);
-      const generatedFilename = `${source.name}.vtt`;
-      selectedGeneratedIdRef.current = result.track.id;
-      selectedGeneratedSourceRef.current = source.sourceType;
-      setSelectedGeneratedId(result.track.id);
-      setDraft({
-        id: result.track.id,
-        text: result.track.plainText,
-        originalText: result.track.plainText,
-        filename: generatedFilename,
-        track: result.track,
-        originalTrack: result.track,
-      });
-      if (result.track.timing === "timed") {
-        setCueSession(createCueEditorSession(result.track));
-      } else {
-        setCueSession(null);
-        setEditorMode("text");
-      }
       setSourceLanguage(result.outputLanguage);
+
       if (tabId !== null) {
         void (
           chrome.runtime.sendMessage({
@@ -1339,15 +1446,21 @@ export default function App() {
           })
           .catch(() => undefined);
       }
-      if (result.failedChunkIndices.length > 0) {
+      if (result.failedSttChunkIndices.length > 0) {
         setSttError(
           message(
             "sttPartialFailure",
-            String(result.failedChunkIndices.length),
+            String(result.failedSttChunkIndices.length),
           ),
         );
       }
-      toast.success(message("sttGenerated"));
+      if (!result.cancelled) {
+        toast.success(
+          message(
+            result.translatedTrack ? "progressiveCompleted" : "sttGenerated",
+          ),
+        );
+      }
     } catch {
       if (sttJob.current === controller && !controller.signal.aborted) {
         setSttError(message("sttFailed"));
@@ -1626,6 +1739,8 @@ export default function App() {
         sttLanguage={sttLanguage}
         sttDetectedLanguage={sttDetectedLanguage}
         sttLanguageStale={sttLanguageStale}
+        targetLanguage={targetLanguage}
+        progressiveSnapshot={progressiveSnapshot}
         transcribing={transcribing}
         downloadingModel={downloadingModel}
         sttCapability={sttCapability}
@@ -1639,7 +1754,12 @@ export default function App() {
         onChangeSttLanguage={handleChangeSttLanguage}
         onDownloadModel={() => void downloadSttModel()}
         onDeleteModel={() => void deleteSttModel()}
-        onGenerateSubtitles={() => void generateFromExtractedAudio()}
+        onGenerateSubtitles={() =>
+          void runProgressiveFromExtractedAudio("generate-only")
+        }
+        onGenerateAndTranslate={() =>
+          void runProgressiveFromExtractedAudio("generate-and-translate")
+        }
         onCancelTranscription={cancelTranscription}
         onOpenWorkspaceTab={openWorkspaceTab}
       />

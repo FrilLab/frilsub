@@ -307,7 +307,8 @@ export function segmentAudioBuffer(
       const runLen = frame - runStart;
       const startSample = runStart * frameSamples;
       const endSample = Math.min(samples.length, frame * frameSamples);
-      if (runLen >= minSilenceFrames) {
+      // Even a short, entirely silent clip must not be sent as speech.
+      if (runLen >= minSilenceFrames || runLen === frameCount) {
         rawRegions.push({ startSample, endSample, isSilence: true });
       } else {
         // Short pause within speech: merge with neighboring speech
@@ -345,14 +346,21 @@ export function segmentAudioBuffer(
 
   for (const region of rawRegions) {
     if (region.isSilence) {
-      pushChunk(
-        chunks,
-        samples,
-        sampleRate,
-        region.startSample,
-        region.endSample,
-        true,
-      );
+      // Keep silence bounded too: the user may opt to send it to the model.
+      for (
+        let cursor = region.startSample;
+        cursor < region.endSample;
+        cursor += maxSamples
+      ) {
+        pushChunk(
+          chunks,
+          samples,
+          sampleRate,
+          cursor,
+          Math.min(cursor + maxSamples, region.endSample),
+          true,
+        );
+      }
       continue;
     }
 
@@ -392,6 +400,7 @@ export function segmentAudioBuffer(
 
       const splitSample = Math.min(
         region.endSample,
+        cursor + maxSamples,
         Math.max(cursor + minSamples, (bestFrame + 1) * frameSamples),
       );
       pushChunk(chunks, samples, sampleRate, cursor, splitSample, false);
@@ -534,6 +543,7 @@ export async function decodeAndSegmentAudio(
     chunking?: ChunkingOptions;
     adapter?: BrowserDecodeAdapter;
     now?: () => number;
+    onStage?: (stage: "decode" | "resample" | "segment") => void;
   } = {},
 ): Promise<DecodedAudioBatchResult> {
   if (inputBuffer.byteLength === 0) {
@@ -550,21 +560,30 @@ export async function decodeAndSegmentAudio(
   const adapter = options.adapter ?? createOfflineAudioDecodeAdapter();
   const now = options.now ?? (() => performance.now());
 
+  options.onStage?.("decode");
   const decodeStart = now();
   const decoded = await adapter.decodeAudioData(inputBuffer);
   const decodeElapsedMs = Math.max(0, now() - decodeStart);
 
   const durationMs = Math.round(decoded.duration * 1000);
+  if (!Number.isFinite(durationMs) || durationMs <= 0 || decoded.length <= 0) {
+    throw new Error("Decoded audio contains no usable samples");
+  }
   if (durationMs > MAX_AUDIO_DURATION_MS) {
     throw new Error(
       `Decoded audio duration (${durationMs} ms) exceeds ${MAX_AUDIO_DURATION_MS} ms spike limit`,
     );
   }
 
+  options.onStage?.("resample");
   const resampleStart = now();
   const monoSamples = await adapter.resampleToMono(decoded, targetSampleRate);
   const resampleElapsedMs = Math.max(0, now() - resampleStart);
+  if (monoSamples.length === 0) {
+    throw new Error("Mono resampling produced no samples");
+  }
 
+  options.onStage?.("segment");
   const chunkStart = now();
   const chunks = segmentAudioBuffer(
     monoSamples,
@@ -583,7 +602,7 @@ export async function decodeAndSegmentAudio(
 
   return {
     summary: {
-      originalSampleRate: decoded.sampleRate,
+      decodedSampleRate: decoded.sampleRate,
       originalChannels: decoded.numberOfChannels,
       targetSampleRate,
       durationMs,
@@ -596,6 +615,7 @@ export async function decodeAndSegmentAudio(
       byteLength: inputBuffer.byteLength,
     },
     chunks,
+    monoSamples,
   };
 }
 

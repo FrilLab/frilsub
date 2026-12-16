@@ -416,7 +416,7 @@ export function AudioPanel({
               </span>
             </div>
           )}
-          {transcribing && (progressiveSnapshot || sttProgress) && (
+          {transcribing && (
             <div className="audio-status flex-wrap" role="status">
               <Spinner />
               <span>
@@ -425,10 +425,12 @@ export function AudioPanel({
                       "progressiveGeneratedCoverage",
                       `${formatDuration(progressiveSnapshot.generatedThroughMs)} / ${formatDuration(progressiveSnapshot.totalDurationMs)}`,
                     )} (${progressiveSnapshot.completedChunks}/${progressiveSnapshot.totalChunks})`
-                  : message(
-                      "sttProgressChunks",
-                      `${sttProgress?.completedChunks ?? 0}/${sttProgress?.totalChunks ?? 0}`,
-                    )}
+                  : sttProgress
+                    ? message(
+                        "sttProgressChunks",
+                        `${sttProgress.completedChunks}/${sttProgress.totalChunks}`,
+                      )
+                    : message("loading")}
               </span>
               {progressiveSnapshot &&
                 progressiveSnapshot.mode === "generate-and-translate" &&

@@ -184,5 +184,11 @@
   },
   "translationPartial": {
     "message": "자막 $1개 번역 실패"
+  },
+  "exportView": {
+    "message": "현재 보기 내보내기"
+  },
+  "timingUnavailable": {
+    "message": "시간 정보가 있는 자막만 SRT/VTT로 내보낼 수 있습니다."
   }
 }

@@ -32,6 +32,7 @@ import {
 import { detectSubtitle } from "../lib/subtitles/detector";
 import { fetchSubtitle } from "../lib/subtitles/fetcher";
 import { parseSubtitleTrack } from "../lib/subtitles/parser";
+import { stopVideoOverlay } from "../lib/video/overlay";
 import type { ExtensionMessage } from "../types/subtitle";
 
 const MAX_IN_FLIGHT = 2;
@@ -66,6 +67,12 @@ function invalidate(tabId?: number) {
 }
 
 async function resetCapture(clearActivation = true) {
+  const tabs = await chrome.tabs.query({});
+  await Promise.all(
+    tabs.map((tab) =>
+      tab.id === undefined ? Promise.resolve() : stopVideoOverlay(tab.id),
+    ),
+  );
   const data = await chrome.storage.session.get(null);
   const keys = Object.keys(data).filter((key) => /^tab:\d+$/.test(key));
   await chrome.storage.session.remove([
@@ -229,6 +236,7 @@ export default defineBackground(() => {
     if (changeInfo.status !== "loading" && !changeInfo.url) return;
     invalidate(tabId);
     void serial(async () => {
+      await stopVideoOverlay(tabId);
       await clearTab(tabId);
       await cancelPendingForTab(tabId);
       await stateFor(tabId);

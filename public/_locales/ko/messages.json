@@ -5,42 +5,90 @@
   "extensionDescription": {
     "message": "웹 동영상 자막을 추출하고 편집, 복사 및 다운로드하세요. 회원가입이 필요 없는 오픈소스 도구입니다."
   },
-  "subtitleCount": { "message": "자막: $1" },
-  "characterCount": { "message": "$1자" },
-  "emptyTitle": { "message": "감지된 자막이 없습니다." },
+  "subtitleCount": {
+    "message": "자막: $1"
+  },
+  "characterCount": {
+    "message": "$1자"
+  },
+  "emptyTitle": {
+    "message": "감지된 자막이 없습니다."
+  },
   "emptyBody": {
     "message": "자막을 켜고 영상을 재생하거나 페이지를 새로고침하세요."
   },
-  "permissionDenied": { "message": "사이트 접근 권한이 허용되지 않았습니다." },
+  "permissionDenied": {
+    "message": "사이트 접근 권한이 허용되지 않았습니다."
+  },
   "permissionUnavailable": {
     "message": "이 페이지에서는 사이트 접근 권한을 요청할 수 없습니다."
   },
-  "loading": { "message": "자막을 가져오는 중…" },
-  "copy": { "message": "텍스트 복사" },
-  "copySuccess": { "message": "클립보드에 복사했습니다." },
-  "copyFailed": { "message": "자막 내용을 복사하지 못했습니다." },
-  "download": { "message": "다운로드" },
-  "downloadFailed": { "message": "자막 다운로드를 준비하지 못했습니다." },
+  "loading": {
+    "message": "자막을 가져오는 중…"
+  },
+  "copy": {
+    "message": "텍스트 복사"
+  },
+  "copySuccess": {
+    "message": "클립보드에 복사했습니다."
+  },
+  "copyFailed": {
+    "message": "자막 내용을 복사하지 못했습니다."
+  },
+  "download": {
+    "message": "다운로드"
+  },
+  "downloadFailed": {
+    "message": "자막 다운로드를 준비하지 못했습니다."
+  },
   "requestFailed": {
     "message": "자막을 가져오지 못했습니다. 사용할 수 없거나 접근이 제한되었을 수 있습니다."
   },
-  "timeout": { "message": "자막 요청 시간이 초과되었습니다." },
-  "responseTooLarge": { "message": "자막 크기가 2MB 제한을 초과합니다." },
-  "invalidTab": { "message": "현재 탭을 사용할 수 없습니다." },
+  "timeout": {
+    "message": "자막 요청 시간이 초과되었습니다."
+  },
+  "responseTooLarge": {
+    "message": "자막 크기가 2MB 제한을 초과합니다."
+  },
+  "invalidTab": {
+    "message": "현재 탭을 사용할 수 없습니다."
+  },
   "subtitleUnavailable": {
     "message": "이 자막을 더 이상 사용할 수 없습니다. 다시 감지된 후 시도해 주세요."
   },
-  "invalidUrl": { "message": "지원하지 않는 자막 URL입니다." },
-  "http403": { "message": "자막 서버가 접근을 거부했습니다." },
-  "http404": { "message": "자막을 더 이상 사용할 수 없습니다." },
-  "http429": { "message": "자막 서버가 요청을 일시적으로 제한하고 있습니다." },
-  "http500": { "message": "자막 서버에서 오류가 발생했습니다." },
-  "previewLabel": { "message": "자막 텍스트 편집기" },
-  "actionTitleOn": { "message": "FrilSub — 자막 감지 ON" },
-  "actionTitleOff": { "message": "FrilSub — 자막 감지 OFF" },
-  "detectionOn": { "message": "ON" },
-  "detectionOff": { "message": "OFF" },
-  "detectionToggle": { "message": "자막 감지" },
+  "invalidUrl": {
+    "message": "지원하지 않는 자막 URL입니다."
+  },
+  "http403": {
+    "message": "자막 서버가 접근을 거부했습니다."
+  },
+  "http404": {
+    "message": "자막을 더 이상 사용할 수 없습니다."
+  },
+  "http429": {
+    "message": "자막 서버가 요청을 일시적으로 제한하고 있습니다."
+  },
+  "http500": {
+    "message": "자막 서버에서 오류가 발생했습니다."
+  },
+  "previewLabel": {
+    "message": "자막 텍스트 편집기"
+  },
+  "actionTitleOn": {
+    "message": "FrilSub — 자막 감지 ON"
+  },
+  "actionTitleOff": {
+    "message": "FrilSub — 자막 감지 OFF"
+  },
+  "detectionOn": {
+    "message": "ON"
+  },
+  "detectionOff": {
+    "message": "OFF"
+  },
+  "detectionToggle": {
+    "message": "자막 감지"
+  },
   "detectionPaused": {
     "message": "ON으로 전환하면 이 사이트의 자막을 감지합니다."
   },
@@ -50,18 +98,67 @@
   "activationDisclosure": {
     "message": "다른 자막 서버를 위해 전체 사이트 접근을 요청합니다. 감지는 ON으로 설정한 사이트로 제한됩니다."
   },
-  "pauseAll": { "message": "모든 사이트 감지 중지" },
+  "pauseAll": {
+    "message": "모든 사이트 감지 중지"
+  },
   "thumbnailExcluded": {
     "message": "탐색 미리보기 이미지를 자막 목록에서 제외했습니다."
   },
   "parseUnavailable": {
     "message": "텍스트를 추출하지 못했습니다. 원본 파일은 다운로드할 수 있습니다."
   },
-  "editorPlaceholder": { "message": "텍스트를 입력하거나 붙여넣으세요…" },
+  "editorPlaceholder": {
+    "message": "텍스트를 입력하거나 붙여넣으세요…"
+  },
   "memoLoadFailed": {
     "message": "세션 텍스트를 불러오지 못했습니다."
   },
   "memoSaveFailed": {
     "message": "세션 텍스트를 저장하지 못했습니다."
+  },
+  "sourceLanguage": {
+    "message": "원문 언어"
+  },
+  "languageUnknown": {
+    "message": "미확인"
+  },
+  "languageEnglish": {
+    "message": "영어"
+  },
+  "languageKorean": {
+    "message": "한국어"
+  },
+  "languageJapanese": {
+    "message": "일본어"
+  },
+  "detectLanguage": {
+    "message": "언어 감지"
+  },
+  "cancelAi": {
+    "message": "취소"
+  },
+  "languageUndetermined": {
+    "message": "언어를 확인하지 못했습니다"
+  },
+  "languageUnavailable": {
+    "message": "언어 감지를 사용할 수 없습니다"
+  },
+  "aiState_unsupported": {
+    "message": "미지원"
+  },
+  "aiState_unavailable": {
+    "message": "사용 불가"
+  },
+  "aiState_downloadable": {
+    "message": "모델 다운로드 가능"
+  },
+  "aiState_downloading": {
+    "message": "모델 다운로드 중"
+  },
+  "aiState_ready": {
+    "message": "준비됨"
+  },
+  "aiState_failure": {
+    "message": "실패"
   }
 }

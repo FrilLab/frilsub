@@ -1,3 +1,4 @@
+import type { SubtitleTrack } from "../types/subtitle";
 import { textFilename } from "./subtitles/parser";
 
 const MEMO_KEY = "editorMemo";
@@ -8,6 +9,7 @@ export interface SubtitleDraft {
   id: string;
   text: string;
   filename: string;
+  track?: SubtitleTrack;
 }
 
 export async function getSessionMemo(): Promise<string> {

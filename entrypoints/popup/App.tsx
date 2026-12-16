@@ -6,6 +6,8 @@ import { Button } from "../../components/ui/button";
 import { Separator } from "../../components/ui/separator";
 import { Switch } from "../../components/ui/switch";
 import { CAPTURE_ACCESS } from "../../lib/activation";
+import { detectSubtitleLanguage } from "../../lib/ai/subtitle-language";
+import type { CapabilityStatus } from "../../lib/ai/types";
 import {
   editedTextExport,
   getSessionMemo,
@@ -64,6 +66,12 @@ export default function App() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [state, setState] = useState<DetectionState | null>(null);
   const [permissionPending, setPermissionPending] = useState(false);
+  const [sourceLanguage, setSourceLanguage] = useState("");
+  const [languageStatus, setLanguageStatus] = useState<CapabilityStatus | null>(
+    null,
+  );
+  const [detectingLanguage, setDetectingLanguage] = useState(false);
+  const languageJob = useRef<AbortController | null>(null);
   const selectionRequestId = useRef(0);
   const accessRevision = useRef(0);
   const selectedRef = useRef<string | null>(null);
@@ -74,6 +82,10 @@ export default function App() {
     selectedRef.current = null;
     setSelected(null);
     setDraft(null);
+    languageJob.current?.abort();
+    setSourceLanguage("");
+    setLanguageStatus(null);
+    setDetectingLanguage(false);
     setLoading(false);
   }, []);
 
@@ -103,6 +115,10 @@ export default function App() {
 
   const changeText = (text: string) => {
     if (loading) return;
+    languageJob.current?.abort();
+    setDetectingLanguage(false);
+    setLanguageStatus(null);
+    setSourceLanguage("");
     if (draft) {
       setDraft({ ...draft, text: text.slice(0, MAX_DRAFT_LENGTH) });
       return;
@@ -264,6 +280,10 @@ export default function App() {
     const requestId = ++selectionRequestId.current;
     selectedRef.current = entry.id;
     setSelected(entry.id);
+    languageJob.current?.abort();
+    setDetectingLanguage(false);
+    setLanguageStatus(null);
+    setSourceLanguage("");
     setDraft(null);
     setLoading(true);
     try {
@@ -274,7 +294,13 @@ export default function App() {
           clearSelection();
           toast.error(message("parseUnavailable"));
         } else {
-          setDraft({ id: entry.id, text: parsed, filename: fetched.filename });
+          setDraft({
+            id: entry.id,
+            text: parsed,
+            filename: fetched.filename,
+            ...(fetched.track ? { track: fetched.track } : {}),
+          });
+          setSourceLanguage(fetched.track?.language?.split("-")[0] ?? "");
         }
       }
     } catch (error) {
@@ -351,6 +377,32 @@ export default function App() {
   };
 
   const editorText = draft?.text ?? memo;
+  useEffect(() => () => languageJob.current?.abort(), []);
+  const detectLanguage = async () => {
+    languageJob.current?.abort();
+    const controller = new AbortController();
+    languageJob.current = controller;
+    setDetectingLanguage(true);
+    setLanguageStatus(null);
+    try {
+      const language = await detectSubtitleLanguage(editorText, {
+        signal: controller.signal,
+        onStateChange: (status) => {
+          if (!controller.signal.aborted) setLanguageStatus(status);
+        },
+      });
+      if (!controller.signal.aborted) {
+        if (language) setSourceLanguage(language);
+        else toast.error(message("languageUndetermined"));
+      }
+    } catch {
+      if (!controller.signal.aborted)
+        toast.error(message("languageUnavailable"));
+    } finally {
+      if (languageJob.current === controller && !controller.signal.aborted)
+        setDetectingLanguage(false);
+    }
+  };
   const copy = async () => {
     if (!editorText) return;
     try {
@@ -432,6 +484,49 @@ export default function App() {
         onChange={changeText}
         onCopy={() => void copy()}
       />
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <label className="flex items-center gap-1">
+          {message("sourceLanguage")}
+          <select
+            className="rounded-md border border-border bg-background px-2 py-1"
+            value={sourceLanguage}
+            onChange={(event) => {
+              languageJob.current?.abort();
+              setDetectingLanguage(false);
+              setLanguageStatus(null);
+              setSourceLanguage(event.target.value);
+            }}
+          >
+            <option value="">{message("languageUnknown")}</option>
+            <option value="en">{message("languageEnglish")}</option>
+            <option value="ko">{message("languageKorean")}</option>
+            <option value="ja">{message("languageJapanese")}</option>
+            {sourceLanguage && !["en", "ko", "ja"].includes(sourceLanguage) && (
+              <option value={sourceLanguage}>{sourceLanguage}</option>
+            )}
+          </select>
+        </label>
+        <Button
+          size="sm"
+          disabled={loading || !editorText.trim()}
+          onClick={() => {
+            if (detectingLanguage) {
+              languageJob.current?.abort();
+              setDetectingLanguage(false);
+              setLanguageStatus(null);
+            } else void detectLanguage();
+          }}
+        >
+          {message(detectingLanguage ? "cancelAi" : "detectLanguage")}
+        </Button>
+        {languageStatus && (
+          <span role="status">
+            {message(`aiState_${languageStatus.state}`)}{" "}
+            {languageStatus.progress !== undefined &&
+              Math.round(languageStatus.progress * 100) + "%"}
+          </span>
+        )}
+      </div>
       <div className="character-count">
         {message(
           "characterCount",

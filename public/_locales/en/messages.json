@@ -5,46 +5,90 @@
   "extensionDescription": {
     "message": "Extract, edit, copy and download subtitles from web videos. Open source, no account required."
   },
-  "subtitleCount": { "message": "Subtitles: $1" },
-  "characterCount": { "message": "$1 characters" },
-  "emptyTitle": { "message": "No subtitles detected." },
+  "subtitleCount": {
+    "message": "Subtitles: $1"
+  },
+  "characterCount": {
+    "message": "$1 characters"
+  },
+  "emptyTitle": {
+    "message": "No subtitles detected."
+  },
   "emptyBody": {
     "message": "Play a video with subtitles enabled, or reload the page."
   },
-  "permissionDenied": { "message": "Site access was not granted." },
+  "permissionDenied": {
+    "message": "Site access was not granted."
+  },
   "permissionUnavailable": {
     "message": "Site access is unavailable on this page."
   },
-  "loading": { "message": "Loading subtitle…" },
-  "copy": { "message": "Copy text" },
-  "copySuccess": { "message": "Copied to clipboard." },
-  "copyFailed": { "message": "Could not copy subtitle content." },
-  "download": { "message": "Download" },
-  "downloadFailed": { "message": "Could not prepare the subtitle download." },
+  "loading": {
+    "message": "Loading subtitle…"
+  },
+  "copy": {
+    "message": "Copy text"
+  },
+  "copySuccess": {
+    "message": "Copied to clipboard."
+  },
+  "copyFailed": {
+    "message": "Could not copy subtitle content."
+  },
+  "download": {
+    "message": "Download"
+  },
+  "downloadFailed": {
+    "message": "Could not prepare the subtitle download."
+  },
   "requestFailed": {
     "message": "Could not fetch this subtitle. It may be unavailable or restricted."
   },
-  "timeout": { "message": "The subtitle request timed out." },
+  "timeout": {
+    "message": "The subtitle request timed out."
+  },
   "responseTooLarge": {
     "message": "This subtitle exceeds the 2 MB size limit."
   },
-  "invalidTab": { "message": "The current tab is unavailable." },
+  "invalidTab": {
+    "message": "The current tab is unavailable."
+  },
   "subtitleUnavailable": {
     "message": "This subtitle is no longer available. Try again after it is detected again."
   },
-  "invalidUrl": { "message": "This subtitle URL is not supported." },
-  "http403": { "message": "The subtitle server denied access." },
-  "http404": { "message": "This subtitle is no longer available." },
+  "invalidUrl": {
+    "message": "This subtitle URL is not supported."
+  },
+  "http403": {
+    "message": "The subtitle server denied access."
+  },
+  "http404": {
+    "message": "This subtitle is no longer available."
+  },
   "http429": {
     "message": "The subtitle server is temporarily limiting requests."
   },
-  "http500": { "message": "The subtitle server returned an error." },
-  "previewLabel": { "message": "Subtitle text editor" },
-  "actionTitleOn": { "message": "FrilSub — detection ON" },
-  "actionTitleOff": { "message": "FrilSub — detection OFF" },
-  "detectionOn": { "message": "ON" },
-  "detectionOff": { "message": "OFF" },
-  "detectionToggle": { "message": "Subtitle detection" },
+  "http500": {
+    "message": "The subtitle server returned an error."
+  },
+  "previewLabel": {
+    "message": "Subtitle text editor"
+  },
+  "actionTitleOn": {
+    "message": "FrilSub — detection ON"
+  },
+  "actionTitleOff": {
+    "message": "FrilSub — detection OFF"
+  },
+  "detectionOn": {
+    "message": "ON"
+  },
+  "detectionOff": {
+    "message": "OFF"
+  },
+  "detectionToggle": {
+    "message": "Subtitle detection"
+  },
   "detectionPaused": {
     "message": "Turn ON to detect subtitles on this site."
   },
@@ -54,18 +98,67 @@
   "activationDisclosure": {
     "message": "Chrome requests access to all websites for subtitle servers. Detection is limited to sites you turn on."
   },
-  "pauseAll": { "message": "Pause all sites" },
+  "pauseAll": {
+    "message": "Pause all sites"
+  },
   "thumbnailExcluded": {
     "message": "Preview thumbnails were excluded from subtitles."
   },
   "parseUnavailable": {
     "message": "No readable text could be extracted. The original file is still available."
   },
-  "editorPlaceholder": { "message": "Type or paste text…" },
+  "editorPlaceholder": {
+    "message": "Type or paste text…"
+  },
   "memoLoadFailed": {
     "message": "Could not restore your session text."
   },
   "memoSaveFailed": {
     "message": "Could not save your session text."
+  },
+  "sourceLanguage": {
+    "message": "Source"
+  },
+  "languageUnknown": {
+    "message": "Unknown"
+  },
+  "languageEnglish": {
+    "message": "English"
+  },
+  "languageKorean": {
+    "message": "Korean"
+  },
+  "languageJapanese": {
+    "message": "Japanese"
+  },
+  "detectLanguage": {
+    "message": "Detect language"
+  },
+  "cancelAi": {
+    "message": "Cancel"
+  },
+  "languageUndetermined": {
+    "message": "Language could not be determined"
+  },
+  "languageUnavailable": {
+    "message": "Language detection is unavailable"
+  },
+  "aiState_unsupported": {
+    "message": "Unsupported"
+  },
+  "aiState_unavailable": {
+    "message": "Unavailable"
+  },
+  "aiState_downloadable": {
+    "message": "Model available to download"
+  },
+  "aiState_downloading": {
+    "message": "Downloading model"
+  },
+  "aiState_ready": {
+    "message": "Ready"
+  },
+  "aiState_failure": {
+    "message": "Failed"
   }
 }

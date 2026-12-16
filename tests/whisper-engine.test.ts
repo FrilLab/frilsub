@@ -241,6 +241,14 @@ describe("Whisper Base Q8 local STT model manifest and integrity (#91)", () => {
     });
     expect(fetchMock).not.toHaveBeenCalled();
 
+    // prepare() must NOT implicitly download weights without the explicit downloadModel() action.
+    const uncachedPrep = await engine.prepare({ language: "ko" });
+    expect(uncachedPrep.ok).toBe(false);
+    if (!uncachedPrep.ok) {
+      expect(uncachedPrep.capability.state).toBe("downloadable");
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
     // Unsupported language returns unavailable cleanly.
     const unsupportedLang = await engine.checkAvailability("de");
     expect(unsupportedLang.state).toBe("unavailable");

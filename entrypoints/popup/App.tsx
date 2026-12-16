@@ -245,6 +245,7 @@ export default function App() {
       sttJob.current?.abort();
       sttJob.current = null;
       setTranscribing(false);
+      setDownloadingModel(false);
       setSttCapability(null);
       setSttProgress(null);
       setSttError(null);

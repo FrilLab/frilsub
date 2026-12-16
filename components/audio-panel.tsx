@@ -276,8 +276,9 @@ export function AudioPanel({
               size="sm"
               disabled={
                 busy ||
-                sttCapability?.state === "unsupported" ||
-                sttCapability?.state === "unavailable"
+                (!transcribing &&
+                  !downloadingModel &&
+                  sttCapability?.state !== "ready")
               }
               onClick={() =>
                 transcribing || downloadingModel

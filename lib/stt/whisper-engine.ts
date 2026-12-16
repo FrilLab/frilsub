@@ -289,24 +289,10 @@ export function createWhisperLocalSttEngine(
       }
 
       const initial = await checkAvailability(lang);
-      if (initial.state === "unsupported" || initial.state === "unavailable") {
+      if (initial.state !== "ready") {
+        // Require the explicit downloadModel() user action before downloading weights.
         prepOptions.onStateChange?.(initial);
         return { ok: false, capability: initial };
-      }
-
-      if (initial.state === "downloadable") {
-        const downloaded = await downloadModel({
-          ...(prepOptions.signal ? { signal: prepOptions.signal } : {}),
-          ...(prepOptions.onStateChange
-            ? { onStateChange: prepOptions.onStateChange }
-            : {}),
-        });
-        if (prepOptions.signal?.aborted) {
-          return { ok: false, capability: downloaded, cancelled: true };
-        }
-        if (downloaded.state !== "ready") {
-          return { ok: false, capability: downloaded };
-        }
       }
 
       let client: WorkerRpcClient | null = null;

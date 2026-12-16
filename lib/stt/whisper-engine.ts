@@ -3,15 +3,19 @@ import type {
   LocalSttChunkInput,
   LocalSttChunkOutput,
   LocalSttEngine,
+  LocalSttLanguageDetectInput,
+  LocalSttLanguageDetectionResult,
   LocalSttSession,
 } from "../../types/stt";
 import {
   deleteWhisperModelCache,
   downloadWhisperModel,
+  isAutoSpeechLanguage,
   isWhisperModelCached,
   normalizeWhisperLanguage,
   WHISPER_BASE_Q8_ENGINE_ID,
   WHISPER_BASE_Q8_TOTAL_BYTES,
+  type WhisperSupportedLanguage,
 } from "./whisper-model";
 import type {
   WhisperWorkerRequest,
@@ -50,10 +54,15 @@ function defaultCreateWorker(): WhisperWorkerAdapter {
 type WorkerPayload =
   | { readonly type: "init"; readonly preferWebGpu: boolean }
   | {
+      readonly type: "detectLanguage";
+      readonly samples: Float32Array;
+      readonly sampleRate: number;
+    }
+  | {
       readonly type: "transcribe";
       readonly samples: Float32Array;
       readonly durationMs: number;
-      readonly language: "en" | "ko" | "ja";
+      readonly language: WhisperSupportedLanguage;
     }
   | { readonly type: "dispose" };
 
@@ -161,13 +170,16 @@ export function createWhisperLocalSttEngine(
   const checkAvailability = async (
     language: string,
   ): Promise<LocalSttCapability> => {
-    if (!normalizeWhisperLanguage(language)) {
+    if (
+      !isAutoSpeechLanguage(language) &&
+      !normalizeWhisperLanguage(language)
+    ) {
       return {
         engineId: WHISPER_BASE_Q8_ENGINE_ID,
         state: "unavailable",
         timingProvenance: "unavailable",
         reasonCode: "unsupported_language",
-        detail: `Whisper Base Q8 supports en, ko, and ja (requested: ${language}).`,
+        detail: `Whisper Base Q8 does not support language: ${language}.`,
       };
     }
 
@@ -281,14 +293,18 @@ export function createWhisperLocalSttEngine(
       await deleteWhisperModelCache(cacheStorage);
     },
     async prepare(prepOptions) {
-      const lang = normalizeWhisperLanguage(prepOptions.language);
-      if (!lang) {
+      const autoMode = isAutoSpeechLanguage(prepOptions.language);
+      const lang = autoMode
+        ? null
+        : normalizeWhisperLanguage(prepOptions.language);
+      if (!autoMode && !lang) {
         const capability = await checkAvailability(prepOptions.language);
         prepOptions.onStateChange?.(capability);
         return { ok: false, capability };
       }
 
-      const initial = await checkAvailability(lang);
+      const checkTag = lang ?? "auto";
+      const initial = await checkAvailability(checkTag);
       if (initial.state !== "ready") {
         // Require the explicit downloadModel() user action before downloading weights.
         prepOptions.onStateChange?.(initial);
@@ -318,11 +334,41 @@ export function createWhisperLocalSttEngine(
         const session: LocalSttSession = {
           engineId: `${WHISPER_BASE_Q8_ENGINE_ID}:${backend}`,
           timingProvenance: "accurate",
+          async detectLanguage(
+            input: LocalSttLanguageDetectInput,
+            detectOptions?: { signal?: AbortSignal },
+          ): Promise<LocalSttLanguageDetectionResult> {
+            const copy = new Float32Array(input.samples);
+            const reply = await activeClient.request(
+              {
+                type: "detectLanguage",
+                samples: copy,
+                sampleRate: input.sampleRate,
+              },
+              {
+                ...(detectOptions?.signal
+                  ? { signal: detectOptions.signal }
+                  : {}),
+                transfer: [copy.buffer],
+              },
+            );
+            if (!reply.ok || reply.type !== "detectLanguage") {
+              throw new Error(
+                "Unexpected Whisper worker detectLanguage response",
+              );
+            }
+            return reply.detection;
+          },
           async transcribeChunk(
             input: LocalSttChunkInput,
             chunkOptions?: { signal?: AbortSignal },
           ): Promise<LocalSttChunkOutput> {
             const chunkLang = normalizeWhisperLanguage(input.language) ?? lang;
+            if (!chunkLang) {
+              throw new Error(
+                `Unsupported Whisper speech language: ${input.language}`,
+              );
+            }
             // Transfer a dedicated copy so the caller's chunk buffer stays safe to zero.
             const copy = new Float32Array(input.samples);
             const reply = await activeClient.request(
@@ -354,7 +400,7 @@ export function createWhisperLocalSttEngine(
           prepOptions.signal?.aborted ||
           (error instanceof DOMException && error.name === "AbortError");
         if (isAbort) {
-          const capability = await checkAvailability(lang);
+          const capability = await checkAvailability(checkTag);
           prepOptions.onStateChange?.(capability);
           return { ok: false, capability, cancelled: true };
         }

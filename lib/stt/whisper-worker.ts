@@ -2,13 +2,17 @@ import {
   type AutomaticSpeechRecognitionPipeline,
   env,
   pipeline,
+  Tensor,
 } from "@huggingface/transformers";
 import type {
   LocalSttChunkOutput,
+  LocalSttLanguageCandidate,
+  LocalSttLanguageDetectionResult,
   LocalSttSegmentOutput,
 } from "../../types/stt";
 import {
   createLocalOnlyModelFetch,
+  normalizeWhisperLanguage,
   WHISPER_BASE_Q8_MODEL_ID,
   WHISPER_LANGUAGE_NAMES,
   type WhisperSupportedLanguage,
@@ -19,6 +23,12 @@ export type WhisperWorkerRequest =
       readonly id: number;
       readonly type: "init";
       readonly preferWebGpu: boolean;
+    }
+  | {
+      readonly id: number;
+      readonly type: "detectLanguage";
+      readonly samples: Float32Array;
+      readonly sampleRate: number;
     }
   | {
       readonly id: number;
@@ -38,6 +48,12 @@ export type WhisperWorkerResponse =
       readonly ok: true;
       readonly type: "init";
       readonly backend: "webgpu" | "wasm";
+    }
+  | {
+      readonly id: number;
+      readonly ok: true;
+      readonly type: "detectLanguage";
+      readonly detection: LocalSttLanguageDetectionResult;
     }
   | {
       readonly id: number;
@@ -211,6 +227,241 @@ export function normalizeWhisperOutput(
   };
 }
 
+const CONFIDENT_LANGUAGE_PROBABILITY = 0.5;
+const CLEAR_MARGIN_THRESHOLD = 0.7;
+const MIN_CLEAR_MARGIN = 0.15;
+const MINIMUM_USABLE_LANGUAGE_PROBABILITY = 0.25;
+const MAX_LANGUAGE_DETECT_SAMPLES = 16_000 * 30;
+
+/**
+ * Classifies Whisper's first-step decoder logits over `lang_to_id` tokens
+ * using exact softmax probabilities without fabricating confidence scores.
+ */
+export function classifyWhisperLanguageLogits(
+  logits: ArrayLike<number>,
+  langToId: Readonly<Record<string, number>>,
+): LocalSttLanguageDetectionResult {
+  const entries: Array<{ language: WhisperSupportedLanguage; logit: number }> =
+    [];
+  let maxLogit = Number.NEGATIVE_INFINITY;
+
+  for (const [token, tokenId] of Object.entries(langToId)) {
+    if (
+      typeof tokenId !== "number" ||
+      !Number.isInteger(tokenId) ||
+      tokenId < 0 ||
+      tokenId >= logits.length
+    ) {
+      continue;
+    }
+    const language = normalizeWhisperLanguage(token);
+    if (!language) continue;
+    const logit = Number(logits[tokenId]);
+    if (!Number.isFinite(logit)) continue;
+    entries.push({ language, logit });
+    if (logit > maxLogit) maxLogit = logit;
+  }
+
+  if (entries.length === 0 || !Number.isFinite(maxLogit)) {
+    return {
+      status: "unknown",
+      language: null,
+      probability: null,
+      candidates: [],
+      mixedOrUncertain: true,
+      reason: "no_valid_language_logits",
+    };
+  }
+
+  let expSum = 0;
+  const exps = entries.map((entry) => {
+    const value = Math.exp(entry.logit - maxLogit);
+    expSum += value;
+    return value;
+  });
+
+  if (!Number.isFinite(expSum) || expSum <= 0) {
+    return {
+      status: "unknown",
+      language: null,
+      probability: null,
+      candidates: [],
+      mixedOrUncertain: true,
+      reason: "invalid_softmax",
+    };
+  }
+
+  const ranked: LocalSttLanguageCandidate[] = entries
+    .map((entry, index) => ({
+      language: entry.language,
+      probability: (exps[index] ?? 0) / expSum,
+    }))
+    .sort((a, b) => b.probability - a.probability);
+
+  const top = ranked[0];
+  const runnerUp = ranked[1];
+  const topCandidates = ranked.slice(0, 3);
+
+  if (!top || top.probability < MINIMUM_USABLE_LANGUAGE_PROBABILITY) {
+    return {
+      status: "unknown",
+      language: null,
+      probability: top ? top.probability : null,
+      candidates: topCandidates,
+      mixedOrUncertain: true,
+      reason: "low_confidence",
+    };
+  }
+
+  const margin = runnerUp ? top.probability - runnerUp.probability : 1;
+  const uncertain =
+    top.probability < CONFIDENT_LANGUAGE_PROBABILITY ||
+    (top.probability < CLEAR_MARGIN_THRESHOLD && margin < MIN_CLEAR_MARGIN);
+
+  return {
+    status: uncertain ? "uncertain" : "detected",
+    language: top.language,
+    probability: top.probability,
+    candidates: topCandidates,
+    mixedOrUncertain: uncertain,
+    ...(uncertain ? { reason: "ambiguous_language_distribution" } : {}),
+  };
+}
+
+interface DisposableTensorLike {
+  readonly data: ArrayLike<number>;
+  readonly dims?: readonly number[];
+  dispose?: () => void;
+}
+
+interface WhisperRuntimeModelLike {
+  readonly generation_config?: {
+    readonly decoder_start_token_id?: number;
+    readonly lang_to_id?: Record<string, number>;
+  } | null;
+  forward?: (inputs: Record<string, unknown>) => Promise<{
+    readonly logits?: DisposableTensorLike;
+  }>;
+}
+
+async function detectLanguageFromAudio(
+  samples: Float32Array,
+): Promise<LocalSttLanguageDetectionResult> {
+  if (!activePipeline) {
+    throw new Error("Whisper pipeline is not initialized.");
+  }
+  if (samples.length === 0) {
+    return {
+      status: "unknown",
+      language: null,
+      probability: null,
+      candidates: [],
+      mixedOrUncertain: true,
+      reason: "empty_audio",
+    };
+  }
+
+  const pipelineAny = activePipeline as unknown as {
+    processor?: (audio: Float32Array) => Promise<{
+      input_features?: DisposableTensorLike;
+    }>;
+    model?: WhisperRuntimeModelLike;
+  };
+  const genConfig = pipelineAny.model?.generation_config;
+  const decoderStartId = genConfig?.decoder_start_token_id;
+  const langToId = genConfig?.lang_to_id;
+
+  if (
+    typeof pipelineAny.processor !== "function" ||
+    typeof pipelineAny.model?.forward !== "function" ||
+    typeof decoderStartId !== "number" ||
+    !langToId ||
+    Object.keys(langToId).length === 0
+  ) {
+    return {
+      status: "unsupported",
+      language: null,
+      probability: null,
+      candidates: [],
+      mixedOrUncertain: true,
+      reason: "backend_language_detection_unsupported",
+    };
+  }
+
+  const windowSamples =
+    samples.length > MAX_LANGUAGE_DETECT_SAMPLES
+      ? samples.subarray(0, MAX_LANGUAGE_DETECT_SAMPLES)
+      : samples;
+
+  let inputFeatures: DisposableTensorLike | undefined;
+  let decoderInputIds: Tensor | undefined;
+  let logitsTensor: DisposableTensorLike | undefined;
+  try {
+    const processed = await pipelineAny.processor(windowSamples);
+    inputFeatures = processed.input_features;
+    if (!inputFeatures) {
+      return {
+        status: "unsupported",
+        language: null,
+        probability: null,
+        candidates: [],
+        mixedOrUncertain: true,
+        reason: "missing_input_features",
+      };
+    }
+
+    decoderInputIds = new Tensor(
+      "int64",
+      BigInt64Array.from([BigInt(decoderStartId)]),
+      [1, 1],
+    );
+    const out = await pipelineAny.model.forward({
+      input_features: inputFeatures,
+      decoder_input_ids: decoderInputIds,
+    });
+    logitsTensor = out.logits;
+    if (!logitsTensor?.data || logitsTensor.data.length === 0) {
+      return {
+        status: "unknown",
+        language: null,
+        probability: null,
+        candidates: [],
+        mixedOrUncertain: true,
+        reason: "missing_logits",
+      };
+    }
+
+    const dims = logitsTensor.dims;
+    const vocabSize =
+      dims && dims.length > 0
+        ? (dims[dims.length - 1] ?? logitsTensor.data.length)
+        : logitsTensor.data.length;
+    const lastStepStart = Math.max(0, logitsTensor.data.length - vocabSize);
+    const stepLogits =
+      lastStepStart > 0 && logitsTensor.data instanceof Float32Array
+        ? logitsTensor.data.subarray(lastStepStart)
+        : logitsTensor.data;
+
+    return classifyWhisperLanguageLogits(stepLogits, langToId);
+  } finally {
+    try {
+      logitsTensor?.dispose?.();
+    } catch {
+      // Ignore disposal errors.
+    }
+    try {
+      inputFeatures?.dispose?.();
+    } catch {
+      // Ignore disposal errors.
+    }
+    try {
+      (decoderInputIds as unknown as DisposableTensorLike)?.dispose?.();
+    } catch {
+      // Ignore disposal errors.
+    }
+  }
+}
+
 async function disposeActivePipeline(): Promise<void> {
   const current = activePipeline;
   activePipeline = null;
@@ -238,6 +489,25 @@ if (typeof self !== "undefined" && typeof self.postMessage === "function") {
             backend,
           };
           self.postMessage(reply);
+          return;
+        }
+        if (req.type === "detectLanguage") {
+          try {
+            const detection = await detectLanguageFromAudio(req.samples);
+            const reply: WhisperWorkerResponse = {
+              id: req.id,
+              ok: true,
+              type: "detectLanguage",
+              detection,
+            };
+            self.postMessage(reply);
+          } finally {
+            try {
+              req.samples.fill(0);
+            } catch {
+              // Ignore detached buffer.
+            }
+          }
           return;
         }
         if (req.type === "transcribe") {

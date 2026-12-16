@@ -7,6 +7,11 @@ import {
   X,
 } from "lucide-react";
 import { useRef } from "react";
+import {
+  formatWhisperLanguageLabel,
+  WHISPER_AUTO_LANGUAGE,
+  WHISPER_CATALOG_LANGUAGES,
+} from "../lib/stt/languages";
 import type {
   AudioExtractionStage,
   AudioResourceSummary,
@@ -15,6 +20,7 @@ import type {
 import type {
   BatchTranscriptionProgress,
   LocalSttCapability,
+  LocalSttLanguageDetectionResult,
 } from "../types/stt";
 import { Button } from "./ui/button";
 import { Spinner } from "./ui/spinner";
@@ -44,6 +50,8 @@ export function AudioPanel({
   extractingId,
   stage,
   sttLanguage,
+  sttDetectedLanguage,
+  sttLanguageStale,
   transcribing,
   downloadingModel,
   sttCapability,
@@ -67,6 +75,8 @@ export function AudioPanel({
   extractingId: string | null;
   stage: AudioExtractionStage | null;
   sttLanguage: string;
+  sttDetectedLanguage: LocalSttLanguageDetectionResult | null;
+  sttLanguageStale: boolean;
   transcribing: boolean;
   downloadingModel: boolean;
   sttCapability: LocalSttCapability | null;
@@ -86,6 +96,16 @@ export function AudioPanel({
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const busy = extractingId !== null;
+  const uiLocale =
+    typeof chrome !== "undefined" &&
+    typeof chrome.i18n?.getUILanguage === "function"
+      ? chrome.i18n.getUILanguage()
+      : "en";
+  const catalogCodes =
+    sttLanguage !== WHISPER_AUTO_LANGUAGE &&
+    !(WHISPER_CATALOG_LANGUAGES as readonly string[]).includes(sttLanguage)
+      ? [sttLanguage, ...WHISPER_CATALOG_LANGUAGES]
+      : WHISPER_CATALOG_LANGUAGES;
 
   return (
     <section className="audio-panel" aria-label={message("audioSectionLabel")}>
@@ -242,12 +262,17 @@ export function AudioPanel({
               <select
                 className="rounded-md border border-border bg-background px-2 py-1"
                 value={sttLanguage}
-                disabled={transcribing || downloadingModel}
+                disabled={downloadingModel}
                 onChange={(event) => onChangeSttLanguage(event.target.value)}
               >
-                <option value="en">{message("languageEnglish")}</option>
-                <option value="ko">{message("languageKorean")}</option>
-                <option value="ja">{message("languageJapanese")}</option>
+                <option value={WHISPER_AUTO_LANGUAGE}>
+                  {message("sttLanguageAuto")}
+                </option>
+                {catalogCodes.map((code) => (
+                  <option key={code} value={code}>
+                    {formatWhisperLanguageLabel(code, uiLocale)} ({code})
+                  </option>
+                ))}
               </select>
             </label>
             {(sttCapability?.state === "downloadable" ||
@@ -289,7 +314,9 @@ export function AudioPanel({
               {message(
                 transcribing || downloadingModel
                   ? "cancelAi"
-                  : "generateSubtitles",
+                  : sttLanguageStale
+                    ? "regenerateSubtitles"
+                    : "generateSubtitles",
               )}
             </Button>
             {sttCapability?.state === "ready" &&
@@ -307,6 +334,28 @@ export function AudioPanel({
                 </Button>
               )}
           </div>
+          {sttDetectedLanguage?.language && (
+            <p className="m-0 text-xs text-muted" role="status">
+              {message(
+                "sttDetectedLanguage",
+                `${formatWhisperLanguageLabel(sttDetectedLanguage.language, uiLocale)} (${sttDetectedLanguage.language})${
+                  sttDetectedLanguage.probability !== null
+                    ? ` · ${Math.round(sttDetectedLanguage.probability * 100)}%`
+                    : ""
+                }`,
+              )}
+            </p>
+          )}
+          {sttDetectedLanguage?.mixedOrUncertain && (
+            <p className="m-0 text-xs text-muted" role="status">
+              {message("sttLanguageUncertain")}
+            </p>
+          )}
+          {sttLanguageStale && !transcribing && !downloadingModel && (
+            <p className="m-0 text-xs text-muted" role="status">
+              {message("sttLanguageStaleNotice")}
+            </p>
+          )}
           {downloadingModel && (
             <div className="audio-status" role="status">
               <Spinner />

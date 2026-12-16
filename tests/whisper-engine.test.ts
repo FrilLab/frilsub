@@ -63,11 +63,15 @@ async function seedMockWhisperCache(cacheStorage: CacheStorage): Promise<void> {
 }
 
 describe("Whisper Base Q8 local STT model manifest and integrity (#91)", () => {
-  it("pins multilingual EN/KO/JA languages and exact artifact metadata", () => {
+  it("pins multilingual Whisper languages and exact artifact metadata", () => {
     expect(normalizeWhisperLanguage("en-US")).toBe("en");
     expect(normalizeWhisperLanguage("ko-KR")).toBe("ko");
     expect(normalizeWhisperLanguage("ja")).toBe("ja");
-    expect(normalizeWhisperLanguage("fr")).toBeNull();
+    expect(normalizeWhisperLanguage("es-MX")).toBe("es");
+    expect(normalizeWhisperLanguage("fr-FR")).toBe("fr");
+    expect(normalizeWhisperLanguage("de")).toBe("de");
+    expect(normalizeWhisperLanguage("zh-Hant")).toBe("zh");
+    expect(normalizeWhisperLanguage("xx")).toBeNull();
 
     expect(WHISPER_BASE_Q8_ARTIFACTS).toHaveLength(7);
     expect(WHISPER_BASE_Q8_TOTAL_BYTES).toBe(79_664_191);
@@ -249,10 +253,14 @@ describe("Whisper Base Q8 local STT model manifest and integrity (#91)", () => {
     }
     expect(fetchMock).not.toHaveBeenCalled();
 
-    // Unsupported language returns unavailable cleanly.
-    const unsupportedLang = await engine.checkAvailability("de");
+    // Unsupported language returns unavailable cleanly; auto and multilingual codes are supported.
+    const unsupportedLang = await engine.checkAvailability("xx");
     expect(unsupportedLang.state).toBe("unavailable");
     expect(unsupportedLang.reasonCode).toBe("unsupported_language");
+    const autoBefore = await engine.checkAvailability("auto");
+    expect(autoBefore.state).toBe("downloadable");
+    const spanishBefore = await engine.checkAvailability("es");
+    expect(spanishBefore.state).toBe("downloadable");
 
     // Seed verified cache -> ready -> run full batch pipeline!
     await seedMockWhisperCache(cacheStorage);

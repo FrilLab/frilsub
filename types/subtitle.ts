@@ -101,6 +101,18 @@ export interface GeneratedSubtitleMetadata {
   readonly timelineOffsetMs: number;
   readonly partialFailureCount: number;
   readonly generatedAt: number;
+  /** How speech language was chosen: automatic acoustic detection or manual override. */
+  readonly languageMode?: "auto" | "manual";
+  /** Requested speech input setting (`"auto"` or an explicit language code). */
+  readonly requestedLanguage?: string;
+  /** Acoustically detected language when automatic detection ran. */
+  readonly detectedLanguage?: string;
+  /** Softmax probability from the model's acoustic language head, when supplied. */
+  readonly detectedLanguageProbability?: number;
+  /** True when detection probability was low, close to a runner-up, or mixed across chunks. */
+  readonly languageUncertain?: boolean;
+  /** Actual speech language passed to the STT decoder for the output transcript. */
+  readonly outputLanguage?: string;
 }
 
 export type SubtitleDiagnosticCode =

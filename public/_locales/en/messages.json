@@ -469,5 +469,29 @@
   },
   "sttIntegrityFailed": {
     "message": "Speech model checksum verification failed. Please retry."
+  },
+  "sttLanguageAuto": {
+    "message": "Auto (detect speech)"
+  },
+  "sttDetectedLanguage": {
+    "message": "Detected speech: $1"
+  },
+  "sttLanguageUncertain": {
+    "message": "Uncertain or mixed speech — choose a source language manually if needed."
+  },
+  "sttLanguageRequired": {
+    "message": "Could not detect speech language automatically. Select a source language manually and retry."
+  },
+  "sttLanguageStaleNotice": {
+    "message": "Speech language changed. Regenerate from the extracted audio to update the transcript."
+  },
+  "regenerateSubtitles": {
+    "message": "Regenerate subtitles"
+  },
+  "sttOutputLanguage": {
+    "message": "Transcript: $1"
+  },
+  "sttRequestedLanguage": {
+    "message": "Source: $1"
   }
 }

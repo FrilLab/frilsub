@@ -30,14 +30,7 @@ import {
   type SubtitleDraft,
   saveSessionMemo,
 } from "../../lib/editor";
-import {
-  type GeneratedTranscriptRecord,
-  getTabGeneratedTranscripts,
-  removeGeneratedTranscript,
-  revertGeneratedTranscriptEdit,
-  saveGeneratedTranscript,
-  updateGeneratedTranscriptEdit,
-} from "../../lib/stt/history";
+import type { GeneratedTranscriptRecord } from "../../lib/stt/history";
 import { runBatchTranscriptionJob } from "../../lib/stt/pipeline";
 import {
   buildEditedTimedTrack,
@@ -92,8 +85,10 @@ type DetectionState = {
   granted: boolean;
   origin: string | null;
   crossSiteGranted: boolean;
+  tabRevision?: number;
   subtitles: SubtitleEntry[];
   audioResources?: AudioResourceSummary[];
+  generatedTranscripts?: GeneratedTranscriptRecord[];
 };
 const message = (key: string, substitution?: string) =>
   chrome.i18n.getMessage(key, substitution);
@@ -203,6 +198,7 @@ export default function App() {
   const languageJob = useRef<AbortController | null>(null);
   const selectionRequestId = useRef(0);
   const accessRevision = useRef(0);
+  const tabRevisionRef = useRef(0);
   const selectedRef = useRef<string | null>(null);
   const refreshRequestId = useRef(0);
 
@@ -304,12 +300,26 @@ export default function App() {
             ? createCueEditorSession(draft.originalTrack)
             : null,
         );
+        if (tabId !== null && selectedGeneratedId === draft.id) {
+          void (
+            chrome.runtime.sendMessage({
+              type: "UPDATE_GENERATED_EDIT",
+              tabId,
+              revision: tabRevisionRef.current,
+              id: draft.id,
+              editedTrack: null,
+            }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
+          )
+            .then((res) => {
+              if (res.ok) setGeneratedRecords(res.records);
+            })
+            .catch(() => undefined);
+        }
         return;
       }
       // Editing plain text directly drops cue-level timing rather than inventing timestamps.
       setCueSession(null);
       const { track: _dropped, ...rest } = draft;
-      const nextText = text.slice(0, MAX_DRAFT_LENGTH);
       setDraft({
         ...rest,
         text: nextText,
@@ -332,12 +342,18 @@ export default function App() {
               }
             : {}),
         });
-        void updateGeneratedTranscriptEdit(tabId, draft.id, {
-          ...editedUntimed,
-          edited: true,
-        })
-          .then(() => getTabGeneratedTranscripts(tabId))
-          .then(setGeneratedRecords)
+        void (
+          chrome.runtime.sendMessage({
+            type: "UPDATE_GENERATED_EDIT",
+            tabId,
+            revision: tabRevisionRef.current,
+            id: draft.id,
+            editedTrack: { ...editedUntimed, edited: true },
+          }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
+        )
+          .then((res) => {
+            if (res.ok) setGeneratedRecords(res.records);
+          })
           .catch(() => undefined);
       }
       return;
@@ -363,13 +379,18 @@ export default function App() {
         track: built.track,
       });
       if (tabId !== null && selectedGeneratedId === draft.id) {
-        void updateGeneratedTranscriptEdit(
-          tabId,
-          draft.id,
-          built.edited ? built.track : null,
+        void (
+          chrome.runtime.sendMessage({
+            type: "UPDATE_GENERATED_EDIT",
+            tabId,
+            revision: tabRevisionRef.current,
+            id: draft.id,
+            editedTrack: built.edited ? built.track : null,
+          }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
         )
-          .then(() => getTabGeneratedTranscripts(tabId))
-          .then(setGeneratedRecords)
+          .then((res) => {
+            if (res.ok) setGeneratedRecords(res.records);
+          })
           .catch(() => undefined);
       }
     } else {
@@ -422,9 +443,18 @@ export default function App() {
     }
     setSourceLanguage(originalTrack?.language?.split("-")[0] ?? "");
     if (tabId !== null && selectedGeneratedId === draft.id) {
-      void revertGeneratedTranscriptEdit(tabId, draft.id)
-        .then(() => getTabGeneratedTranscripts(tabId))
-        .then(setGeneratedRecords)
+      void (
+        chrome.runtime.sendMessage({
+          type: "UPDATE_GENERATED_EDIT",
+          tabId,
+          revision: tabRevisionRef.current,
+          id: draft.id,
+          editedTrack: null,
+        }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
+      )
+        .then((res) => {
+          if (res.ok) setGeneratedRecords(res.records);
+        })
         .catch(() => undefined);
     }
   };
@@ -451,16 +481,11 @@ export default function App() {
           !response.subtitles.some((item) => item.id === selectedRef.current))
       )
         clearPreview();
+      tabRevisionRef.current = response.tabRevision ?? 0;
       setState(response);
       setItems(response.subtitles);
       setAudioItems(response.audioResources ?? []);
-      const history = await getTabGeneratedTranscripts(id).catch(() => []);
-      if (
-        requestId === refreshRequestId.current &&
-        revision === accessRevision.current
-      ) {
-        setGeneratedRecords(history);
-      }
+      setGeneratedRecords(response.generatedTranscripts ?? []);
     },
     [clearPreview],
   );
@@ -1076,9 +1101,18 @@ export default function App() {
       }
       setSourceLanguage(result.track.language?.split("-")[0] ?? sttLanguage);
       if (tabId !== null) {
-        void saveGeneratedTranscript(tabId, result.track, generatedFilename)
-          .then(() => getTabGeneratedTranscripts(tabId))
-          .then(setGeneratedRecords)
+        void (
+          chrome.runtime.sendMessage({
+            type: "SAVE_GENERATED_TRANSCRIPT",
+            tabId,
+            revision: tabRevisionRef.current,
+            track: result.track,
+            filename: generatedFilename,
+          }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
+        )
+          .then((res) => {
+            if (res.ok) setGeneratedRecords(res.records);
+          })
           .catch(() => undefined);
       }
       if (result.failedChunkIndices.length > 0) {
@@ -1108,6 +1142,7 @@ export default function App() {
       return;
     }
     selectionRequestId.current += 1;
+    setLoading(false);
     selectedRef.current = null;
     setSelected(null);
     setSelectedGeneratedId(record.id);
@@ -1157,9 +1192,17 @@ export default function App() {
   const handleRemoveGeneratedRecord = (id: string) => {
     if (tabId === null) return;
     if (selectedGeneratedId === id) clearSelection();
-    void removeGeneratedTranscript(tabId, id)
-      .then(() => getTabGeneratedTranscripts(tabId))
-      .then(setGeneratedRecords)
+    void (
+      chrome.runtime.sendMessage({
+        type: "REMOVE_GENERATED_TRANSCRIPT",
+        tabId,
+        revision: tabRevisionRef.current,
+        id,
+      }) as Promise<Reply<{ records: GeneratedTranscriptRecord[] }>>
+    )
+      .then((res) => {
+        if (res.ok) setGeneratedRecords(res.records);
+      })
       .catch(() => undefined);
   };
 

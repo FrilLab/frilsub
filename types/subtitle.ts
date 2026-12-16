@@ -34,6 +34,26 @@ export type ExtensionMessage =
   | { type: "GET_STATE"; tabId: number }
   | { type: "GET_CONTENT"; tabId: number; id: string }
   | { type: "AUTHORIZE_AUDIO_FETCH"; tabId: number; id: string }
+  | {
+      type: "SAVE_GENERATED_TRANSCRIPT";
+      tabId: number;
+      revision: number;
+      track: SubtitleTrack;
+      filename: string;
+    }
+  | {
+      type: "UPDATE_GENERATED_EDIT";
+      tabId: number;
+      revision: number;
+      id: string;
+      editedTrack: SubtitleTrack | null;
+    }
+  | {
+      type: "REMOVE_GENERATED_TRANSCRIPT";
+      tabId: number;
+      revision: number;
+      id: string;
+    }
   | { type: "STOP_DETECTION"; tabId: number }
   | {
       type: "BEGIN_ACTIVATION";

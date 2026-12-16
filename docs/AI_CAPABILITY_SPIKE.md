@@ -1,5 +1,7 @@
 # Chrome Built-in AI Capability Spike (#54)
 
+> Historical evidence only. Standalone test entrypoints and special build commands below were retired for implementation-first development. To reproduce the archived harness, check out commit `10c6203ad5745772c7bd3e0b368d2f070fad8792` in a separate worktree. Use ordinary production feature UI in newer builds. Final manual verification belongs to #75; actual local STT engine decision belongs to #91.
+
 This document records the technical spike, reusable capability layer, API/context limitations, real-Chrome verification evidence, and reproducible manual test instructions for [Issue #54](https://github.com/FrilLab/frilsub/issues/54).
 
 ## Scope and boundaries

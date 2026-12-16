@@ -16,7 +16,7 @@ FrilSub is a local-first web-video subtitle downloader, generator, editor and tr
 - Use WXT, strict TypeScript, React, Tailwind CSS, shadcn/ui patterns, Lucide React, Chrome i18n, Biome, Vitest and pnpm.
 - Keep WXT's default entrypoint/build structure. Do not separately configure Vite or duplicate manifest management.
 - Do not add Next.js, React Router, state/query libraries, Axios, i18next, animation frameworks, backend services, databases or unused provider frameworks.
-- AI features may use only browser-native APIs whose on-device inference behavior is verified in the actual supported Chrome context. The #70 file/buffer STT gate must establish local inference, viable timestamps and measured limits before production generation work; alternative engines or dependencies require separate maintainer approval.
+- AI features may use only browser-native APIs whose on-device inference behavior is verified in the actual supported Chrome context. The #70 native-audio spike is historical NO-GO. STT engine decision #91 is deferred until engine-independent implementation is connected; alternative engines or dependencies require explicit maintainer approval. Do not claim completed local inference or release before #91 and #75 pass.
 - Never use paid AI APIs, API keys, remote inference or fallback services. Do not add accounts, telemetry, analytics, or services that upload subtitle text or audio.
 - Keep the minimum Chrome version at 102. Isolate newer optional APIs behind runtime checks so unsupported or older Chrome versions retain all existing subtitle workflows. Do not raise the minimum without a separate compatibility review and human approval.
 
@@ -34,8 +34,11 @@ FrilSub is a local-first web-video subtitle downloader, generator, editor and tr
 
 ## Verification and release
 
+- Retire standalone development-only PoC UI/builds. Retain reusable libraries, test fixtures, unit tests and historical evidence. Feature UI belongs to actual production workflows.
+- Implement one focused PR per feature issue; stack branches against their dependencies if awaiting human review. Do not automatically merge.
+
 - For each PR, run targeted tests and `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build`; run `pnpm zip` when packaging is relevant. Use CI/security checks as applicable.
-- Run real-Chrome feature smoke as soon as an end-to-end flow works. #54 and #70 are early technical decision gates; mocks and headless runs do not prove browser API or site support. Keep essential privacy, permission, lifecycle and original-file regression checks when affected.
+- Consolidate manual and real-Chrome validation in final #75; #56/#61/#65/#69 are retired standalone gates, not passed checks. Continue focused implementation PRs without waiting for manual QA. Mocks and headless runs do not prove browser support. Keep ordinary automated checks and essential privacy, permission, lifecycle and original-file regression tests.
 - Treat v1.1–v1.3 as internal development checkpoints, not separate public releases. Run the comprehensive integrated release-candidate matrix at #75; prepare the exact package with #85 and publish only after explicit maintainer approval.
 - Record tested commit, Chrome/OS/device, language/model status, result and sanitized evidence. Never include subtitle content, signed URLs, credentials or secrets. Do not claim untested site, API, accuracy, speed or language support.
 - Require human review before merge. Keep the current source/store version unchanged during internal milestones. See `docs/ARCHITECTURE.md`, `docs/ROADMAP.md` and `docs/RELEASE.md` for product boundaries, sequencing and evidence gates.

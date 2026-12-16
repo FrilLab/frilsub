@@ -1,44 +1,9 @@
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "wxt";
 
-// Use the same flags for page inclusion and popup entry links.
-function getPocFlags(command: "serve" | "build") {
-  return {
-    ai: command === "serve" || process.env.FRILSUB_AI_POC === "1",
-    stt: command === "serve" || process.env.FRILSUB_STT_POC === "1",
-  };
-}
-
 export default defineConfig({
   modules: ["@wxt-dev/module-react"],
-  vite: ({ command }) => {
-    const { ai, stt } = getPocFlags(command);
-    return {
-      plugins: [tailwindcss()],
-      define: {
-        __FRILSUB_AI_POC__: JSON.stringify(ai),
-        __FRILSUB_STT_POC__: JSON.stringify(stt),
-      },
-    };
-  },
-  hooks: {
-    "entrypoints:resolved": (wxt, entrypoints) => {
-      // Keep dev-only spike harnesses (#54 ai-poc, #70 stt-poc) strictly
-      // non-shipping so standard `pnpm build` and `pnpm zip` exclude them.
-      const { ai: includeAiPoc, stt: includeSttPoc } = getPocFlags(
-        wxt.config.command,
-      );
-      for (let i = entrypoints.length - 1; i >= 0; i -= 1) {
-        const name = entrypoints[i]?.name;
-        if (
-          (name === "ai-poc" && !includeAiPoc) ||
-          (name === "stt-poc" && !includeSttPoc)
-        ) {
-          entrypoints.splice(i, 1);
-        }
-      }
-    },
-  },
+  vite: () => ({ plugins: [tailwindcss()] }),
   manifest: {
     name: "__MSG_extensionName__",
     short_name: "FrilSub",

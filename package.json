@@ -8,9 +8,6 @@
   "scripts": {
     "dev": "wxt",
     "build": "wxt build",
-    "build:test": "FRILSUB_AI_POC=1 FRILSUB_STT_POC=1 wxt build",
-    "build:ai-poc": "FRILSUB_AI_POC=1 wxt build",
-    "build:stt-poc": "FRILSUB_STT_POC=1 wxt build",
     "zip": "wxt zip",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",

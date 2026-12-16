@@ -34,9 +34,5 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
-      - run: pnpm build:test
-      - run: node scripts/check-poc-build.mjs both
       - run: pnpm build
-      - run: node scripts/check-poc-build.mjs none
       - run: pnpm zip
-      - run: node scripts/check-poc-build.mjs none

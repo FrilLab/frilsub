@@ -7,12 +7,12 @@ A successful build, mock or headless run does not prove real-Chrome behavior, mo
 ## Per-PR verification
 
 - Run targeted unit/regression tests, pnpm lint, pnpm typecheck, pnpm test and pnpm build; run pnpm zip when package contents or release artifacts are affected. Run CI and security checks as applicable.
-- Run actual Chrome feature smoke once an end-to-end flow works. #54 and #70 are early real-Chrome technical decision gates. #56, #61, #65 and #69 are lightweight integration smoke checkpoints, not exhaustive release matrices.
+- Run manual real-Chrome validation only at #75. #56/#61/#65/#69 are consolidated into #75, not passed independent gates. #54/#70 are historical capability evidence; #91 tracks the remaining STT decision.
 - When a change touches existing behavior, retain relevant checks for permission grant/deny/revoke, tab isolation and cleanup, local text extraction/edit/copy, unchanged original bytes and privacy boundaries.
 - Record the tested commit, Chrome/OS/device, language/model status, result and sanitized evidence. Do not include subtitle contents, signed URLs, credentials, audio or secrets.
 - Keep Chrome 102 as the minimum. Feature-detect newer APIs so older/unsupported Chrome still runs the existing downloader/editor. A milestone smoke is not a claim that every Chrome version, OS, device or language has been covered.
 
-## Early AI and batch-STT gates
+## AI and batch-STT checks (consolidated into #75)
 
 ### #54 browser-native capability and model lifecycle
 
@@ -24,11 +24,11 @@ A successful build, mock or headless run does not prove real-Chrome behavior, mo
 
 - [ ] Use synthetic or otherwise authorized selected audio files/buffers and decoded audio from recorded/on-demand media. Do not use live recording, tab capture, microphone or cloud STT.
 - [ ] Record tested Chrome/OS/hardware, model and language status, output stability, transcription quality, timestamp error, elapsed/media duration and observable resource limits. Do not invent precise timestamps or unmeasured speed claims.
-- [ ] Verify model setup and inference offline. Document a reviewed go/no-go before production generation work; a no-go blocks dependent #71–#74 work and triggers a maintainer decision, not a cloud fallback.
+- [ ] Verify model setup and inference offline. Document reviewed #91 engine decision before real model integration/release. Independent extraction and track workflows can proceed; no-go does not authorize a remote fallback.
 
 ## #75 consolidated v2.0 release-candidate gate
 
-Run the comprehensive integrated matrix on the frozen v2.0 candidate in actual Chrome. Earlier smoke gates do not replace this release gate. Record PASS, FAIL, UNSUPPORTED or NOT TESTED for each scenario, with commit, browser/OS/device, evidence and linked issue.
+Run the comprehensive integrated matrix on the frozen v2.0 candidate in actual Chrome. This is the only integrated manual validation gate; earlier checklist issues were retired as separate gates, not marked as passed. Record PASS, FAIL, UNSUPPORTED or NOT TESTED for each scenario, with commit, browser/OS/device, evidence and linked issue.
 
 - Verify fresh install and upgrade from v1.0.2; permission allow/deny/revoke, idle service-worker recovery, detection ON/OFF, authorized and unauthorized sources, navigation/tab isolation, thumbnail filtering, and original-byte preservation.
 - Verify translation language pairs and manual language override only where actually available; model absent/download/unsupported/offline paths, retries/cancellation, long inputs, quotas, ordering, stale results and source immutability.

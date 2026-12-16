@@ -37,6 +37,13 @@ import {
   findSubtitle,
   getTabSubtitles,
 } from "../lib/storage";
+import {
+  clearTabGeneratedTranscripts,
+  getTabGeneratedTranscripts,
+  removeGeneratedTranscript,
+  saveGeneratedTranscript,
+  updateGeneratedTranscriptEdit,
+} from "../lib/stt/history";
 import { detectSubtitle } from "../lib/subtitles/detector";
 import { fetchSubtitle } from "../lib/subtitles/fetcher";
 import { parseSubtitleTrack } from "../lib/subtitles/parser";
@@ -86,9 +93,13 @@ async function resetCapture(clearActivation = true) {
   const audioKeys = Object.keys(data).filter((key) =>
     /^audioTab:\d+$/.test(key),
   );
+  const generatedKeys = Object.keys(data).filter((key) =>
+    /^generatedTab:\d+$/.test(key),
+  );
   await chrome.storage.session.remove([
     ...subtitleKeys,
     ...audioKeys,
+    ...generatedKeys,
     "captureScope",
     ...(clearActivation ? [ACTIVATION_KEY] : []),
   ]);
@@ -169,6 +180,7 @@ async function stateFor(tabId: number) {
         .filter((entry) => entry.pageOrigin === origin)
         .map(sanitizeAudioEntry)
     : [];
+  const generatedTranscripts = await getTabGeneratedTranscripts(tabId);
   await setTabAppearance(tabId, active, subtitles.length);
   return {
     ok: true,
@@ -177,8 +189,10 @@ async function stateFor(tabId: number) {
     granted,
     crossSiteGranted,
     origin,
+    tabRevision: revisionFor(tabId),
     subtitles,
     audioResources,
+    generatedTranscripts,
   };
 }
 
@@ -296,6 +310,7 @@ export default defineBackground(() => {
       await stopVideoOverlay(tabId);
       await clearTab(tabId);
       await clearTabAudioResources(tabId);
+      await clearTabGeneratedTranscripts(tabId);
       await cancelPendingForTab(tabId);
       await stateFor(tabId);
     }).catch(() => undefined);
@@ -308,6 +323,7 @@ export default defineBackground(() => {
     void serial(async () => {
       await clearTab(tabId);
       await clearTabAudioResources(tabId);
+      await clearTabGeneratedTranscripts(tabId);
       await cancelPendingForTab(tabId);
       tabRevisions.delete(tabId);
     }).catch(() => undefined);
@@ -421,6 +437,50 @@ async function handle(
       )
         await chrome.storage.session.remove(ACTIVATION_KEY);
       return { ok: true };
+    });
+  }
+  if (message.type === "SAVE_GENERATED_TRANSCRIPT") {
+    return serial(async () => {
+      if (message.revision !== revisionFor(message.tabId)) {
+        return { ok: false, error: "staleRevision" };
+      }
+      const saved = await saveGeneratedTranscript(
+        message.tabId,
+        message.track,
+        message.filename,
+      );
+      return {
+        ok: saved !== null,
+        records: await getTabGeneratedTranscripts(message.tabId),
+      };
+    });
+  }
+  if (message.type === "UPDATE_GENERATED_EDIT") {
+    return serial(async () => {
+      if (message.revision !== revisionFor(message.tabId)) {
+        return { ok: false, error: "staleRevision" };
+      }
+      await updateGeneratedTranscriptEdit(
+        message.tabId,
+        message.id,
+        message.editedTrack,
+      );
+      return {
+        ok: true,
+        records: await getTabGeneratedTranscripts(message.tabId),
+      };
+    });
+  }
+  if (message.type === "REMOVE_GENERATED_TRANSCRIPT") {
+    return serial(async () => {
+      if (message.revision !== revisionFor(message.tabId)) {
+        return { ok: false, error: "staleRevision" };
+      }
+      await removeGeneratedTranscript(message.tabId, message.id);
+      return {
+        ok: true,
+        records: await getTabGeneratedTranscripts(message.tabId),
+      };
     });
   }
   if (message.type === "AUTHORIZE_AUDIO_FETCH") {

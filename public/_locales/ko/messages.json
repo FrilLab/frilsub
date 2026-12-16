@@ -436,5 +436,20 @@
   },
   "overlayApproximateNotice": {
     "message": "오버레이에 생성된 근사 타임스탬프가 사용됩니다."
+  },
+  "generatedHistoryLabel": {
+    "message": "생성된 자막 기록"
+  },
+  "generatedCount": {
+    "message": "생성된 자막: $1"
+  },
+  "removeGeneratedTranscript": {
+    "message": "생성된 자막 $1 삭제"
+  },
+  "exportApproximateNotice": {
+    "message": "SRT/VTT 내보내기에 생성된 근사 타임스탬프가 사용됩니다."
+  },
+  "exportUntimedUseTxt": {
+    "message": "신뢰할 수 있는 시간 정보가 없습니다. 대신 TXT로 내보내세요."
   }
 }

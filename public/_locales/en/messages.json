@@ -436,5 +436,20 @@
   },
   "overlayApproximateNotice": {
     "message": "Overlay uses approximate generated timestamps."
+  },
+  "generatedHistoryLabel": {
+    "message": "Generated transcripts"
+  },
+  "generatedCount": {
+    "message": "Generated transcripts: $1"
+  },
+  "removeGeneratedTranscript": {
+    "message": "Remove generated transcript $1"
+  },
+  "exportApproximateNotice": {
+    "message": "Timed exports use approximate generated timestamps."
+  },
+  "exportUntimedUseTxt": {
+    "message": "Reliable timestamps are unavailable; export as TXT instead."
   }
 }

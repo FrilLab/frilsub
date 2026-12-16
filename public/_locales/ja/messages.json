@@ -436,5 +436,20 @@
   },
   "overlayApproximateNotice": {
     "message": "オーバーレイには生成されたおおよそのタイムスタンプが使われます。"
+  },
+  "generatedHistoryLabel": {
+    "message": "生成された字幕履歴"
+  },
+  "generatedCount": {
+    "message": "生成された字幕: $1"
+  },
+  "removeGeneratedTranscript": {
+    "message": "生成された字幕 $1 を削除"
+  },
+  "exportApproximateNotice": {
+    "message": "SRT/VTT 出力には生成されたおおよそのタイムスタンプが使われます。"
+  },
+  "exportUntimedUseTxt": {
+    "message": "信頼できるタイムスタンプがないため、TXT で出力してください。"
   }
 }

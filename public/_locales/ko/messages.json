@@ -314,7 +314,7 @@
   "audioKind_muxed": {
     "message": "영상 오디오"
   },
-  "audioKind_unsupported-stream": {
+  "audioKind_unsupported_stream": {
     "message": "스트림"
   },
   "audioUnsupported_segmented_stream": {
@@ -428,10 +428,10 @@
   "timingProvenance_unavailable": {
     "message": "시간 정보 없음"
   },
-  "timingBasis_media-time": {
+  "timingBasis_media_time": {
     "message": "미디어 타임라인"
   },
-  "timingBasis_local-file-time": {
+  "timingBasis_local_file_time": {
     "message": "로컬 파일 타임라인"
   },
   "overlayApproximateNotice": {

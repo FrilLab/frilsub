@@ -314,7 +314,7 @@
   "audioKind_muxed": {
     "message": "動画音声"
   },
-  "audioKind_unsupported-stream": {
+  "audioKind_unsupported_stream": {
     "message": "ストリーム"
   },
   "audioUnsupported_segmented_stream": {
@@ -428,10 +428,10 @@
   "timingProvenance_unavailable": {
     "message": "タイムスタンプなし"
   },
-  "timingBasis_media-time": {
+  "timingBasis_media_time": {
     "message": "メディア時間軸"
   },
-  "timingBasis_local-file-time": {
+  "timingBasis_local_file_time": {
     "message": "ローカルファイル時間軸"
   },
   "overlayApproximateNotice": {

@@ -202,6 +202,42 @@ describe("local batch STT pipeline (#72)", () => {
     ).toBe("go go go");
   });
 
+  it("preserves repeated segments emitted within the same audio chunk", async () => {
+    const engine: LocalSttEngine = {
+      id: "test-same-chunk-repeat",
+      checkAvailability: async () => ({
+        engineId: "test-same-chunk-repeat",
+        state: "ready",
+        timingProvenance: "accurate",
+      }),
+      prepare: async () => ({
+        ok: true,
+        session: {
+          engineId: "test-same-chunk-repeat",
+          timingProvenance: "accurate",
+          transcribeChunk: async () => ({
+            timingProvenance: "accurate",
+            segments: [
+              { startOffsetMs: 0, endOffsetMs: 500, text: "Yes" },
+              { startOffsetMs: 700, endOffsetMs: 1200, text: "Yes" },
+            ],
+          }),
+          destroy: () => undefined,
+        },
+      }),
+    };
+    const result = await runBatchTranscriptionJob(
+      makeAudioSource({
+        durationSec: 3,
+        segments: [{ startSec: 0.2, endSec: 2.5 }],
+      }),
+      { language: "en", engine },
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.track.timing !== "timed") return;
+    expect(result.track.cues.map((c) => c.text)).toEqual(["Yes", "Yes"]);
+  });
+
   it("isolates partial chunk failures and handles cancellation cleanly", async () => {
     const destroy = vi.fn();
     let calls = 0;

@@ -1,9 +1,40 @@
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "wxt";
 
+function stripRemoteOnnxCdnPlugin() {
+  return {
+    name: "frilsub-strip-remote-onnx-cdn",
+    enforce: "pre" as const,
+    transform(code: string, id: string) {
+      // Remove Transformers.js's unused jsDelivr CDN wasmPaths fallback so
+      // ONNX Runtime Web exclusively uses the Vite-bundled local WASM asset
+      // and zero CDN URLs exist anywhere in the built extension or ZIP.
+      if (
+        id.includes("@huggingface/transformers") &&
+        code.includes("cdn.jsdelivr.net")
+      ) {
+        return {
+          code: code.replace(
+            /const wasmPathPrefix = `https:\/\/cdn\.jsdelivr\.net\/npm\/onnxruntime-web@\$\{[^}]+\}\/dist\/`;[\s\S]*?ONNX_ENV\.wasm\.wasmPaths = \{[\s\S]*?\};/,
+            "// Remote jsDelivr wasmPaths disabled by FrilSub MV3 local-only build.",
+          ),
+          map: null,
+        };
+      }
+      return null;
+    },
+  };
+}
+
 export default defineConfig({
   modules: ["@wxt-dev/module-react"],
-  vite: () => ({ plugins: [tailwindcss()] }),
+  vite: () => ({
+    plugins: [tailwindcss(), stripRemoteOnnxCdnPlugin()],
+    worker: {
+      format: "es",
+      plugins: () => [stripRemoteOnnxCdnPlugin()],
+    },
+  }),
   manifest: {
     name: "__MSG_extensionName__",
     short_name: "FrilSub",
@@ -14,6 +45,10 @@ export default defineConfig({
     permissions: ["storage", "activeTab"],
     optional_permissions: ["webRequest", "scripting"],
     optional_host_permissions: ["http://*/*", "https://*/*"],
+    content_security_policy: {
+      extension_pages:
+        "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';",
+    },
     icons: {
       16: "/icon/16.png",
       32: "/icon/32.png",

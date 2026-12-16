@@ -1,0 +1,49 @@
+# Local Batch STT Engine Architecture and Distribution Review (#91)
+
+This document records the exact dependency versions, model artifact pins, SHA-256 digests, licenses, MV3 bundling controls, and model distribution evaluation for FrilSub's local batch Speech-to-Text engine.
+
+## Selected Engine (Approved Option A)
+
+- **Runtime library:** `@huggingface/transformers@4.3.2` (Apache-2.0)
+- **Inference backend:** `onnxruntime-web@1.31.0-dev.20260914-8d85527a0` (MIT), preferring **WebGPU** when an adapter is available and falling back automatically to locally bundled **WASM SIMD** (`numThreads: 1`).
+- **Model:** Multilingual OpenAI Whisper Base quantized to 8-bit (`onnx-community/whisper-base`, pinned commit `27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c`).
+- **Model licenses:** OpenAI Whisper Base upstream weights are **MIT**; the Hugging Face `onnx-community/whisper-base` ONNX conversion repository is **Apache-2.0**.
+- **Supported languages:** English (`en`), Korean (`ko`), Japanese (`ja`).
+- **Timestamp provenance:** Genuine Whisper segment timestamps (`return_timestamps: true`). Segments with complete `[start, end]` timestamps are tagged `accurate`; segments with a missing end timestamp fall back to `approximate`; text without timestamps is tagged `unavailable` and normalized to an untimed track.
+
+## Pinned Model Artifacts & Integrity Digests
+
+Every artifact below is verified for exact byte length and SHA-256 digest via `crypto.subtle.digest("SHA-256", ...)` before caching or loading into ONNX Runtime:
+
+| Artifact Path | Exact Bytes | SHA-256 |
+| --- | ---: | --- |
+| `config.json` | 2,243 | `f4d0608f7d918166da7edb3e188de5ef1bfe70d9802e785d271fd88111e9cf4b` |
+| `generation_config.json` | 3,832 | `61070cf8de25b1e9256e8e102ded49d8d24a8369ed36ef84fdf21549e68125a0` |
+| `preprocessor_config.json` | 339 | `a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d` |
+| `tokenizer.json` | 2,480,466 | `27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566` |
+| `tokenizer_config.json` | 282,682 | `2e036e4dbacfdeb7242c7d4ec4149f4a16e86026048f94d1637e3a8ee9c6a573` |
+| `onnx/encoder_model_quantized.onnx` | 23,201,314 | `5862993336bf33acd23736071aae2b32261d3b1b2f37780194460d4ef974dd46` |
+| `onnx/decoder_model_merged_quantized.onnx` | 53,693,315 | `fa3ef9902734ce5ae6f9ef2bdb2ba9a6c4b5785b09f4f420ce036573dc9d090b` |
+| **Total** | **79,664,191 (~75.97 MiB)** | Verified per artifact before caching |
+
+## MV3 Packaging & Remotely Hosted Code Compliance
+
+1. **Zero remotely hosted executable code:**
+   - All JavaScript, Web Worker bundles (`assets/whisper-worker-*.js`), Transformers.js runtime modules, and the ONNX Runtime Web WASM binary (`assets/ort-wasm-simd-threaded.asyncify-*.wasm`, single copy — ~6.9 MiB ZIP total) are bundled locally inside the extension archive.
+   - `wxt.config.ts` strips Transformers.js's unused `cdn.jsdelivr.net` default fallback at build time so ONNX Runtime Web exclusively loads the Vite-bundled local WASM asset and zero CDN URLs exist anywhere in the built extension or ZIP.
+   - `env.allowRemoteModels = false` is enforced inside the worker so Transformers.js never performs outbound requests during transcription.
+2. **Minimal CSP and zero new Chrome API permissions:**
+   - `content_security_policy.extension_pages` is strictly `"script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"` (no `unsafe-eval`, no external script origins).
+   - Required/optional permissions (`storage`, `activeTab`, optional `webRequest`, optional `scripting`, optional HTTP/HTTPS hosts) and `minimum_chrome_version: "102"` are unchanged. No `offscreen`, `tabCapture`, or microphone permissions are added.
+   - Long audio jobs can be opened in an extension workspace tab (`popup.html?tabId=<id>`) so execution survives popup closure without adding `offscreen` permission.
+
+## Model Distribution Evaluation (Bundled vs. First-Use Verified Download)
+
+1. **Bundled-model evaluation (prioritized per #91):**
+   - Adding `79.66 MB` of high-entropy quantized ONNX weights directly into the extension ZIP increases the package from `~7–8 MiB` to `~85–88 MiB`.
+   - Every v1.0.2 downloader user — including users who never transcribe audio — would download ~85 MiB on install and on every minor update, which conflicts with FrilSub's explicit user-initiated model download rule in `AGENTS.md` and increases Chrome Web Store upload/update friction.
+2. **Selected distribution strategy (pending final store-release confirmation in #85):**
+   - **All executable logic** (JS, workers, ONNX Runtime Web `.mjs` + `.wasm`) is **100% bundled** inside the extension ZIP.
+   - **Static, non-executable ONNX model weights + JSON tokenizer configs** (`75.97 MiB`) are downloaded **only on explicit user action** ("Download model (76 MB)") from the fixed pinned Hugging Face commit URL (`27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c`), verified byte-for-byte via SHA-256 before writing to browser Cache API (`frilsub-stt-whisper-base-q8-v1`), and served strictly offline thereafter. "Generate subtitles" remains disabled until the model is locally ready.
+   - Users see exact size, download progress, cancel, retry, error state, and a **Delete cached speech model** action. Passive availability checks perform zero network requests.
+   - Maintainer review of this static-data vs. executable-code policy distinction is required before Chrome Web Store submission under #85.

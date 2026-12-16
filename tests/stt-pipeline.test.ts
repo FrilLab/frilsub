@@ -46,16 +46,19 @@ function makeAudioSource(options?: {
 }
 
 describe("local batch STT pipeline (#72)", () => {
-  it("returns an explicit unavailable state when no approved engine is installed", async () => {
-    const engine = getDefaultLocalSttEngine();
-    expect(engine.id).toBe(PENDING_STT_ENGINE_ID);
-    const availability = await engine.checkAvailability("en");
+  it("returns an explicit unavailable state when an unavailable engine is configured", async () => {
+    const defaultEngine = getDefaultLocalSttEngine();
+    expect(defaultEngine.id).toBe("whisper-base-q8");
+
+    const pending = createPendingLocalSttEngine();
+    expect(pending.id).toBe(PENDING_STT_ENGINE_ID);
+    const availability = await pending.checkAvailability("en");
     expect(availability.state).toBe("unavailable");
     expect(availability.reasonCode).toBe("engine_decision_pending");
 
     const result = await runBatchTranscriptionJob(makeAudioSource(), {
       language: "en",
-      engine: createPendingLocalSttEngine(),
+      engine: pending,
     });
     expect(result.ok).toBe(false);
     if (result.ok) return;

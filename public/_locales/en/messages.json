@@ -451,5 +451,23 @@
   },
   "exportUntimedUseTxt": {
     "message": "Reliable timestamps are unavailable; export as TXT instead."
+  },
+  "openWorkspaceTab": {
+    "message": "Open in tab for long audio jobs"
+  },
+  "sttDownloadModel": {
+    "message": "Download model ($1)"
+  },
+  "sttRetryDownload": {
+    "message": "Retry download ($1)"
+  },
+  "sttDeleteModel": {
+    "message": "Delete cached speech model"
+  },
+  "sttModelDeleted": {
+    "message": "Deleted cached speech model."
+  },
+  "sttIntegrityFailed": {
+    "message": "Speech model checksum verification failed. Please retry."
   }
 }

@@ -354,10 +354,14 @@ export default defineBackground(() => {
 
   chrome.runtime.onMessage.addListener(
     (message: unknown, sender, sendResponse) => {
+      const popupUrl = chrome.runtime.getURL("popup.html");
+      const fromPopup =
+        sender.url === popupUrl ||
+        (typeof sender.url === "string" &&
+          sender.url.startsWith(`${popupUrl}?`));
       if (
         sender.id !== chrome.runtime.id ||
-        sender.tab ||
-        sender.url !== chrome.runtime.getURL("popup.html") ||
+        !fromPopup ||
         !isExtensionMessage(message)
       )
         return;

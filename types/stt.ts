@@ -6,13 +6,16 @@ export interface LocalSttCapability {
   readonly engineId: string;
   readonly state: CapabilityState;
   readonly timingProvenance: SubtitleTimingProvenance;
+  readonly backend?: "webgpu" | "wasm";
+  readonly modelSizeBytes?: number;
   readonly progress?: number;
   readonly reasonCode?:
     | "engine_decision_pending"
     | "unsupported_browser"
     | "unsupported_language"
     | "device_unavailable"
-    | "model_download_failed";
+    | "model_download_failed"
+    | "model_integrity_failed";
   readonly detail?: string;
 }
 
@@ -52,6 +55,11 @@ export interface LocalSttSession {
 export interface LocalSttEngine {
   readonly id: string;
   checkAvailability(language: string): Promise<LocalSttCapability>;
+  downloadModel?(options: {
+    signal?: AbortSignal;
+    onStateChange?: (capability: LocalSttCapability) => void;
+  }): Promise<LocalSttCapability>;
+  deleteModel?(): Promise<void>;
   prepare(options: {
     language: string;
     signal?: AbortSignal;

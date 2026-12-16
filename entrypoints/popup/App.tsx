@@ -30,6 +30,7 @@ import {
   type SubtitleDraft,
   saveSessionMemo,
 } from "../../lib/editor";
+import { getDefaultLocalSttEngine } from "../../lib/stt/engine";
 import type { GeneratedTranscriptRecord } from "../../lib/stt/history";
 import { runBatchTranscriptionJob } from "../../lib/stt/pipeline";
 import {
@@ -141,12 +142,17 @@ export default function App() {
   );
   const [sttLanguage, setSttLanguage] = useState("en");
   const [transcribing, setTranscribing] = useState(false);
+  const [downloadingModel, setDownloadingModel] = useState(false);
   const [sttCapability, setSttCapability] = useState<LocalSttCapability | null>(
     null,
   );
   const [sttProgress, setSttProgress] =
     useState<BatchTranscriptionProgress | null>(null);
   const [sttError, setSttError] = useState<string | null>(null);
+  const isWorkspaceTab = useMemo(() => {
+    const param = new URLSearchParams(window.location.search).get("tabId");
+    return param !== null && /^\d+$/.test(param);
+  }, []);
   const audioJob = useRef<AbortController | null>(null);
   const audioJobSourceRef = useRef<"detected-resource" | "local-file" | null>(
     null,
@@ -200,11 +206,17 @@ export default function App() {
   const accessRevision = useRef(0);
   const tabRevisionRef = useRef(0);
   const selectedRef = useRef<string | null>(null);
+  const selectedGeneratedIdRef = useRef<string | null>(null);
+  const selectedGeneratedSourceRef = useRef<
+    "detected-resource" | "local-file" | null
+  >(null);
   const refreshRequestId = useRef(0);
 
   const clearSelection = useCallback(() => {
     selectionRequestId.current += 1;
     selectedRef.current = null;
+    selectedGeneratedIdRef.current = null;
+    selectedGeneratedSourceRef.current = null;
     setSelected(null);
     setSelectedGeneratedId(null);
     setDraft(null);
@@ -233,6 +245,7 @@ export default function App() {
       sttJob.current?.abort();
       sttJob.current = null;
       setTranscribing(false);
+      setDownloadingModel(false);
       setSttCapability(null);
       setSttProgress(null);
       setSttError(null);
@@ -243,6 +256,24 @@ export default function App() {
       setExtractedAudio(null);
     }
   }, []);
+
+  const clearWebCapturePreview = useCallback(() => {
+    accessRevision.current += 1;
+    if (
+      selectedRef.current !== null ||
+      selectedGeneratedSourceRef.current === "detected-resource"
+    ) {
+      clearSelection();
+    }
+    clearExtractedAudio(true);
+    setItems([]);
+    setAudioItems([]);
+    setPlayers([]);
+    setPlayerId("");
+    setPlayerSearched(false);
+    setOverlayActive(false);
+    setBusyId(null);
+  }, [clearExtractedAudio, clearSelection]);
 
   const clearPreview = useCallback(() => {
     accessRevision.current += 1;
@@ -473,24 +504,41 @@ export default function App() {
         revision !== accessRevision.current
       )
         return;
+      const nextGenerated = response.generatedTranscripts ?? [];
+      if (!response.enabled || !response.allowed || !response.granted) {
+        clearWebCapturePreview();
+      } else if (
+        selectedRef.current &&
+        !response.subtitles.some((item) => item.id === selectedRef.current)
+      ) {
+        clearSelection();
+      }
       if (
-        !response.enabled ||
-        !response.allowed ||
-        !response.granted ||
-        (selectedRef.current &&
-          !response.subtitles.some((item) => item.id === selectedRef.current))
-      )
-        clearPreview();
+        selectedGeneratedIdRef.current &&
+        !nextGenerated.some(
+          (record) => record.id === selectedGeneratedIdRef.current,
+        )
+      ) {
+        clearSelection();
+      }
       tabRevisionRef.current = response.tabRevision ?? 0;
       setState(response);
       setItems(response.subtitles);
       setAudioItems(response.audioResources ?? []);
-      setGeneratedRecords(response.generatedTranscripts ?? []);
+      setGeneratedRecords(nextGenerated);
     },
-    [clearPreview],
+    [clearSelection, clearWebCapturePreview],
   );
 
   useEffect(() => {
+    const rawParam = new URLSearchParams(window.location.search).get("tabId");
+    if (rawParam && /^\d+$/.test(rawParam)) {
+      const parsed = Number(rawParam);
+      if (Number.isSafeInteger(parsed) && parsed >= 0) {
+        setTabId(parsed);
+        return;
+      }
+    }
     void chrome.tabs
       .query({ active: true, currentWindow: true })
       .then((tabs) => {
@@ -499,6 +547,20 @@ export default function App() {
       })
       .catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    if (!extractedAudio) return;
+    let mounted = true;
+    void getDefaultLocalSttEngine()
+      .checkAvailability(sttLanguage)
+      .then((capability) => {
+        if (mounted) setSttCapability(capability);
+      })
+      .catch(() => undefined);
+    return () => {
+      mounted = false;
+    };
+  }, [extractedAudio, sttLanguage]);
 
   useEffect(() => {
     if (tabId === null) return;
@@ -612,6 +674,8 @@ export default function App() {
     }
     const requestId = ++selectionRequestId.current;
     selectedRef.current = entry.id;
+    selectedGeneratedIdRef.current = null;
+    selectedGeneratedSourceRef.current = null;
     setSelected(entry.id);
     setSelectedGeneratedId(null);
     resetTranslation();
@@ -1037,7 +1101,61 @@ export default function App() {
     sttJob.current?.abort();
     sttJob.current = null;
     setTranscribing(false);
+    setDownloadingModel(false);
     setSttProgress(null);
+  };
+
+  const downloadSttModel = async () => {
+    const engine = getDefaultLocalSttEngine();
+    if (!engine.downloadModel) return;
+    sttJob.current?.abort();
+    const controller = new AbortController();
+    sttJob.current = controller;
+    setDownloadingModel(true);
+    setSttError(null);
+    try {
+      const result = await engine.downloadModel({
+        signal: controller.signal,
+        onStateChange: (capability) => {
+          if (sttJob.current === controller) setSttCapability(capability);
+        },
+      });
+      if (sttJob.current === controller && !controller.signal.aborted) {
+        setSttCapability(result);
+        if (result.state === "failure") {
+          setSttError(
+            result.reasonCode === "model_integrity_failed"
+              ? message("sttIntegrityFailed")
+              : message("sttFailed"),
+          );
+        }
+      }
+    } finally {
+      if (sttJob.current === controller) {
+        sttJob.current = null;
+        setDownloadingModel(false);
+      }
+    }
+  };
+
+  const deleteSttModel = async () => {
+    const engine = getDefaultLocalSttEngine();
+    if (!engine.deleteModel) return;
+    sttJob.current?.abort();
+    sttJob.current = null;
+    setTranscribing(false);
+    setDownloadingModel(false);
+    setSttError(null);
+    await engine.deleteModel();
+    const next = await engine.checkAvailability(sttLanguage);
+    setSttCapability(next);
+    toast.success(message("sttModelDeleted"));
+  };
+
+  const openWorkspaceTab = () => {
+    if (tabId === null) return;
+    const url = chrome.runtime.getURL(`popup.html?tabId=${tabId}`);
+    void chrome.tabs.create({ url }).catch(() => undefined);
   };
 
   const generateFromExtractedAudio = async () => {
@@ -1055,7 +1173,10 @@ export default function App() {
         language: sttLanguage,
         signal: controller.signal,
         onStateChange: (capability) => {
-          if (sttJob.current === controller) setSttCapability(capability);
+          if (sttJob.current === controller) {
+            setSttCapability(capability);
+            setDownloadingModel(capability.state === "downloading");
+          }
         },
         onProgress: (nextProgress) => {
           if (sttJob.current === controller) setSttProgress(nextProgress);
@@ -1084,6 +1205,8 @@ export default function App() {
       selectedRef.current = null;
       setSelected(null);
       const generatedFilename = `${source.name}.vtt`;
+      selectedGeneratedIdRef.current = result.track.id;
+      selectedGeneratedSourceRef.current = source.sourceType;
       setSelectedGeneratedId(result.track.id);
       setDraft({
         id: result.track.id,
@@ -1132,6 +1255,7 @@ export default function App() {
       if (sttJob.current === controller) {
         sttJob.current = null;
         setTranscribing(false);
+        setDownloadingModel(false);
       }
     }
   };
@@ -1145,6 +1269,9 @@ export default function App() {
     setLoading(false);
     selectedRef.current = null;
     setSelected(null);
+    selectedGeneratedIdRef.current = record.id;
+    selectedGeneratedSourceRef.current =
+      record.recognizedTrack.generated?.sourceType ?? null;
     setSelectedGeneratedId(record.id);
     resetTranslation();
     languageJob.current?.abort();
@@ -1388,16 +1515,21 @@ export default function App() {
         stage={audioStage}
         sttLanguage={sttLanguage}
         transcribing={transcribing}
+        downloadingModel={downloadingModel}
         sttCapability={sttCapability}
         sttProgress={sttProgress}
         sttError={sttError}
+        isWorkspaceTab={isWorkspaceTab}
         onExtractResource={(resource) => void extractDetectedAudio(resource)}
         onImportFile={(file) => void importLocalAudio(file)}
         onCancel={cancelAudioExtraction}
         onClearExtracted={() => clearExtractedAudio(false)}
         onChangeSttLanguage={setSttLanguage}
+        onDownloadModel={() => void downloadSttModel()}
+        onDeleteModel={() => void deleteSttModel()}
         onGenerateSubtitles={() => void generateFromExtractedAudio()}
         onCancelTranscription={cancelTranscription}
+        onOpenWorkspaceTab={openWorkspaceTab}
       />
       <GeneratedList
         records={generatedRecords}

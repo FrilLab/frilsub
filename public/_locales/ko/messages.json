@@ -451,5 +451,23 @@
   },
   "exportUntimedUseTxt": {
     "message": "신뢰할 수 있는 시간 정보가 없습니다. 대신 TXT로 내보내세요."
+  },
+  "openWorkspaceTab": {
+    "message": "긴 오디오 작업을 위해 새 탭에서 열기"
+  },
+  "sttDownloadModel": {
+    "message": "모델 다운로드 ($1)"
+  },
+  "sttRetryDownload": {
+    "message": "다운로드 재시도 ($1)"
+  },
+  "sttDeleteModel": {
+    "message": "캐시된 음성 모델 삭제"
+  },
+  "sttModelDeleted": {
+    "message": "캐시된 음성 모델을 삭제했습니다."
+  },
+  "sttIntegrityFailed": {
+    "message": "음성 모델 무결성 검증에 실패했습니다. 다시 시도해 주세요."
   }
 }

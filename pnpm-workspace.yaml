@@ -1,4 +1,6 @@
 packages: []
 allowBuilds:
   esbuild: true
+  onnxruntime-node: false
+  protobufjs: false
   spawn-sync: false

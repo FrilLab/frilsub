@@ -451,5 +451,23 @@
   },
   "exportUntimedUseTxt": {
     "message": "信頼できるタイムスタンプがないため、TXT で出力してください。"
+  },
+  "openWorkspaceTab": {
+    "message": "長時間の音声処理用にタブで開く"
+  },
+  "sttDownloadModel": {
+    "message": "モデルをダウンロード ($1)"
+  },
+  "sttRetryDownload": {
+    "message": "ダウンロードを再試行 ($1)"
+  },
+  "sttDeleteModel": {
+    "message": "キャッシュ済み音声モデルを削除"
+  },
+  "sttModelDeleted": {
+    "message": "キャッシュ済み音声モデルを削除しました。"
+  },
+  "sttIntegrityFailed": {
+    "message": "音声モデルのチェックサム検証に失敗しました。再試行してください。"
   }
 }

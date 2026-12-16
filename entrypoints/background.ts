@@ -31,7 +31,7 @@ import {
 } from "../lib/storage";
 import { detectSubtitle } from "../lib/subtitles/detector";
 import { fetchSubtitle } from "../lib/subtitles/fetcher";
-import { analyzeSubtitle } from "../lib/subtitles/parser";
+import { parseSubtitleTrack } from "../lib/subtitles/parser";
 import type { ExtensionMessage } from "../types/subtitle";
 
 const MAX_IN_FLIGHT = 2;
@@ -378,7 +378,11 @@ async function handle(
       entry.format,
       controller.signal,
     );
-    const analysis = analyzeSubtitle(content.text, entry.format);
+    const analysis = parseSubtitleTrack(content.text, entry.format, {
+      trackId: entry.id,
+      filename: content.filename,
+      contentType: content.contentType,
+    });
     return await serial(async () => {
       if (
         controller.signal.aborted ||
@@ -400,6 +404,7 @@ async function handle(
           contentType: content.contentType,
           filename: content.filename,
           extractedText: analysis.text,
+          ...("track" in analysis ? { track: analysis.track } : {}),
         },
       };
     });

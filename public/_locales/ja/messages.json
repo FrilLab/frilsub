@@ -5,9 +5,15 @@
   "extensionDescription": {
     "message": "ウェブ動画の字幕を抽出・編集・コピー・ダウンロード。アカウント不要のオープンソース拡張機能です。"
   },
-  "subtitleCount": { "message": "字幕: $1" },
-  "characterCount": { "message": "$1 文字" },
-  "emptyTitle": { "message": "字幕は検出されませんでした。" },
+  "subtitleCount": {
+    "message": "字幕: $1"
+  },
+  "characterCount": {
+    "message": "$1 文字"
+  },
+  "emptyTitle": {
+    "message": "字幕は検出されませんでした。"
+  },
   "emptyBody": {
     "message": "字幕を有効にして動画を再生するか、ページを再読み込みしてください。"
   },
@@ -17,34 +23,72 @@
   "permissionUnavailable": {
     "message": "このページではサイトへのアクセスを要求できません。"
   },
-  "loading": { "message": "字幕を読み込み中…" },
-  "copy": { "message": "テキストをコピー" },
-  "copySuccess": { "message": "クリップボードにコピーしました。" },
-  "copyFailed": { "message": "字幕をコピーできませんでした。" },
-  "download": { "message": "ダウンロード" },
-  "downloadFailed": { "message": "字幕のダウンロードを準備できませんでした。" },
+  "loading": {
+    "message": "字幕を読み込み中…"
+  },
+  "copy": {
+    "message": "テキストをコピー"
+  },
+  "copySuccess": {
+    "message": "クリップボードにコピーしました。"
+  },
+  "copyFailed": {
+    "message": "字幕をコピーできませんでした。"
+  },
+  "download": {
+    "message": "ダウンロード"
+  },
+  "downloadFailed": {
+    "message": "字幕のダウンロードを準備できませんでした。"
+  },
   "requestFailed": {
     "message": "字幕を取得できませんでした。利用できないか、アクセスが制限されている可能性があります。"
   },
-  "timeout": { "message": "字幕リクエストがタイムアウトしました。" },
-  "responseTooLarge": { "message": "字幕が 2 MB の上限を超えています。" },
-  "invalidTab": { "message": "現在のタブを利用できません。" },
+  "timeout": {
+    "message": "字幕リクエストがタイムアウトしました。"
+  },
+  "responseTooLarge": {
+    "message": "字幕が 2 MB の上限を超えています。"
+  },
+  "invalidTab": {
+    "message": "現在のタブを利用できません。"
+  },
   "subtitleUnavailable": {
     "message": "この字幕は利用できなくなりました。再検出後にお試しください。"
   },
-  "invalidUrl": { "message": "この字幕 URL はサポートされていません。" },
-  "http403": { "message": "字幕サーバーがアクセスを拒否しました。" },
-  "http404": { "message": "この字幕は利用できなくなりました。" },
+  "invalidUrl": {
+    "message": "この字幕 URL はサポートされていません。"
+  },
+  "http403": {
+    "message": "字幕サーバーがアクセスを拒否しました。"
+  },
+  "http404": {
+    "message": "この字幕は利用できなくなりました。"
+  },
   "http429": {
     "message": "字幕サーバーが一時的にリクエストを制限しています。"
   },
-  "http500": { "message": "字幕サーバーでエラーが発生しました。" },
-  "previewLabel": { "message": "字幕テキストエディター" },
-  "actionTitleOn": { "message": "FrilSub — 字幕検出 ON" },
-  "actionTitleOff": { "message": "FrilSub — 字幕検出 OFF" },
-  "detectionOn": { "message": "ON" },
-  "detectionOff": { "message": "OFF" },
-  "detectionToggle": { "message": "字幕検出" },
+  "http500": {
+    "message": "字幕サーバーでエラーが発生しました。"
+  },
+  "previewLabel": {
+    "message": "字幕テキストエディター"
+  },
+  "actionTitleOn": {
+    "message": "FrilSub — 字幕検出 ON"
+  },
+  "actionTitleOff": {
+    "message": "FrilSub — 字幕検出 OFF"
+  },
+  "detectionOn": {
+    "message": "ON"
+  },
+  "detectionOff": {
+    "message": "OFF"
+  },
+  "detectionToggle": {
+    "message": "字幕検出"
+  },
   "detectionPaused": {
     "message": "オンにすると、このサイトの字幕を検出します。"
   },
@@ -54,18 +98,67 @@
   "activationDisclosure": {
     "message": "字幕サーバーのため全サイトへのアクセスを要求します。検出はオンにしたサイトに限ります。"
   },
-  "pauseAll": { "message": "すべてのサイトの検出を停止" },
+  "pauseAll": {
+    "message": "すべてのサイトの検出を停止"
+  },
   "thumbnailExcluded": {
     "message": "プレビュー用サムネイルを字幕一覧から除外しました。"
   },
   "parseUnavailable": {
     "message": "テキストを抽出できませんでした。元ファイルはダウンロードできます。"
   },
-  "editorPlaceholder": { "message": "テキストを入力または貼り付け…" },
+  "editorPlaceholder": {
+    "message": "テキストを入力または貼り付け…"
+  },
   "memoLoadFailed": {
     "message": "セッションのテキストを復元できませんでした。"
   },
   "memoSaveFailed": {
     "message": "セッションのテキストを保存できませんでした。"
+  },
+  "sourceLanguage": {
+    "message": "原文言語"
+  },
+  "languageUnknown": {
+    "message": "未確認"
+  },
+  "languageEnglish": {
+    "message": "英語"
+  },
+  "languageKorean": {
+    "message": "韓国語"
+  },
+  "languageJapanese": {
+    "message": "日本語"
+  },
+  "detectLanguage": {
+    "message": "言語を検出"
+  },
+  "cancelAi": {
+    "message": "キャンセル"
+  },
+  "languageUndetermined": {
+    "message": "言語を特定できません"
+  },
+  "languageUnavailable": {
+    "message": "言語検出は利用できません"
+  },
+  "aiState_unsupported": {
+    "message": "未対応"
+  },
+  "aiState_unavailable": {
+    "message": "利用不可"
+  },
+  "aiState_downloadable": {
+    "message": "モデルをダウンロード可能"
+  },
+  "aiState_downloading": {
+    "message": "モデルをダウンロード中"
+  },
+  "aiState_ready": {
+    "message": "準備完了"
+  },
+  "aiState_failure": {
+    "message": "失敗"
   }
 }

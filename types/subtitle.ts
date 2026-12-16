@@ -53,6 +53,7 @@ export interface SubtitleContent {
 // Only parsed text and original bytes leave the worker after validation.
 export type SubtitlePreviewContent = Omit<SubtitleContent, "text"> & {
   extractedText: string | null;
+  track?: SubtitleTrack;
 };
 
 export type SubtitleTrackOrigin =

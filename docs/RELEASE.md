@@ -1,59 +1,79 @@
-# FrilSub 1.0.0 release gate
+# FrilSub verification and release gates
 
-The release captures subtitle candidates, extracts plain text locally for supported formats, and offers TXT and original downloads. A successful build is not proof of Chrome Web Store approval or broad site compatibility.
+The current source/store baseline is v1.0.2. The version and manifest remain unchanged during internal v1.1–v1.3 development checkpoints. These checkpoints do not require separate store releases, release matrices or store-preparation work. The current public target is one user-facing v2.0.0 release after the strict final gate in #75.
 
-## Local release checks
+A successful build, mock or headless run does not prove real-Chrome behavior, model availability, site compatibility or store approval.
 
-- [x] Manifest V3 WXT extension; strict TypeScript, React, Tailwind, Chrome i18n and minimum runtime permissions.
-- [x] Synthetic SRT, VTT, JSON and XML samples plus a local VTT test page.
-- [x] Unit coverage for detection, filtering ordinary JSON/XML, session isolation/dedup/cleanup, byte preservation, timeout, size limit, failure and Unicode count.
-- [x] English, Korean and Japanese UI strings and 16/32/48/128 PNG icons.
-- [x] README install instructions, privacy policy, store listing copy and release notes.
-- [ ] Run CI on the proposed PR and resolve any environment-specific failures.
-- [ ] Install the unpacked build in supported Chrome stable and run the browser checklist below.
-- [ ] Capture store screenshots from the actual extension after browser checks; add 1280×800 or 640×400 listing screenshots to `docs/store/`.
-- [ ] Final review of ZIP root contents and permissions after `pnpm zip`.
-- [ ] Publish the privacy policy at a stable public URL and complete the Chrome Web Store privacy form.
-- [ ] Submit the ZIP and listing through the developer dashboard; wait for approval before claiming publication.
+## Per-PR verification
 
-## Browser verification checklist
+- Run targeted unit/regression tests, pnpm lint, pnpm typecheck, pnpm test and pnpm build; run pnpm zip when package contents or release artifacts are affected. Run CI and security checks as applicable.
+- Run actual Chrome feature smoke once an end-to-end flow works. #54 and #70 are early real-Chrome technical decision gates. #56, #61, #65 and #69 are lightweight integration smoke checkpoints, not exhaustive release matrices.
+- When a change touches existing behavior, retain relevant checks for permission grant/deny/revoke, tab isolation and cleanup, local text extraction/edit/copy, unchanged original bytes and privacy boundaries.
+- Record the tested commit, Chrome/OS/device, language/model status, result and sanitized evidence. Do not include subtitle contents, signed URLs, credentials, audio or secrets.
+- Keep Chrome 102 as the minimum. Feature-detect newer APIs so older/unsupported Chrome still runs the existing downloader/editor. A milestone smoke is not a claim that every Chrome version, OS, device or language has been covered.
 
-Use the synthetic local page first. Verify detection while the popup is closed, popup refresh while open, choosing a row, safe plain-text extraction, edit/copy with a click, edited TXT encoding and original downloaded bytes/filename, manual editor text across popup closure and ON/OFF, selected row deselection without losing manual text, light and dark theme, one-click optional all-HTTP/HTTPS host permission grant/revoke (including native prompt closure and denial), CDN origin access behavior, tab isolation/navigation/close cleanup, and service worker restart. Record browser/OS versions and results before making store compatibility claims. No live production site has been claimed as verified yet.
+## Early AI and batch-STT gates
 
-### Fresh installation regression gate
+### #54 browser-native capability and model lifecycle
 
-- [ ] Gray toolbar icon on OFF and unenrolled/restricted pages; brand-color icon on enabled origins even with zero detections; existing yellow count on black for detections. Verify all open tabs refresh after global OFF or revocation, and after navigation/restart.
-- [ ] Incomplete grants on startup reset detection to OFF, clear capture metadata but preserve manually entered text and any valid in-flight consent; a subsequent explicit ON recovers.
+- [ ] In actual Chrome, record API/context support and real device/language or language-pair availability; demonstrate existing detection/preview remains usable when AI is unsupported.
+- [ ] Verify a model download starts only after a clearly labeled user action. Install, startup, page load and capability checks must not download or prefetch. Test available, downloadable, downloading, ready, failure, retry and cancel states where supported.
+- [ ] After an explicit model download, disconnect the network and verify inference still runs locally. Confirm no subtitle text is sent to a service and there is no paid, remote or silent fallback.
 
-- [ ] Build and unzip the release ZIP, load it in a fresh Chrome profile (no previously granted hosts); OFF starts without the webRequest host-permission error.
-- [ ] Deny ON consent: no listener, no capture; grant on a later ON and immediately play/reload a captioned video without reloading the extension.
-- [ ] Let the service worker become idle, then trigger a single subtitle request on an already enabled site with the popup closed. Verify it is detected, including the first request that wakes the worker.
-- [ ] Revoke all host access while the worker is running and while it is idle; verify no subsequent capture and no new permission errors. Grant again via ON.
+### #70 file/buffer-based batch transcription decision
 
-Chrome MV3 requires synchronous listener registration on worker startup. The webRequest API permission is optional and requested together with the optional host grant. If Chrome exposes the API at startup, register synchronously, then reconcile permissions. After external host revocation, release the orphaned optional API permission. Test this in real Chrome, including upgrade from a prior version with mandatory webRequest and host revocation while idle: API exposure and host permissions may temporarily differ, and browser-reported registration errors are not proven absent by mocks. These are release-blocking checks. No experimental asynchronous-listener manifest option is used.
+- [ ] Use synthetic or otherwise authorized selected audio files/buffers and decoded audio from recorded/on-demand media. Do not use live recording, tab capture, microphone or cloud STT.
+- [ ] Record tested Chrome/OS/hardware, model and language status, output stability, transcription quality, timestamp error, elapsed/media duration and observable resource limits. Do not invent precise timestamps or unmeasured speed claims.
+- [ ] Verify model setup and inference offline. Document a reviewed go/no-go before production generation work; a no-go blocks dependent #71–#74 work and triggers a maintainer decision, not a cloud fallback.
 
-## Previous browser smoke result (before one-click activation)
+## #75 consolidated v2.0 release-candidate gate
 
-An isolated Playwright Chromium profile loaded the unpacked extension and rendered the popup (`Subtitles: 0`). Clicking **Grant site access** opened Chrome's native localhost permission prompt. The automated environment denied macOS keystroke control, so the prompt was left unresolved; the page-scoped and new cross-site permission grants, detection, preview, copy, download, revocation, cross-origin and service-worker-restart behavior remain unverified in-browser. The user-facing page permission flow reached Chrome's native approval UI.
+Run the comprehensive integrated matrix on the frozen v2.0 candidate in actual Chrome. Earlier smoke gates do not replace this release gate. Record PASS, FAIL, UNSUPPORTED or NOT TESTED for each scenario, with commit, browser/OS/device, evidence and linked issue.
+
+- Verify fresh install and upgrade from v1.0.2; permission allow/deny/revoke, idle service-worker recovery, detection ON/OFF, authorized and unauthorized sources, navigation/tab isolation, thumbnail filtering, and original-byte preservation.
+- Verify translation language pairs and manual language override only where actually available; model absent/download/unsupported/offline paths, retries/cancellation, long inputs, quotas, ordering, stale results and source immutability.
+- Verify overlay/editor behavior with known-time fixtures: cue order and overlaps, seek/pause/rate, player replacement/fullscreen, unsupported frames, edit/revert, preview/export correspondence, untimed TXT, accessibility, EN/KO/JA, theme and popup/tab lifecycle.
+- Verify recorded-media batch processing from authorized standalone/muxed/local audio, supported formats, short and longer fixtures where feasible, transcript quality, exact versus approximate timing, wall-clock/media duration, resource use, cancellation, bounded memory and cleanup. No live audio capture, microphone, live broadcast, meeting, translated voice or TTS may ship in v2.0.
+- Verify privacy/security: final manifest and host scope, untrusted subtitle markup, authorized fetch only, no DRM/access bypass, no signed-URL logging, no raw-audio retention, no backend, telemetry, remote inference, summary feature or cloud fallback.
+- Run the supported Chrome/OS/device matrix on available test systems, including Chrome 102 where runnable and current Chrome stable. Clearly record untested combinations; do not claim unsupported coverage.
+- Run frozen install, lint, typecheck, tests, build, zip and current CI/security checks. Inspect manifest, archive root, permissions and runtime files. Resolve all release-blocking failures and rerun affected tests; document accepted non-blocking limitations and obtain human review.
+
+If a batch engine, timing, quality, compatibility or privacy threshold fails, v2.0 is no-go. Keep earlier behavior available and do not ship unsupported claims.
+
+## #85 exact-package release preparation and approval
+
+Prepare release materials in parallel with #75, but publish only after #75 passes and the maintainer explicitly approves.
+
+- Set consistent v2.0.0 package/manifest version and lockfile metadata in the reviewed release candidate; do not change the current version during internal checkpoints.
+- Update CHANGELOG, localized README/store listing, privacy policy, permission justifications, install/support notes and compatibility claims using #75 evidence only. Capture store screenshots from the actual tested package.
+- Build the exact reviewed candidate; record its commit and ZIP SHA-256, inspect package contents and permissions, and install that exact package in clean and upgrade profiles. Any post-QA code, permission or dependency change invalidates affected evidence and requires a rerun.
+- Prepare release notes, known limitations and rollback/disable plan. After explicit approval, tag and submit only the exact verified ZIP. Record submission separately from store approval/publication; verify the public listing after approval.
+- Do not automatically merge, tag or distribute based on test completion alone.
+
+## Existing v1.0.2 regression coverage
+
+Use the synthetic local page and preserve the relevant behaviors when changed; integrate the full set into #75:
+
+- Detection while the popup is closed; popup refresh, row selection, safe text extraction, manual editing, copy, edited UTF-8 TXT and unchanged original bytes/filename.
+- ON/OFF state, optional permission prompt grant/denial/revocation, cross-origin subtitle source behavior, tab isolation, navigation/close cleanup and service-worker restart.
+- Manual text across popup closure and detection changes, selected-row deselection without losing manual text, light/dark theme and EN/KO/JA strings.
+- Fresh install with no host grant; OFF must not produce a webRequest permission error. Denied consent must not start monitoring; later explicit activation must recover without reloading the extension.
+- Idle service worker's first subtitle request, permission revocation while worker is active and idle, and recovery after a later explicit grant.
+- For MV3, verify synchronous listener registration on worker startup when Chrome exposes webRequest; reconcile API and host grants and release an orphaned optional API permission after host revocation. Test upgrade from a version with mandatory webRequest and revocation while the worker is idle. Browser registration errors are not ruled out by mocks; do not use an experimental asynchronous-listener manifest option.
+
+Previous Playwright Chromium smoke evidence is not actual Chrome verification: it opened the extension popup, but the native permission prompt remained unresolved and detection, preview, copy, download, revocation and worker lifecycle were not verified. Do not use it as a release pass.
 
 ## Package commands
 
-```sh
-pnpm install --frozen-lockfile
-pnpm lint
-pnpm typecheck
-pnpm test
-pnpm build
-pnpm zip
-```
+    pnpm install --frozen-lockfile
+    pnpm lint
+    pnpm typecheck
+    pnpm test
+    pnpm build
+    pnpm zip
 
-Load unpacked from `.output/chrome-mv3`. The WXT ZIP is written under `.output`; ensure `manifest.json` is at the archive root and inspect that only runtime files are included.
+Load unpacked from .output/chrome-mv3. The WXT ZIP is written under .output; ensure manifest.json is at the archive root and inspect that only runtime files are included.
 
-## Web Store copy
+## Current store claims
 
-- Product name: FrilSub
-- Version: 1.0.0
-- Short description: Automatically detect, extract, and view subtitles from web videos.
-- Single purpose: Detect subtitle network responses on a user-authorized page and let the user preview, copy or download extracted subtitle text and original subtitle data.
-
-See [STORE_LISTING.md](STORE_LISTING.md) for translations and permission declarations.
+Use the localized v1.0.2 copy in [STORE_LISTING.md](STORE_LISTING.md) for current behavior. It does not claim translation or transcription. Update public copy only for the approved v2.0.0 release and only to match verified #75 results; never claim store availability before confirmed approval.

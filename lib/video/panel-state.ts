@@ -145,6 +145,53 @@ export function sanitizeTrackForSession(
   return { ...track, original: safeOrig };
 }
 
+/**
+ * Computes a deterministic structural signature of a `TabPanelState` excluding
+ * transient `updatedAt` timestamps and stripping raw original bytes so popup
+ * writes and storage-change echoes compare identically and never trigger sync loops.
+ */
+export function computeTabPanelStateSignature(state: TabPanelState): string {
+  const sortedCacheEntries = Object.entries(state.cachedTranslations ?? {})
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, entry]) => [
+      key,
+      {
+        sourceTrackRevision: entry.sourceTrackRevision,
+        sourceLanguage: entry.sourceLanguage,
+        targetLanguage: entry.targetLanguage,
+        routeKind: entry.routeKind,
+        status: entry.status,
+        coveredThroughMs: entry.coveredThroughMs,
+        failedIds: entry.failedIds,
+        translatedTrack: sanitizeTrackForSession(entry.translatedTrack),
+      },
+    ]);
+
+  return JSON.stringify({
+    tabId: state.tabId,
+    revision: state.revision,
+    pageOrigin: state.pageOrigin,
+    selectedSourceKind: state.selectedSourceKind,
+    selectedSourceId: state.selectedSourceId,
+    selectedFilename: state.selectedFilename,
+    originalTrack: sanitizeTrackForSession(state.originalTrack),
+    translatedTrack: sanitizeTrackForSession(state.translatedTrack),
+    translationRouteKind: state.translationRouteKind,
+    translationFailedIds: state.translationFailedIds,
+    cachedTranslations: sortedCacheEntries,
+    view: state.view,
+    sourceLanguage: state.sourceLanguage,
+    detectedSourceLanguage: state.detectedSourceLanguage,
+    targetLanguage: state.targetLanguage,
+    selectedPlayerId: state.selectedPlayerId,
+    players: state.players,
+    panelOpen: state.panelOpen,
+    panelClosedEpoch: state.panelClosedEpoch,
+    translationStatus: state.translationStatus,
+    generationStatus: state.generationStatus,
+  });
+}
+
 export function translationCacheKey(
   sourceId: string,
   sourceRevision: string,

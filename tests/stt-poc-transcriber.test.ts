@@ -243,7 +243,7 @@ describe("stt-poc session setup, chunk transcription, edge cases, and timestamp 
     );
   });
 
-  it("distinguishes unverified model-estimated [MM:SS] text markers from exact engine timestamps", () => {
+  it("distinguishes unverified model-estimated [MM:SS] text markers from exact engine timestamps and evaluates them separately", async () => {
     const markers = parseModelEstimatedTimestampMarkers(
       "[00:01.200] First line\n[00:04.500] Second line\n[09:99] Clamped",
       10_000,
@@ -263,5 +263,44 @@ describe("stt-poc session setup, chunk transcription, edge cases, and timestamp 
     // Out-of-bounds LLM timestamp is clamped to chunk duration
     expect(markers[2]?.offsetMs).toBe(6000);
     expect(markers[2]?.absoluteMs).toBe(16_000);
+
+    // Ensure late model-estimated timestamps are measured separately from chunk boundaries
+    const synth = createSyntheticToneFixture({
+      durationSec: 6,
+      segments: [{ startSec: 0, endSec: 6 }],
+    });
+    const chunks = segmentAudioBuffer(synth.samples, synth.sampleRate);
+    const session: LanguageModelSession = {
+      prompt: vi.fn(async () => "[00:05] Hello"),
+      destroy: vi.fn(),
+    };
+    const cues = await transcribeAudioChunks(chunks, {
+      session,
+      language: "en",
+      requestModelEstimatedTimestamps: true,
+    });
+    const quality = evaluateTranscriptQuality(
+      [
+        {
+          id: "ref-0",
+          startMs: 0,
+          endMs: 6000,
+          text: "Hello",
+          language: "en",
+        },
+      ],
+      cues,
+    );
+
+    expect(quality.timestampError.precisionKind).toBe(
+      "approximate-chunk-interval",
+    );
+    expect(quality.timestampError.meanStartErrorMs).toBe(0);
+    expect(quality.modelTimestampError).toBeDefined();
+    expect(quality.modelTimestampError?.precisionKind).toBe(
+      "unverified-model-estimate",
+    );
+    expect(quality.modelTimestampError?.meanStartErrorMs).toBe(5000);
+    expect(quality.modelTimestampError?.maxStartErrorMs).toBe(5000);
   });
 });

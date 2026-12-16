@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   createSyntheticToneFixture,
   decodeAndSegmentAudio,
+  MAX_AUDIO_INPUT_BYTES,
 } from "../../lib/stt-poc/audio";
 import { probeSttEnvironment } from "../../lib/stt-poc/probe";
 import {
@@ -164,6 +165,18 @@ export function App() {
   ) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    if (file.size === 0) {
+      const message = "Audio input file is empty";
+      setDecodeError(message);
+      appendLog(`decode rejected for "${file.name}": ${message}`);
+      return;
+    }
+    if (file.size > MAX_AUDIO_INPUT_BYTES) {
+      const message = `Audio input exceeds ${Math.round(MAX_AUDIO_INPUT_BYTES / (1024 * 1024))} MiB spike limit`;
+      setDecodeError(message);
+      appendLog(`decode rejected for "${file.name}": ${message}`);
+      return;
+    }
     const buffer = await file.arrayBuffer();
     await runDecodeBuffer(file.name, buffer);
   };

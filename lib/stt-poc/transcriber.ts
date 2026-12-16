@@ -434,7 +434,14 @@ export function evaluateTranscriptQuality(
     }
   }
 
-  const timestampError = computeTimestampError(referenceSegments, spokenCues);
+  const timestampError = computeChunkBoundaryTimestampError(
+    referenceSegments,
+    spokenCues,
+  );
+  const modelTimestampError = computeModelMarkerTimestampError(
+    referenceSegments,
+    spokenCues,
+  );
 
   return {
     referenceWordCount: refWords.length,
@@ -445,6 +452,7 @@ export function evaluateTranscriptQuality(
     repeatedPhraseExpectedCount,
     repeatedPhraseActualCount,
     timestampError,
+    ...(modelTimestampError ? { modelTimestampError } : {}),
   };
 }
 
@@ -461,7 +469,7 @@ function countOccurrences(haystack: string, needle: string): number {
   return count;
 }
 
-function computeTimestampError(
+function computeChunkBoundaryTimestampError(
   referenceSegments: ReferenceSegment[],
   spokenCues: TranscribedCue[],
 ): TimestampErrorMetrics {
@@ -472,7 +480,8 @@ function computeTimestampError(
       maxStartErrorMs: null,
       meanEndErrorMs: null,
       maxEndErrorMs: null,
-      precisionKind: spokenCues[0]?.timestampPrecision ?? "none",
+      precisionKind:
+        spokenCues.length > 0 ? "approximate-chunk-interval" : "none",
     };
   }
 
@@ -510,7 +519,44 @@ function computeTimestampError(
     maxStartErrorMs: compared > 0 ? maxStartErr : null,
     meanEndErrorMs: compared > 0 ? Math.round(endErrSum / compared) : null,
     maxEndErrorMs: compared > 0 ? maxEndErr : null,
-    precisionKind: spokenCues[0]?.timestampPrecision ?? "none",
+    precisionKind: "approximate-chunk-interval",
+  };
+}
+
+function computeModelMarkerTimestampError(
+  referenceSegments: ReferenceSegment[],
+  spokenCues: TranscribedCue[],
+): TimestampErrorMetrics | undefined {
+  const markers = spokenCues.flatMap((cue) => cue.modelEstimatedMarkers ?? []);
+  if (markers.length === 0 || referenceSegments.length === 0) {
+    return undefined;
+  }
+
+  let startErrSum = 0;
+  let maxStartErr = 0;
+  let compared = 0;
+
+  for (const ref of referenceSegments) {
+    let bestErr = Number.POSITIVE_INFINITY;
+    for (const marker of markers) {
+      const err = Math.abs(marker.absoluteMs - ref.startMs);
+      if (err < bestErr) {
+        bestErr = err;
+      }
+    }
+    if (!Number.isFinite(bestErr)) continue;
+    startErrSum += bestErr;
+    maxStartErr = Math.max(maxStartErr, bestErr);
+    compared += 1;
+  }
+
+  return {
+    comparedSegments: compared,
+    meanStartErrorMs: compared > 0 ? Math.round(startErrSum / compared) : null,
+    maxStartErrorMs: compared > 0 ? maxStartErr : null,
+    meanEndErrorMs: null,
+    maxEndErrorMs: null,
+    precisionKind: "unverified-model-estimate",
   };
 }
 

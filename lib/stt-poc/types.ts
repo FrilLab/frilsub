@@ -290,7 +290,10 @@ export interface QualityEvaluation {
   silenceHallucinationCount: number;
   repeatedPhraseExpectedCount: number;
   repeatedPhraseActualCount: number;
+  /** Error of decoded chunk window boundaries (`approximate-chunk-interval`). */
   timestampError: TimestampErrorMetrics;
+  /** Separate error of LLM-emitted `[MM:SS]` text markers (`unverified-model-estimate`), when present. */
+  modelTimestampError?: TimestampErrorMetrics;
 }
 
 export interface BatchBenchmarkReport {

@@ -292,5 +292,89 @@
   },
   "untimedTextEditNotice": {
     "message": "Direct text edits clear cue timing. Revert to restore original timestamps."
+  },
+  "audioSectionLabel": {
+    "message": "Recorded audio"
+  },
+  "audioCount": {
+    "message": "Audio resources: $1"
+  },
+  "importLocalAudio": {
+    "message": "Import audio"
+  },
+  "extractAudio": {
+    "message": "Extract"
+  },
+  "clearAudio": {
+    "message": "Release audio buffer"
+  },
+  "audioKind_standalone": {
+    "message": "Audio"
+  },
+  "audioKind_muxed": {
+    "message": "Video audio"
+  },
+  "audioKind_unsupported-stream": {
+    "message": "Stream"
+  },
+  "audioUnsupported_segmented_stream": {
+    "message": "Segmented HLS/DASH streams are not supported."
+  },
+  "audioUnsupported_oversized": {
+    "message": "Exceeds the 50 MB audio limit."
+  },
+  "audioUnsupported_unsupported_codec": {
+    "message": "Unsupported audio codec."
+  },
+  "audioStage_fetching": {
+    "message": "Fetching selected audio…"
+  },
+  "audioStage_decode": {
+    "message": "Decoding audio offline…"
+  },
+  "audioStage_resample": {
+    "message": "Resampling to 16 kHz mono…"
+  },
+  "audioStage_segment": {
+    "message": "Detecting speech and silence…"
+  },
+  "audioSourceLocal": {
+    "message": "Local file"
+  },
+  "audioSourceDetected": {
+    "message": "Detected audio"
+  },
+  "audioIntervalsSummary": {
+    "message": "Speech/silence: $1"
+  },
+  "audioTimelineOffset": {
+    "message": "Offset +$1"
+  },
+  "audioUnavailable": {
+    "message": "This audio resource is no longer available."
+  },
+  "audioUnsupportedStream": {
+    "message": "Segmented streams (HLS/DASH) are not supported."
+  },
+  "audioUnsupportedCodec": {
+    "message": "Could not decode this audio format or codec."
+  },
+  "audioTooLarge": {
+    "message": "This audio file exceeds the 50 MB limit."
+  },
+  "audioTooLong": {
+    "message": "This audio exceeds the 30-minute duration limit."
+  },
+  "audioEmpty": {
+    "message": "The audio resource contains no playable samples."
+  },
+  "audioCancelled": {
+    "message": "Audio extraction cancelled."
+  },
+  "audioDecoderUnavailable": {
+    "message": "Offline audio decoding is unavailable in this browser."
+  },
+  "audioExtracted": {
+    "message": "Audio extracted locally."
   }
 }

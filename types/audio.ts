@@ -1,0 +1,81 @@
+export type AudioResourceKind = "standalone" | "muxed" | "unsupported-stream";
+
+export type AudioContainerFormat =
+  | "mp3"
+  | "wav"
+  | "aac"
+  | "m4a"
+  | "ogg"
+  | "opus"
+  | "flac"
+  | "webm"
+  | "mp4"
+  | "m3u8"
+  | "mpd"
+  | "unknown";
+
+export type AudioUnsupportedReason =
+  | "segmented_stream"
+  | "oversized"
+  | "unsupported_codec";
+
+export interface AudioEntry {
+  readonly id: string;
+  readonly url: string;
+  readonly name: string;
+  readonly format: AudioContainerFormat;
+  readonly kind: AudioResourceKind;
+  readonly contentType: string;
+  readonly contentLength: number | null;
+  readonly timelineOffsetMs: number;
+  readonly detectedAt: number;
+  readonly pageOrigin?: string;
+  readonly unsupportedReason?: AudioUnsupportedReason;
+}
+
+export interface AudioResourceSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly format: AudioContainerFormat;
+  readonly kind: AudioResourceKind;
+  readonly contentType: string;
+  readonly contentLength: number | null;
+  readonly timelineOffsetMs: number;
+  readonly detectedAt: number;
+  readonly pageOrigin?: string;
+  readonly unsupportedReason?: AudioUnsupportedReason;
+}
+
+export interface AudioSpeechInterval {
+  readonly index: number;
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly durationMs: number;
+  readonly isSilence: boolean;
+  readonly rms: number;
+}
+
+export interface ExtractedAudioSource {
+  readonly id: string;
+  readonly sourceType: "detected-resource" | "local-file";
+  readonly name: string;
+  readonly format: AudioContainerFormat;
+  readonly kind: AudioResourceKind | "local-file";
+  readonly pageOrigin?: string;
+  readonly timelineOffsetMs: number;
+  readonly durationMs: number;
+  readonly sampleRate: number;
+  readonly originalChannels: number;
+  readonly byteLength: number;
+  readonly samples: Float32Array;
+  readonly intervals: readonly AudioSpeechInterval[];
+  readonly speechIntervalCount: number;
+  readonly silenceIntervalCount: number;
+  readonly silenceRatio: number;
+}
+
+export type AudioExtractionStage =
+  | "fetching"
+  | "decode"
+  | "resample"
+  | "segment";

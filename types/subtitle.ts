@@ -33,6 +33,7 @@ export interface SubtitleEntry {
 export type ExtensionMessage =
   | { type: "GET_STATE"; tabId: number }
   | { type: "GET_CONTENT"; tabId: number; id: string }
+  | { type: "AUTHORIZE_AUDIO_FETCH"; tabId: number; id: string }
   | { type: "STOP_DETECTION"; tabId: number }
   | {
       type: "BEGIN_ACTIVATION";

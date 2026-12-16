@@ -20,7 +20,8 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
     case "CANCEL_ACTIVATION":
       return validId(message.id);
     case "GET_CONTENT":
-      return typeof message.id === "string" && message.id.length <= 128;
+    case "AUTHORIZE_AUDIO_FETCH":
+      return validId(message.id);
     default:
       return false;
   }

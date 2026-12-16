@@ -292,5 +292,89 @@
   },
   "untimedTextEditNotice": {
     "message": "テキストを直接編集すると時刻情報が解除されます。「元に戻す」で元の時刻を復元できます。"
+  },
+  "audioSectionLabel": {
+    "message": "録画音声"
+  },
+  "audioCount": {
+    "message": "音声リソース: $1"
+  },
+  "importLocalAudio": {
+    "message": "音声を読み込む"
+  },
+  "extractAudio": {
+    "message": "抽出"
+  },
+  "clearAudio": {
+    "message": "音声バッファを解放"
+  },
+  "audioKind_standalone": {
+    "message": "音声"
+  },
+  "audioKind_muxed": {
+    "message": "動画音声"
+  },
+  "audioKind_unsupported-stream": {
+    "message": "ストリーム"
+  },
+  "audioUnsupported_segmented_stream": {
+    "message": "分割ストリーム (HLS/DASH) は非対応です。"
+  },
+  "audioUnsupported_oversized": {
+    "message": "50 MB の音声サイズ上限を超えています。"
+  },
+  "audioUnsupported_unsupported_codec": {
+    "message": "未対応の音声コーデックです。"
+  },
+  "audioStage_fetching": {
+    "message": "選択した音声を取得中…"
+  },
+  "audioStage_decode": {
+    "message": "オフラインで音声をデコード中…"
+  },
+  "audioStage_resample": {
+    "message": "16 kHz モノラルへリサンプリング中…"
+  },
+  "audioStage_segment": {
+    "message": "発話・無音区間を解析中…"
+  },
+  "audioSourceLocal": {
+    "message": "ローカルファイル"
+  },
+  "audioSourceDetected": {
+    "message": "検出された音声"
+  },
+  "audioIntervalsSummary": {
+    "message": "発話/無音: $1"
+  },
+  "audioTimelineOffset": {
+    "message": "オフセット +$1"
+  },
+  "audioUnavailable": {
+    "message": "この音声リソースは利用できなくなりました。"
+  },
+  "audioUnsupportedStream": {
+    "message": "分割ストリーム (HLS/DASH) は非対応です。"
+  },
+  "audioUnsupportedCodec": {
+    "message": "この音声形式またはコーデックをデコードできません。"
+  },
+  "audioTooLarge": {
+    "message": "音声ファイルが 50 MB の上限を超えています。"
+  },
+  "audioTooLong": {
+    "message": "音声の長さが 30 分の上限を超えています。"
+  },
+  "audioEmpty": {
+    "message": "音声データに有効なサンプルがありません。"
+  },
+  "audioCancelled": {
+    "message": "音声の抽出をキャンセルしました。"
+  },
+  "audioDecoderUnavailable": {
+    "message": "このブラウザーではオフライン音声デコードを利用できません。"
+  },
+  "audioExtracted": {
+    "message": "音声をローカルで抽出しました。"
   }
 }

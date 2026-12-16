@@ -1,0 +1,83 @@
+import type { AudioEntry, AudioResourceSummary } from "../../types/audio";
+
+const key = (tabId: number) => `audioTab:${tabId}`;
+const MAX_AUDIO_PER_TAB = 50;
+const MAX_AUDIO_TOTAL = 250;
+let writeQueue: Promise<void> = Promise.resolve();
+
+async function readAudioEntries(tabId: number): Promise<AudioEntry[]> {
+  const data = await chrome.storage.session.get(key(tabId));
+  return (data[key(tabId)] as AudioEntry[] | undefined) ?? [];
+}
+
+export function sanitizeAudioEntry(entry: AudioEntry): AudioResourceSummary {
+  return {
+    id: entry.id,
+    name: entry.name,
+    format: entry.format,
+    kind: entry.kind,
+    contentType: entry.contentType,
+    contentLength: entry.contentLength,
+    timelineOffsetMs: entry.timelineOffsetMs,
+    detectedAt: entry.detectedAt,
+    ...(entry.pageOrigin ? { pageOrigin: entry.pageOrigin } : {}),
+    ...(entry.unsupportedReason
+      ? { unsupportedReason: entry.unsupportedReason }
+      : {}),
+  };
+}
+
+export async function getTabAudioResources(
+  tabId: number,
+): Promise<AudioEntry[]> {
+  return readAudioEntries(tabId);
+}
+
+export async function addAudioResource(
+  tabId: number,
+  entry: AudioEntry,
+): Promise<boolean> {
+  const pending = writeQueue.then(async () => {
+    const list = await readAudioEntries(tabId);
+    if (
+      list.length >= MAX_AUDIO_PER_TAB ||
+      list.some((item) => item.url === entry.url)
+    ) {
+      return false;
+    }
+    const session = await chrome.storage.session.get(null);
+    const total = Object.entries(session)
+      .filter(([storageKey]) => /^audioTab:\d+$/.test(storageKey))
+      .reduce(
+        (count, [, value]) => count + (Array.isArray(value) ? value.length : 0),
+        0,
+      );
+    if (total >= MAX_AUDIO_TOTAL) return false;
+    list.push(entry);
+    await chrome.storage.session.set({ [key(tabId)]: list });
+    return true;
+  });
+  writeQueue = pending.then(
+    () => undefined,
+    () => undefined,
+  );
+  return pending;
+}
+
+export async function findAudioResource(
+  tabId: number,
+  id: string,
+): Promise<AudioEntry | undefined> {
+  return (await readAudioEntries(tabId)).find((entry) => entry.id === id);
+}
+
+export async function clearTabAudioResources(tabId: number): Promise<void> {
+  const pending = writeQueue.then(() =>
+    chrome.storage.session.remove(key(tabId)),
+  );
+  writeQueue = pending.then(
+    () => undefined,
+    () => undefined,
+  );
+  await pending;
+}

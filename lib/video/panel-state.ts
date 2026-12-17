@@ -738,9 +738,9 @@ export function isStaleJobUpdate(
   }
   if (
     update.playerId !== undefined &&
-    current.selectedPlayerId !== null &&
+    current.activeJob.playerId !== null &&
     update.playerId !== null &&
-    update.playerId !== current.selectedPlayerId
+    update.playerId !== current.activeJob.playerId
   ) {
     return true;
   }

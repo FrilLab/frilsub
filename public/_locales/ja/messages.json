@@ -320,9 +320,6 @@
   "audioUnsupported_segmented_stream": {
     "message": "分割ストリーム (HLS/DASH) は非対応です。"
   },
-  "audioUnsupported_oversized": {
-    "message": "50 MB の音声サイズ上限を超えています。"
-  },
   "audioUnsupported_unsupported_codec": {
     "message": "未対応の音声コーデックです。"
   },
@@ -360,7 +357,7 @@
     "message": "この音声形式またはコーデックをデコードできません。"
   },
   "audioTooLarge": {
-    "message": "音声ファイルが 50 MB の上限を超えています。"
+    "message": "このサーバーは部分ダウンロードに対応していないため、50 MBを超えるファイルは処理できません。"
   },
   "audioTooLong": {
     "message": "音声の長さが 30 分の上限を超えています。"
@@ -607,9 +604,6 @@
   },
   "mediaUnsupportedLive": {
     "message": "ライブストリームは字幕生成に対応していません。"
-  },
-  "mediaUnsupportedOversized": {
-    "message": "このメディアは 50 MB のローカル処理上限を超えています。"
   },
   "generatingSubtitles": {
     "message": "字幕を生成中…"

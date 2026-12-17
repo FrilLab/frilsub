@@ -19,10 +19,7 @@ export type AudioContainerFormat =
   | "mpd"
   | "unknown";
 
-export type AudioUnsupportedReason =
-  | "segmented_stream"
-  | "oversized"
-  | "unsupported_codec";
+export type AudioUnsupportedReason = "segmented_stream" | "unsupported_codec";
 
 export interface AudioEntry {
   readonly id: string;

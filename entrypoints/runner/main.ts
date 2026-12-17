@@ -10,22 +10,12 @@ import {
   resolveTranslationRoute,
   type TranslationRoutePlan,
 } from "../../lib/ai/translation-route";
-import {
-  extractAudioFromBuffer,
-  releaseExtractedAudio,
-} from "../../lib/audio/extractor";
-import { fetchAudioResource } from "../../lib/audio/fetcher";
+import { openRecordedMediaSource } from "../../lib/audio/recorded-media";
 import { loadSegmentedVodWindowedSource } from "../../lib/audio/segmented-vod";
-import {
-  createPcmWindowedAudioSource,
-  createWavWindowedAudioSource,
-  type WindowedAudioSource,
-} from "../../lib/audio/windowed-decoder";
+import type { WindowedAudioSource } from "../../lib/audio/windowed-decoder";
 import { hasHostAccess } from "../../lib/permissions";
 import { getDefaultLocalSttEngine } from "../../lib/stt/engine";
 import {
-  computeAudioFingerprint,
-  createAudioFingerprintBuilder,
   findMatchingCachedTranslation,
   findMatchingGeneratedCache,
   type GeneratedCacheIdentity,
@@ -37,7 +27,7 @@ import {
   runProgressiveWindowedSubtitleJob,
 } from "../../lib/stt/progressive-pipeline";
 import { WHISPER_BASE_Q8_REVISION } from "../../lib/stt/whisper-model";
-import type { AudioEntry, ExtractedAudioSource } from "../../types/audio";
+import type { AudioEntry } from "../../types/audio";
 import type { RunnerRuntimeMessage, SubtitleTrack } from "../../types/subtitle";
 
 type StartGenerationCommand = {
@@ -311,7 +301,6 @@ async function executeGenerationInsideTask(
   cmd: StartGenerationCommand,
 ) {
   const { controller } = task;
-  let extracted: ExtractedAudioSource | null = null;
   let windowedSource: WindowedAudioSource | null = null;
   const isCurrent = () =>
     activeTasks.get(cmd.tabId)?.jobId === cmd.jobId &&
@@ -320,8 +309,6 @@ async function executeGenerationInsideTask(
   const finishCleanup = () => {
     windowedSource?.releaseAll();
     windowedSource = null;
-    releaseExtractedAudio(extracted);
-    extracted = null;
     if (activeTasks.get(cmd.tabId)?.jobId === cmd.jobId) {
       activeTasks.delete(cmd.tabId);
     }
@@ -485,81 +472,13 @@ async function executeGenerationInsideTask(
       // here rather than reading every segment up front or fingerprinting only
       // a short prefix of the recording.
     } else {
-      let fetched: Awaited<ReturnType<typeof fetchAudioResource>> | null =
-        await fetchAudioResource(cmd.resource.url, controller.signal);
-      if (!isCurrent()) {
-        fetched = null;
-        finishCleanup();
-        return;
-      }
-
-      // Format-aware bounded decoding: RIFF/WAVE PCM-16 decodes strictly one 25s
-      // window at a time without allocating a full-duration decoded PCM buffer.
-      const wavWindowed = createWavWindowedAudioSource(
-        fetched.buffer,
+      const opened = await openRecordedMediaSource(
+        cmd.resource.url,
         baseAudioMeta,
+        { signal: controller.signal, authorizeUrl: hasHostAccess },
       );
-      if (wavWindowed) {
-        windowedSource = wavWindowed;
-        const fingerprintBuilder = createAudioFingerprintBuilder({
-          sourceType: wavWindowed.meta.sourceType,
-          format: wavWindowed.meta.format,
-          timelineOffsetMs: wavWindowed.meta.timelineOffsetMs,
-          ...(wavWindowed.meta.pageOrigin
-            ? { pageOrigin: wavWindowed.meta.pageOrigin }
-            : {}),
-          sampleRate: wavWindowed.meta.sampleRate,
-          durationMs: wavWindowed.meta.durationMs,
-          byteLength: wavWindowed.meta.byteLength,
-        });
-        if (fingerprintBuilder) {
-          // Hash the complete WAV content one decoded window at a time. This
-          // keeps warm-cache identity safe without allocating full-duration PCM.
-          for (const descriptor of wavWindowed.windows) {
-            if (!isCurrent()) {
-              finishCleanup();
-              return;
-            }
-            const window = await wavWindowed.decodeWindow(descriptor.index);
-            try {
-              fingerprintBuilder.update(window.samples);
-            } finally {
-              wavWindowed.releaseWindow(window);
-            }
-          }
-          fingerprint = fingerprintBuilder.finish();
-        }
-      } else {
-        extracted = await extractAudioFromBuffer(
-          fetched.buffer,
-          baseAudioMeta,
-          {
-            signal: controller.signal,
-            onStage: (stage) => {
-              if (!isCurrent()) return;
-              const progressText = msg(`audioStage_${stage}`);
-              task.statusText = progressText;
-              renderRunnerUi();
-              sendUpdate({
-                tabId: cmd.tabId,
-                tabRevision: cmd.tabRevision,
-                jobId: cmd.jobId,
-                playerId: cmd.playerId,
-                status: "extracting",
-                progressText,
-              });
-            },
-          },
-        );
-        // Immediately release compressed download buffer once decoded into mono PCM.
-        fetched = null;
-        if (!isCurrent()) {
-          finishCleanup();
-          return;
-        }
-        fingerprint = computeAudioFingerprint(extracted);
-        windowedSource = createPcmWindowedAudioSource(extracted);
-      }
+      windowedSource = opened.source;
+      fingerprint = opened.fingerprint;
     }
     if (!isCurrent()) {
       finishCleanup();
@@ -626,8 +545,6 @@ async function executeGenerationInsideTask(
       // Translate the cached transcript without re-running Whisper STT.
       windowedSource.releaseAll();
       windowedSource = null;
-      releaseExtractedAudio(extracted);
-      extracted = null;
       await executeTranslationInsideTask(
         task,
         {

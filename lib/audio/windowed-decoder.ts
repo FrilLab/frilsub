@@ -3,20 +3,15 @@ import type {
   AudioResourceKind,
   ExtractedAudioSource,
 } from "../../types/audio";
-import {
-  computeRms,
-  DEFAULT_CHUNKING_OPTIONS,
-  DEFAULT_TARGET_SAMPLE_RATE,
-  MAX_AUDIO_DURATION_MS,
-  parseWavHeader,
-  type WavHeaderInfo,
-} from "../stt-poc/audio";
+import { computeRms, DEFAULT_CHUNKING_OPTIONS } from "../stt-poc/audio";
 
 /** Configurable internal defaults for bounded progressive window decoding. */
 export const DEFAULT_WINDOW_DURATION_MS = 25_000;
 export const DEFAULT_LOOKAHEAD_MS = 90_000;
 export const DEFAULT_MAX_PENDING_WINDOWS = 2;
 export const DEFAULT_WINDOW_OVERLAP_MS = 500;
+/** Windowed decoding never holds the full recording, so it allows longer media. */
+export const MAX_WINDOWED_DURATION_MS = 3 * 60 * 60 * 1000;
 
 export interface WindowDescriptor {
   readonly index: number;
@@ -47,7 +42,7 @@ export interface WindowedAudioSourceMeta {
   readonly durationMs: number;
   readonly sampleRate: number;
   readonly byteLength: number;
-  readonly decodingStrategy: "wav-windowed" | "pcm-subarray";
+  readonly decodingStrategy: "pcm-subarray" | "demuxed-windowed";
 }
 
 export interface WindowedAudioSource {
@@ -143,154 +138,6 @@ export function buildWindowDescriptors(
     index += 1;
   }
   return windows;
-}
-
-function resampleLinearMono(
-  input: Float32Array,
-  fromRate: number,
-  toRate: number,
-): Float32Array {
-  if (fromRate === toRate || input.length === 0) return input;
-  const outLen = Math.max(1, Math.round((input.length * toRate) / fromRate));
-  const out = new Float32Array(outLen);
-  const ratio = input.length / outLen;
-  for (let i = 0; i < outLen; i += 1) {
-    const pos = i * ratio;
-    const lo = Math.floor(pos);
-    const hi = Math.min(input.length - 1, lo + 1);
-    const frac = pos - lo;
-    const a = input[lo] ?? 0;
-    const b = input[hi] ?? a;
-    out[i] = a + (b - a) * frac;
-  }
-  return out;
-}
-
-/**
- * Checks whether an ArrayBuffer starts with a valid RIFF/WAVE PCM-16 header
- * eligible for true zero-full-PCM windowed decoding.
- */
-export function tryParsePcm16WavHeader(
-  buffer: ArrayBuffer,
-): WavHeaderInfo | null {
-  try {
-    const header = parseWavHeader(buffer);
-    if (header.audioFormat !== 1 || header.bitsPerSample !== 16) return null;
-    if (header.durationMs <= 0 || header.durationMs > MAX_AUDIO_DURATION_MS) {
-      return null;
-    }
-    return header;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Creates a genuinely bounded RIFF/WAVE windowed audio source that decodes ONLY
- * the requested 20-30s byte slice on demand into 16 kHz mono PCM, avoiding
- * full-duration PCM allocation altogether.
- */
-export function createWavWindowedAudioSource(
-  buffer: ArrayBuffer,
-  meta: Omit<
-    WindowedAudioSourceMeta,
-    "durationMs" | "sampleRate" | "byteLength" | "decodingStrategy"
-  >,
-  options: WindowSchedulingOptions = {},
-): WindowedAudioSource | null {
-  const header = tryParsePcm16WavHeader(buffer);
-  if (!header) return null;
-
-  const targetRate = options.targetSampleRate ?? DEFAULT_TARGET_SAMPLE_RATE;
-  const silenceThresholdRms =
-    options.silenceThresholdRms ?? DEFAULT_CHUNKING_OPTIONS.silenceThresholdRms;
-  const windows = buildWindowDescriptors(
-    header.durationMs,
-    options.windowDurationMs ?? DEFAULT_WINDOW_DURATION_MS,
-    options.overlapMs ?? DEFAULT_WINDOW_OVERLAP_MS,
-  );
-  const bytesPerFrame = header.channels * 2;
-  const totalFrames = Math.floor(header.dataByteLength / bytesPerFrame);
-  let released = false;
-
-  const decodeSlice = (startMs: number, endMs: number): Float32Array => {
-    if (released) return new Float32Array(0);
-    const startFrame = Math.max(
-      0,
-      Math.min(totalFrames, Math.floor((startMs / 1000) * header.sampleRate)),
-    );
-    const endFrame = Math.max(
-      startFrame,
-      Math.min(totalFrames, Math.ceil((endMs / 1000) * header.sampleRate)),
-    );
-    const frameCount = endFrame - startFrame;
-    if (frameCount <= 0) return new Float32Array(0);
-    const view = new DataView(
-      buffer,
-      header.dataOffset + startFrame * bytesPerFrame,
-      frameCount * bytesPerFrame,
-    );
-    const mono = new Float32Array(frameCount);
-    for (let f = 0; f < frameCount; f += 1) {
-      let sum = 0;
-      for (let ch = 0; ch < header.channels; ch += 1) {
-        sum += view.getInt16((f * header.channels + ch) * 2, true) / 32768;
-      }
-      mono[f] = sum / header.channels;
-    }
-    if (header.sampleRate === targetRate) return mono;
-    const resampled = resampleLinearMono(mono, header.sampleRate, targetRate);
-    mono.fill(0);
-    return resampled;
-  };
-
-  return {
-    meta: {
-      ...meta,
-      durationMs: header.durationMs,
-      sampleRate: targetRate,
-      byteLength: buffer.byteLength,
-      decodingStrategy: "wav-windowed",
-    },
-    windows,
-    async decodeWindow(index: number): Promise<DecodedAudioWindow> {
-      const desc = windows[index];
-      if (!desc) {
-        throw new RangeError(`Window index out of bounds: ${index}`);
-      }
-      const samples = decodeSlice(desc.sourceStartMs, desc.sourceEndMs);
-      const rms = computeRms(samples);
-      return {
-        ...desc,
-        samples,
-        sampleRate: targetRate,
-        rms,
-        isSilence: rms < silenceThresholdRms,
-        ownsSamples: true,
-      };
-    },
-    async readProbeSamples(maxSeconds = 30): Promise<Float32Array> {
-      return readSpokenProbeSamples(
-        windows,
-        (index) => this.decodeWindow(index),
-        (window) => this.releaseWindow(window),
-        targetRate,
-        Math.max(1, maxSeconds),
-        silenceThresholdRms,
-      );
-    },
-    releaseWindow(win: DecodedAudioWindow): void {
-      if (!win.ownsSamples) return;
-      try {
-        win.samples.fill(0);
-      } catch {
-        // Ignore detached buffer.
-      }
-    },
-    releaseAll(): void {
-      released = true;
-    },
-  };
 }
 
 /**

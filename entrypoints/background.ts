@@ -13,7 +13,12 @@ import {
   resolveSourceLanguage,
   saveSourceTargetPreference,
 } from "../lib/ai/languages";
-import { detectAudioResource, isReplayableAudio } from "../lib/audio/detector";
+import {
+  describeVideoElementMedia,
+  detectAudioResource,
+  isReplayableAudio,
+} from "../lib/audio/detector";
+import { matchManifestToDuration } from "../lib/audio/segmented-vod";
 import {
   addAudioResource,
   clearTabAudioResources,
@@ -291,8 +296,7 @@ async function computePanelHintAndCapability(
   if (
     avail.kind === "unsupported_segmented" ||
     avail.kind === "unsupported_drm" ||
-    avail.kind === "unsupported_live" ||
-    avail.kind === "unsupported_oversized"
+    avail.kind === "unsupported_live"
   ) {
     return {
       hintKind: "unsupported_stream",
@@ -531,6 +535,19 @@ async function reconcileCapture() {
   await refreshAllActions();
 }
 
+/** Accepts requests made by the page itself or by an iframe the user authorized. */
+async function isPageRequest(
+  details: { readonly initiator?: string; readonly frameId: number },
+  origin: string,
+): Promise<boolean> {
+  const initiator = webOrigin(details.initiator);
+  if (!initiator) return false;
+  return (
+    initiator === origin ||
+    (details.frameId > 0 && (await hasHostAccess(initiator)))
+  );
+}
+
 const capture = createCaptureListener((details): undefined => {
   if (details.tabId < 0) return;
   const headerValue = (name: string) =>
@@ -548,7 +565,7 @@ const capture = createCaptureListener((details): undefined => {
           const origin = await authorizedOrigin(details.tabId);
           if (
             !origin ||
-            webOrigin(details.initiator) !== origin ||
+            !(await isPageRequest(details, origin)) ||
             !(await hasHostAccess(details.url)) ||
             observedRevision !== revisionFor(details.tabId)
           )
@@ -589,7 +606,7 @@ const capture = createCaptureListener((details): undefined => {
       const origin = await authorizedOrigin(details.tabId);
       if (
         !origin ||
-        webOrigin(details.initiator) !== origin ||
+        !(await isPageRequest(details, origin)) ||
         !(await hasHostAccess(details.url)) ||
         observedRevision !== revisionFor(details.tabId)
       )
@@ -815,9 +832,6 @@ async function startGenerationForTab(
   if (!(await hasHostAccess(item.url))) throw new Error("permissionDenied");
   if (item.kind === "unsupported-stream") {
     throw new Error("audioUnsupportedStream");
-  }
-  if (item.unsupportedReason === "oversized") {
-    throw new Error("audioTooLarge");
   }
 
   const existing = await getOrCreatePanelState(tabId, origin);
@@ -1052,27 +1066,30 @@ async function registerDiscoveredMediaForTab(
       }
     }
 
-    // 4. Recover direct recorded <video> currentSrc URLs loaded before activation.
-    for (const media of discovered.directVideoMedia) {
-      const audioCand = detectAudioResource(media.url, "");
-      if (!audioCand || !webOrigin(media.url)) continue;
-      if (!(await hasHostAccess(media.url))) continue;
-      await addAudioResource(tabId, {
-        id: crypto.randomUUID(),
+    // 4. Recover media loaded before activation: each video's own source, and
+    //    HLS/DASH manifests requested by players that expose only a blob URL.
+    const recoveredMedia = [
+      ...discovered.directVideoMedia.map((media) => ({
         url: media.url,
-        urlHash: audioCand.urlHash,
-        canonicalPath: audioCand.canonicalPath,
-        name: audioCand.name,
-        format: audioCand.format,
-        kind: audioCand.kind,
+        candidate: describeVideoElementMedia(media.url),
+      })),
+      ...discovered.resourceUrls.flatMap((url) => {
+        const candidate = detectAudioResource(url);
+        return candidate?.kind === "hls-manifest" ||
+          candidate?.kind === "dash-manifest"
+          ? [{ url, candidate }]
+          : [];
+      }),
+    ];
+    for (const { url, candidate } of recoveredMedia) {
+      if (!candidate || !(await hasHostAccess(url))) continue;
+      await addAudioResource(tabId, {
+        ...candidate,
+        id: crypto.randomUUID(),
+        url,
         contentType: "",
-        contentLength: audioCand.contentLength,
-        timelineOffsetMs: audioCand.timelineOffsetMs,
         detectedAt: Date.now(),
         pageOrigin: authOrigin,
-        ...(audioCand.unsupportedReason
-          ? { unsupportedReason: audioCand.unsupportedReason }
-          : {}),
       });
     }
 
@@ -1226,6 +1243,41 @@ async function handlePanelPrimaryAction(
   if (init.done) return init.reply;
   return runPrimaryActionForTab(tabId, init.authOrigin, init.requestRevision, {
     focusRunnerForConsent: true,
+  });
+}
+
+/**
+ * A `blob:` player does not name its stream. After the user asks for subtitles,
+ * identify the one detected manifest whose length matches the selected video.
+ */
+async function matchSelectedPlayerManifest(
+  tabId: number,
+  authOrigin: string,
+  revision: number,
+): Promise<string | null> {
+  const target = await serial(async () => {
+    if (revision !== revisionFor(tabId)) return null;
+    const panel = await getOrCreatePanelState(tabId, authOrigin);
+    const player = panel.players.find((p) => p.id === panel.selectedPlayerId);
+    if (
+      player?.srcKind !== "mse-blob" ||
+      !player.duration ||
+      player.isLive ||
+      player.drmProtected ||
+      (await getTabGeneratedTranscripts(tabId)).length > 0
+    ) {
+      return null;
+    }
+    const manifests = (await getTabAudioResources(tabId)).filter(
+      (entry) =>
+        entry.pageOrigin === authOrigin &&
+        (entry.kind === "hls-manifest" || entry.kind === "dash-manifest"),
+    );
+    return { manifests, durationMs: player.duration * 1000 };
+  });
+  if (!target?.manifests.length) return null;
+  return matchManifestToDuration(target.manifests, target.durationMs, {
+    authorizeUrl: hasHostAccess,
   });
 }
 
@@ -1548,6 +1600,12 @@ async function runPrimaryActionForTab(
     }
   }
 
+  const matchedManifestId = await matchSelectedPlayerManifest(
+    tabId,
+    authOrigin,
+    requestRevision,
+  );
+
   // Final phase inside serial: reuse player-scoped generated transcript or fall
   // back automatically to accessible audio generation for the selected video.
   return serial(async () => {
@@ -1654,10 +1712,16 @@ async function runPrimaryActionForTab(
     });
 
     const avail = capability.mediaAvailability;
-    if (avail.kind === "accessible") {
+    const resourceId =
+      avail.kind === "accessible"
+        ? avail.resource.id
+        : avail.kind === "ambiguous"
+          ? avail.candidates.find((c) => c.id === matchedManifestId)?.id
+          : undefined;
+    if (resourceId) {
       try {
         const genRes = await startGenerationForTab(tabId, {
-          resourceId: avail.resource.id,
+          resourceId,
           sourceLanguage: latestState.sourceLanguage,
           targetLanguage: latestState.targetLanguage,
           withTranslation: true,
@@ -1680,6 +1744,7 @@ async function runPrimaryActionForTab(
     if (avail.kind === "ambiguous") {
       return {
         ok: false,
+        needsSource: true,
         error: i18nMessage(
           "mediaSelectSource",
           "Select media source to generate subtitles.",
@@ -1710,15 +1775,6 @@ async function runPrimaryActionForTab(
         error: i18nMessage(
           "mediaUnsupportedSegmented",
           "Segmented streams (HLS/DASH/MSE) are not supported for local subtitle generation.",
-        ),
-      };
-    }
-    if (avail.kind === "unsupported_oversized") {
-      return {
-        ok: false,
-        error: i18nMessage(
-          "mediaUnsupportedOversized",
-          "This media exceeds the 50 MB local processing limit.",
         ),
       };
     }
@@ -3307,8 +3363,6 @@ async function handle(
       if (!(await hasHostAccess(item.url))) throw new Error("permissionDenied");
       if (item.kind === "unsupported-stream")
         throw new Error("audioUnsupportedStream");
-      if (item.unsupportedReason === "oversized")
-        throw new Error("audioTooLarge");
       return { ok: true, resource: item };
     });
   }

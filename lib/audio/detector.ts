@@ -4,7 +4,6 @@ import type {
   AudioUnsupportedReason,
 } from "../../types/audio";
 import { webOrigin } from "../permissions";
-import { MAX_AUDIO_INPUT_BYTES } from "../stt-poc/audio";
 import { mimeType } from "../subtitles/formats";
 
 export const MAX_AUDIO_URL_LENGTH = 8192;
@@ -358,8 +357,6 @@ export function detectAudioResource(
   }
 
   if (standaloneFormat) {
-    const oversized =
-      contentLength !== null && contentLength > MAX_AUDIO_INPUT_BYTES;
     return {
       format: standaloneFormat,
       kind: "standalone",
@@ -368,13 +365,10 @@ export function detectAudioResource(
       canonicalPath,
       contentLength,
       timelineOffsetMs,
-      ...(oversized ? { unsupportedReason: "oversized" as const } : {}),
     };
   }
 
   if (muxedFormat) {
-    const oversized =
-      contentLength !== null && contentLength > MAX_AUDIO_INPUT_BYTES;
     return {
       format: muxedFormat,
       kind: "muxed",
@@ -383,9 +377,34 @@ export function detectAudioResource(
       canonicalPath,
       contentLength,
       timelineOffsetMs,
-      ...(oversized ? { unsupportedReason: "oversized" as const } : {}),
     };
   }
 
   return null;
+}
+
+/**
+ * Describes a `<video>` element's own HTTP(S) source. The element already plays
+ * it as one file, so a URL without a known extension is still usable media.
+ */
+export function describeVideoElementMedia(
+  urlString: string,
+): DetectedAudioCandidate | null {
+  const detected = detectAudioResource(urlString);
+  if (detected) return detected;
+  if (urlString.length > MAX_AUDIO_URL_LENGTH || !webOrigin(urlString)) {
+    return null;
+  }
+  const url = new URL(urlString);
+  return {
+    format: "unknown",
+    kind: "muxed",
+    name:
+      url.pathname.split("/").filter(Boolean).at(-1)?.slice(0, 120) ||
+      url.hostname.slice(0, 80),
+    urlHash: hashMediaUrl(url.href),
+    canonicalPath: `${url.origin}${url.pathname}`,
+    contentLength: null,
+    timelineOffsetMs: parseMediaFragmentOffsetMs(url),
+  };
 }

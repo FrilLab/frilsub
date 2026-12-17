@@ -16,7 +16,6 @@ export type PrimaryMediaStrategy =
   | "unsupported_drm"
   | "unsupported_live"
   | "unsupported_segmented"
-  | "unsupported_oversized"
   | "no_media";
 
 export interface TabMediaCapability {
@@ -111,7 +110,7 @@ export interface MediaDiscoveryAdapter {
  *    or cached generated transcripts) — always preferred to avoid unnecessary STT.
  * 2. Accessible direct recorded media or unencrypted on-demand HLS/DASH manifest.
  * 3. Ambiguous multi-candidate media requiring explicit user selection.
- * 4. Truthful unsupported classification (DRM, live, segmented/proprietary MSE, oversized, or none).
+ * 4. Truthful unsupported classification (DRM, live, segmented/proprietary MSE, or none).
  */
 export function resolveTabMediaCapability(params: {
   readonly origin?: string;
@@ -197,8 +196,6 @@ export function resolveTabMediaCapability(params: {
     primaryStrategy = "unsupported_live";
   } else if (mediaAvailability.kind === "unsupported_segmented") {
     primaryStrategy = "unsupported_segmented";
-  } else if (mediaAvailability.kind === "unsupported_oversized") {
-    primaryStrategy = "unsupported_oversized";
   } else {
     primaryStrategy = "no_media";
   }

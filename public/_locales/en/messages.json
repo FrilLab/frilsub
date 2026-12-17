@@ -320,9 +320,6 @@
   "audioUnsupported_segmented_stream": {
     "message": "Segmented HLS/DASH streams are not supported."
   },
-  "audioUnsupported_oversized": {
-    "message": "Exceeds the 50 MB audio limit."
-  },
   "audioUnsupported_unsupported_codec": {
     "message": "Unsupported audio codec."
   },
@@ -360,7 +357,7 @@
     "message": "Could not decode this audio format or codec."
   },
   "audioTooLarge": {
-    "message": "This audio file exceeds the 50 MB limit."
+    "message": "This server does not allow partial downloads, so files over 50 MB cannot be processed."
   },
   "audioTooLong": {
     "message": "This audio exceeds the 30-minute duration limit."
@@ -607,9 +604,6 @@
   },
   "mediaUnsupportedLive": {
     "message": "Live streams are not supported for subtitle generation."
-  },
-  "mediaUnsupportedOversized": {
-    "message": "This media exceeds the 50 MB local processing limit."
   },
   "generatingSubtitles": {
     "message": "Generating subtitles…"

@@ -320,9 +320,6 @@
   "audioUnsupported_segmented_stream": {
     "message": "분할 스트림(HLS/DASH)은 지원하지 않습니다."
   },
-  "audioUnsupported_oversized": {
-    "message": "50MB 오디오 크기 제한을 초과합니다."
-  },
   "audioUnsupported_unsupported_codec": {
     "message": "지원하지 않는 오디오 코덱입니다."
   },
@@ -360,7 +357,7 @@
     "message": "이 오디오 형식 또는 코덱을 디코딩할 수 없습니다."
   },
   "audioTooLarge": {
-    "message": "오디오 크기가 50MB 제한을 초과합니다."
+    "message": "이 서버는 부분 다운로드를 지원하지 않아 50MB가 넘는 파일을 처리할 수 없습니다."
   },
   "audioTooLong": {
     "message": "오디오 길이가 30분 제한을 초과합니다."
@@ -607,9 +604,6 @@
   },
   "mediaUnsupportedLive": {
     "message": "실시간 스트림은 자막 생성을 지원하지 않습니다."
-  },
-  "mediaUnsupportedOversized": {
-    "message": "이 미디어는 50 MB 로컬 처리 제한을 초과합니다."
   },
   "generatingSubtitles": {
     "message": "자막 생성 중…"

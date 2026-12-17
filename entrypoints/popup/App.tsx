@@ -218,6 +218,8 @@ export default function App() {
   const [preGenLangOpen, setPreGenLangOpen] = useState(false);
   const [consentBusy, setConsentBusy] = useState(false);
   const [primaryPending, setPrimaryPending] = useState(false);
+  // Set only after automatic matching could not identify the video's stream.
+  const [needsSourcePick, setNeedsSourcePick] = useState(false);
 
   // Independent session memo state (never overwritten by detection or subtitle updates).
   const [memo, setMemo] = useState("");
@@ -319,7 +321,9 @@ export default function App() {
   // Without a discovered player nothing is known about the page's media yet, so
   // offer the action instead of claiming there is nothing to work with.
   const canRunPrimaryAction =
-    mediaAvailability.kind === "accessible" || players.length === 0;
+    mediaAvailability.kind === "accessible" ||
+    (mediaAvailability.kind === "ambiguous" && !needsSourcePick) ||
+    players.length === 0;
 
   const sortedItems = useMemo(
     () => sortSubtitlesByLanguagePreference(items),
@@ -940,8 +944,7 @@ export default function App() {
           ? "can_generate"
           : latestCap.mediaAvailability.kind === "unsupported_segmented" ||
               latestCap.mediaAvailability.kind === "unsupported_drm" ||
-              latestCap.mediaAvailability.kind === "unsupported_live" ||
-              latestCap.mediaAvailability.kind === "unsupported_oversized"
+              latestCap.mediaAvailability.kind === "unsupported_live"
             ? "unsupported_stream"
             : "no_subtitles";
       const canGenerateAudio = Boolean(
@@ -1193,9 +1196,12 @@ export default function App() {
         type: "START_TAB_PRIMARY_ACTION",
         tabId,
         revision: tabRevisionRef.current,
-      })) as Reply<{ panelState?: TabPanelState }>;
+      })) as Reply<{ panelState?: TabPanelState }> & {
+        needsSource?: boolean;
+      };
+      setNeedsSourcePick(res.needsSource === true);
       if (res.ok && res.panelState) setPanelState(res.panelState);
-      else if (!res.ok && res.error)
+      else if (!res.ok && res.error && !res.needsSource)
         toast.error(message(res.error) || res.error);
       await refresh(tabId);
     } catch (error) {
@@ -1833,7 +1839,8 @@ export default function App() {
               <div className="contextual-row">
                 <p className="m-0 text-xs text-muted">
                   {message(
-                    mediaAvailability.kind === "accessible"
+                    mediaAvailability.kind === "accessible" ||
+                      mediaAvailability.kind === "ambiguous"
                       ? "mediaReadyToGenerate"
                       : "emptyTitle",
                   )}
@@ -2023,11 +2030,6 @@ export default function App() {
             <section className="empty-state">
               <p>{message("emptyTitle")}</p>
               <p>{message("mediaUnsupportedLive")}</p>
-            </section>
-          ) : mediaAvailability.kind === "unsupported_oversized" ? (
-            <section className="empty-state">
-              <p>{message("emptyTitle")}</p>
-              <p>{message("mediaUnsupportedOversized")}</p>
             </section>
           ) : generatedRecords.length === 0 ? (
             <section className="empty-state">

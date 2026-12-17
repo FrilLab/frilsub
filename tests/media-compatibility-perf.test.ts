@@ -13,31 +13,12 @@ import {
   parseHlsManifest,
 } from "../lib/audio/segmented-vod";
 import {
-  type BrowserDecodeAdapter,
   createSyntheticToneFixture,
   decodePcm16WavToMono,
 } from "../lib/stt-poc/audio";
 import { createDerivedTimedTrack } from "../lib/subtitles/serializer";
 import { resolveTabMediaCapability } from "../lib/video/media-capability";
 import type { AudioResourceSummary } from "../types/audio";
-
-function makeWavAdapter(): BrowserDecodeAdapter {
-  return {
-    async decodeAudioData(buffer: ArrayBuffer) {
-      const dec = decodePcm16WavToMono(buffer);
-      return {
-        sampleRate: dec.sampleRate,
-        length: dec.samples.length,
-        duration: dec.samples.length / dec.sampleRate,
-        numberOfChannels: dec.channels,
-        getChannelData: () => dec.samples,
-      };
-    },
-    async resampleToMono(decoded) {
-      return new Float32Array(decoded.getChannelData(0));
-    },
-  };
-}
 
 describe("shared media capability resolution layer", () => {
   it("prioritizes existing subtitles over audio STT and resolves VOD HLS/DASH and iframe players", () => {
@@ -200,7 +181,8 @@ seg3.wav
       },
       {
         windowDurationMs: 20_000,
-        adapter: makeWavAdapter(),
+        decodeSegment: async (bytes) =>
+          decodePcm16WavToMono(bytes.buffer).samples,
         fetchImpl: mockFetch,
         authorizeUrl: async () => true,
       },

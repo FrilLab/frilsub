@@ -41,27 +41,27 @@ export async function addAudioResource(
 ): Promise<boolean> {
   const pending = writeQueue.then(async () => {
     const list = await readAudioEntries(tabId);
-    if (
-      list.length >= MAX_AUDIO_PER_TAB ||
-      list.some((item) => item.url === entry.url)
-    ) {
-      return false;
-    }
-    // Deduplicate repeated segmented adaptive-stream chunk requests by
-    // canonical endpoint + format so DASH/MSE players do not flood the tab list.
+    if (list.some((item) => item.url === entry.url)) return false;
+    // Segments only tell us that a stream exists; one record per format is
+    // enough and keeps players from filling the list with chunk URLs.
     if (
       entry.kind === "unsupported-stream" &&
       entry.unsupportedReason === "segmented_stream" &&
-      entry.canonicalPath &&
       list.some(
         (item) =>
           item.kind === "unsupported-stream" &&
           item.unsupportedReason === "segmented_stream" &&
-          item.canonicalPath === entry.canonicalPath &&
           item.format === entry.format,
       )
     ) {
       return false;
+    }
+    if (list.length >= MAX_AUDIO_PER_TAB) {
+      // Keep manifests: they are requested once, before their segments.
+      const evictable = list.findIndex(
+        (item) => item.kind !== "hls-manifest" && item.kind !== "dash-manifest",
+      );
+      list.splice(Math.max(0, evictable), 1);
     }
     const session = await chrome.storage.session.get(null);
     const total = Object.entries(session)

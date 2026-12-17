@@ -12,7 +12,11 @@ import {
 } from "../../lib/ai/translation-route";
 import { openRecordedMediaSource } from "../../lib/audio/recorded-media";
 import { loadSegmentedVodWindowedSource } from "../../lib/audio/segmented-vod";
-import type { WindowedAudioSource } from "../../lib/audio/windowed-decoder";
+import {
+  completedWindowRanges,
+  type WindowedAudioSource,
+  windowsWithinRanges,
+} from "../../lib/audio/windowed-decoder";
 import { hasHostAccess } from "../../lib/permissions";
 import { setBackgroundSpeed } from "../../lib/stt/background-speed";
 import { getDefaultLocalSttEngine } from "../../lib/stt/engine";
@@ -85,7 +89,8 @@ type SetTranslationCommand = {
   type: "RUNNER_SET_TRANSLATION";
   tabId: number;
   jobId: string;
-  targetLanguage: string;
+  /** `null` stops translating while recognition continues. */
+  targetLanguage: string | null;
   allowTranslationDownload: boolean;
 };
 
@@ -535,7 +540,7 @@ async function executeGenerationInsideTask(
       return;
     }
 
-    const sourceMeta = windowedSource.meta;
+    const { meta: sourceMeta, windows: mediaWindows } = windowedSource;
     const cacheQuery = {
       sourceType: sourceMeta.sourceType,
       pageOrigin: sourceMeta.pageOrigin,
@@ -627,11 +632,14 @@ async function executeGenerationInsideTask(
       return;
     }
 
+    const finishedWindows = windowsWithinRanges(
+      mediaWindows,
+      cachedMatch?.completedRanges ?? [],
+    );
     const resumePartial =
       cachedMatch?.status === "partial" &&
       cachedMatch.recognizedTrack.timing === "timed" &&
-      Array.isArray(cachedMatch.completedChunkIndices) &&
-      cachedMatch.completedChunkIndices.length > 0
+      finishedWindows.length > 0
         ? cachedMatch
         : null;
     const partialTargetLanguage =
@@ -650,11 +658,22 @@ async function executeGenerationInsideTask(
           resumePartial.recognizedTrack.language,
         )
       : null;
+    // Cues of any window that will be recognized again would appear twice.
+    const initialCues =
+      resumePartial?.recognizedTrack.timing === "timed"
+        ? resumePartial.recognizedTrack.cues.filter((cue) =>
+            finishedWindows.some((window) => {
+              const atMs = cue.startMs - sourceMeta.timelineOffsetMs;
+              return atMs >= window.sourceStartMs && atMs < window.sourceEndMs;
+            }),
+          )
+        : [];
+    const initialCueIds = new Set(initialCues.map((cue) => cue.id));
     const initialTranslations =
       cachedPartialTr?.translatedTrack.timing === "timed"
         ? new Map(
             cachedPartialTr.translatedTrack.cues
-              .filter((c) => c.text.trim().length > 0)
+              .filter((c) => initialCueIds.has(c.id) && c.text.trim())
               .map((c) => [c.id, c.text]),
           )
         : undefined;
@@ -752,7 +771,9 @@ async function executeGenerationInsideTask(
         ...(snap.originalTrack ? { recognizedTrack: snap.originalTrack } : {}),
         ...(snap.translatedTrack
           ? { translatedTrack: snap.translatedTrack }
-          : {}),
+          : snap.translationStage === "skipped_same_language"
+            ? { translatedTrack: null }
+            : {}),
         ...(snap.routeKind ? { translationRouteKind: snap.routeKind } : {}),
         ...(snap.pendingTranslationPlan?.kind === "direct" ||
         snap.pendingTranslationPlan?.kind === "pivot-en"
@@ -800,7 +821,7 @@ async function executeGenerationInsideTask(
       },
       onControls: (controls) => {
         task.setTranslation = (target, allowDownload) => {
-          targetLanguage = target;
+          if (target !== null) targetLanguage = target;
           controls.setTranslationTarget(target, allowDownload);
         };
       },
@@ -810,10 +831,10 @@ async function executeGenerationInsideTask(
         : {}),
       getPriorityStartMs: () =>
         livePlayheadByTab.get(cmd.tabId) ?? cmd.priorityStartMs,
-      ...(resumePartial && resumePartial.recognizedTrack.timing === "timed"
+      ...(resumePartial
         ? {
-            initialCues: resumePartial.recognizedTrack.cues,
-            skipChunkIndices: new Set(resumePartial.completedChunkIndices),
+            initialCues,
+            skipChunkIndices: new Set(finishedWindows.map((w) => w.index)),
             ...(initialTranslations ? { initialTranslations } : {}),
           }
         : {}),
@@ -834,7 +855,10 @@ async function executeGenerationInsideTask(
                 ? { cacheIdentity: cancelledIdentity }
                 : {}),
               generatedThroughMs: result.snapshot.generatedThroughMs,
-              completedChunkIndices: result.completedChunkIndices,
+              completedRanges: completedWindowRanges(
+                mediaWindows,
+                result.completedChunkIndices,
+              ),
               failedChunkIndices: result.failedSttChunkIndices,
               ...(resumePartial ? { continuesId: resumePartial.id } : {}),
             }
@@ -909,7 +933,10 @@ async function executeGenerationInsideTask(
       hasGaps: result.isPartial,
       ...(cacheIdentity ? { cacheIdentity } : {}),
       ...(resumePartial ? { continuesId: resumePartial.id } : {}),
-      completedChunkIndices: result.completedChunkIndices,
+      completedRanges: completedWindowRanges(
+        mediaWindows,
+        result.completedChunkIndices,
+      ),
       failedChunkIndices: result.failedSttChunkIndices,
       isPartial: result.isPartial,
     });

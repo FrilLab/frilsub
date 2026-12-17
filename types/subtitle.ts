@@ -76,7 +76,7 @@ export type ExtensionMessage =
       cacheIdentity?: GeneratedCacheIdentityPayload;
       status?: "complete" | "partial";
       coveredThroughMs?: number;
-      completedChunkIndices?: readonly number[];
+      completedRanges?: readonly (readonly [number, number])[];
       failedChunkIndices?: readonly number[];
     }
   | {
@@ -228,7 +228,7 @@ export interface CancelledGeneration {
   filename: string;
   cacheIdentity?: GeneratedCacheIdentityPayload;
   generatedThroughMs: number;
-  completedChunkIndices: readonly number[];
+  completedRanges: readonly (readonly [number, number])[];
   failedChunkIndices: readonly number[];
   continuesId?: string;
 }
@@ -296,7 +296,7 @@ export type RunnerRuntimeMessage =
         | "skipped_same_language";
       translationErrorKey?: string;
       cacheIdentity?: GeneratedCacheIdentityPayload;
-      completedChunkIndices?: readonly number[];
+      completedRanges?: readonly (readonly [number, number])[];
       failedChunkIndices?: readonly number[];
       continuesId?: string;
       isPartial?: boolean;

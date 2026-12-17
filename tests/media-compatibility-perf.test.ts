@@ -290,6 +290,55 @@ https://cdn.example/segment.wav
     expect(derivedFetch).not.toHaveBeenCalled();
   });
 
+  it("tells recordings apart when only the segment query names them", async () => {
+    const open = async (
+      video: string,
+      token: string,
+      { ranges = true, fail = false } = {},
+    ) => {
+      const playlist = `#EXTM3U
+#EXTINF:6.0,
+/segment?video=${video}&part=1&sig=${token}
+#EXTINF:6.0,
+/segment?video=${video}&part=2&sig=${token}
+#EXT-X-ENDLIST`;
+      const fetchImpl = (async (url: string, init?: RequestInit) => {
+        if (url.includes(".m3u8")) return new Response(playlist);
+        if (fail) return new Response(null, { status: 503 });
+        const query = new URL(url).searchParams;
+        const body = new TextEncoder().encode(
+          `${query.get("video")}:${query.get("part")}:`.repeat(40_000),
+        );
+        const range = /bytes=(\d+)-(\d+)/.exec(
+          new Headers(init?.headers).get("range") ?? "",
+        );
+        return ranges && range
+          ? new Response(body.slice(Number(range[1]), Number(range[2]) + 1), {
+              status: 206,
+            })
+          : new Response(body);
+      }) as typeof fetch;
+      const { fingerprint } = await loadSegmentedVodWindowedSource(
+        "https://vod.example/index.m3u8",
+        "hls-manifest",
+        { id: "vod", name: "index.m3u8", format: "m3u8" },
+        { fetchImpl, authorizeUrl: async () => true },
+      );
+      return fingerprint;
+    };
+
+    const first = await open("A", "one");
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(await open("B", "one")).not.toBe(first);
+    // A renewed signature, or a server ignoring Range, is the same recording.
+    expect(await open("A", "two")).toBe(first);
+    expect(await open("A", "one", { ranges: false })).toBe(first);
+    // Segments that cannot be sampled must never look like another recording.
+    expect(await open("A", "one", { fail: true })).not.toBe(
+      await open("B", "one", { fail: true }),
+    );
+  });
+
   it("parses static unencrypted DASH MPD and rejects DRM or dynamic live manifests", () => {
     const drmMpd = `<MPD type="static" mediaPresentationDuration="PT30S"><Period><AdaptationSet mimeType="audio/mp4"><ContentProtection schemeIdUri="urn:uuid:edef8ba9"/></AdaptationSet></Period></MPD>`;
     const drmRes = parseDashManifest(drmMpd, "https://dash.example/drm.mpd");

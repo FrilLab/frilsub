@@ -119,7 +119,11 @@ export interface ProgressiveJobSnapshot {
 
 /** Changes translation for a running job without repeating speech recognition. */
 export interface ProgressiveJobControls {
-  setTranslationTarget(targetLanguage: string, allowDownload: boolean): void;
+  /** `null` turns translation off, e.g. when the target is the spoken language. */
+  setTranslationTarget(
+    targetLanguage: string | null,
+    allowDownload: boolean,
+  ): void;
 }
 
 export interface ProgressiveSubtitleJobOptions {
@@ -1083,11 +1087,17 @@ export async function runProgressiveSubtitleJob(
       translatedThroughMs = 0;
       pendingTranslationPlan = undefined;
       translationErrorCode = undefined;
+      targetChosenByUser = true;
+      if (targetLanguage === null) {
+        translationEnabled = false;
+        translationStage = "skipped_same_language";
+        emitSnapshot("processing");
+        return;
+      }
       translationEnabled = true;
       translationStage = "preparing";
       normalizedTarget =
         normalizeTranslationLanguageTag(targetLanguage) ?? targetLanguage;
-      targetChosenByUser = true;
       // Before detection finishes, the normal preparation step picks this up.
       if (!outputLanguage || !translationPrepared) return;
       const run = prepareTranslation(allowDownload)

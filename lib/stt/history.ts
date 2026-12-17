@@ -71,7 +71,8 @@ export interface GeneratedTranscriptRecord {
   /** Distinguishes complete cached tracks from partial/cancelled runs. */
   readonly status?: "complete" | "partial";
   readonly coveredThroughMs?: number;
-  readonly completedChunkIndices?: readonly number[];
+  /** Recognized spans in media time; window indices differ between renditions. */
+  readonly completedRanges?: readonly (readonly [number, number])[];
   readonly failedChunkIndices?: readonly number[];
   /** Cached derived translations keyed by normalized target language tag. */
   readonly translations?: Readonly<Record<string, CachedTranslationEntry>>;
@@ -81,7 +82,8 @@ export interface SaveGeneratedTranscriptOptions {
   readonly cacheIdentity?: GeneratedCacheIdentity;
   readonly status?: "complete" | "partial";
   readonly coveredThroughMs?: number;
-  readonly completedChunkIndices?: readonly number[];
+  /** Recognized spans in media time; window indices differ between renditions. */
+  readonly completedRanges?: readonly (readonly [number, number])[];
   readonly failedChunkIndices?: readonly number[];
   readonly preserveTranslations?: boolean;
   /** Unfinished record this one continues; dropped unless the user edited it. */
@@ -492,8 +494,8 @@ export async function saveGeneratedTranscript(
       ...(options.coveredThroughMs !== undefined
         ? { coveredThroughMs: options.coveredThroughMs }
         : {}),
-      ...(options.completedChunkIndices
-        ? { completedChunkIndices: [...options.completedChunkIndices] }
+      ...(options.completedRanges
+        ? { completedRanges: [...options.completedRanges] }
         : {}),
       ...(options.failedChunkIndices
         ? { failedChunkIndices: [...options.failedChunkIndices] }

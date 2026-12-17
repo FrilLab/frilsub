@@ -23,6 +23,7 @@ import {
 export const VOD_SEGMENT_TIMEOUT_MS = 20_000;
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024; // 2 MiB
 const MAX_SEGMENTS = 6_000;
+const FINGERPRINT_SAMPLE_BYTES = 64 * 1024;
 
 export interface VodSegmentItem {
   readonly index: number;
@@ -778,7 +779,15 @@ async function fetchBoundedBytes(
     const reader = resp.body.getReader();
     const parts: Uint8Array[] = [];
     let total = 0;
+    const neededBytes =
+      options.byteRange && resp.status === 200
+        ? options.byteRange.end + 1
+        : Number.POSITIVE_INFINITY;
     while (true) {
+      if (total >= neededBytes) {
+        await reader.cancel();
+        break;
+      }
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
@@ -1115,6 +1124,58 @@ export async function matchManifestToDuration(
 }
 
 /**
+ * Identifies a stream by its layout and by bytes sampled across it. The URLs
+ * alone cannot: their queries may carry either a signature or the video id.
+ */
+async function fingerprintVodPlan(
+  plan: VodSegmentPlan,
+  identity: readonly (string | undefined)[],
+  options: VodLoadOptions,
+): Promise<string> {
+  const last = plan.segments.length - 1;
+  const picks = new Set(
+    [0, 0.25, 0.5, 0.75, 1].map((fraction) => Math.round(last * fraction)),
+  );
+  const samples = await Promise.all(
+    plan.segments
+      .filter((_, index) => picks.has(index))
+      .map(async ({ url, byteRange }) => {
+        const start = byteRange?.start ?? 0;
+        const end = start + FINGERPRINT_SAMPLE_BYTES - 1;
+        try {
+          return await fetchBoundedBytes(url, {
+            ...options,
+            maxBytes: MAX_AUDIO_INPUT_BYTES,
+            byteRange: { start, end: Math.min(end, byteRange?.end ?? end) },
+          });
+        } catch {
+          // Unreadable here: the exact URL can only cause a miss, never a mix-up.
+          return new TextEncoder().encode(url);
+        }
+      }),
+  );
+  const layout = plan.segments.map(({ url, durationMs, byteRange }) => [
+    canonicalMediaPath(url),
+    durationMs,
+    byteRange?.start,
+  ]);
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    await new Blob([
+      JSON.stringify([
+        ...identity,
+        layout,
+        samples.map((sample) => sample.byteLength),
+      ]),
+      ...(samples as Uint8Array<ArrayBuffer>[]),
+    ]).arrayBuffer(),
+  );
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
  * Opens an authorized on-demand HLS (`.m3u8`) or DASH (`.mpd`) stream as a
  * bounded `WindowedAudioSource`.
  */
@@ -1133,20 +1194,12 @@ export async function loadSegmentedVodWindowedSource(
   },
 ): Promise<{ source: WindowedAudioSource; fingerprint: string }> {
   const { plan } = await loadVodPlan(manifestUrl, kind, options);
-  // Identify the stream by its segment layout, without signed query values.
-  const layout = plan.segments.map(({ url, durationMs, byteRange }) => [
-    canonicalMediaPath(url),
-    durationMs,
-    byteRange?.start,
-  ]);
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify([meta.pageOrigin, kind, layout])),
-  );
   return {
     source: createSegmentedVodWindowedSource(plan, { ...meta, kind }, options),
-    fingerprint: [...new Uint8Array(digest)]
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join(""),
+    fingerprint: await fingerprintVodPlan(
+      plan,
+      [meta.pageOrigin, kind],
+      options,
+    ),
   };
 }

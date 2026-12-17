@@ -9,6 +9,11 @@ import {
   type ProgressiveJobControls,
   runProgressiveWindowedSubtitleJob,
 } from "../lib/stt/progressive-pipeline";
+import {
+  createEmptyTabPanelState,
+  isStaleJobUpdate,
+  sameLanguageState,
+} from "../lib/video/panel-state";
 import type { LocalSttEngine } from "../types/stt";
 
 const RATE = 16_000;
@@ -164,6 +169,65 @@ describe("translation of a running generation job", () => {
       result.translatedTrack.cues.every((cue) => cue.text.startsWith("ja:")),
     ).toBe(true);
     expect(transcribed).toEqual([0, 1, 2, 3]);
+  });
+
+  it("finishes recognition without a translation once translation is turned off", async () => {
+    const transcribed: number[] = [];
+    let controls: ProgressiveJobControls | undefined;
+    let stopped = false;
+    const result = await runProgressiveWindowedSubtitleJob(makeSource(), {
+      mode: "generate-and-translate",
+      sourceLanguage: "en",
+      targetLanguage: "ko",
+      engine: makeEngine(transcribed),
+      scope: makeScope(false).scope,
+      onControls: (value) => {
+        controls = value;
+      },
+      onSnapshot: (snapshot) => {
+        if (stopped || snapshot.completedTranslatedCues < 1) return;
+        stopped = true;
+        controls?.setTranslationTarget(null, false);
+      },
+    });
+    if (!result.ok) throw new Error("expected subtitles");
+    expect(stopped).toBe(true);
+    expect(result.track.plainText).toBe("cue 0\ncue 1\ncue 2\ncue 3");
+    expect(result.translatedTrack).toBeNull();
+    expect(result.translationStage).toBe("skipped_same_language");
+    expect(transcribed).toEqual([0, 1, 2, 3]);
+  });
+});
+
+describe("choosing the spoken language as the target", () => {
+  const stateWith = (kind: "generate-and-translate" | "translate") => ({
+    ...createEmptyTabPanelState(1, 0, "https://example.test"),
+    activeJob: {
+      jobId: "job",
+      kind,
+      tabRevision: 0,
+      documentId: "",
+      playerId: null,
+      sourceId: "",
+      sourceLanguage: "",
+      targetLanguage: "ko",
+      status: "generating" as const,
+      updatedAt: 0,
+    },
+  });
+
+  it("keeps a running generation so its remaining cues are still accepted", () => {
+    const next = sameLanguageState(stateWith("generate-and-translate"));
+    expect(isStaleJobUpdate(next, { tabRevision: 0, jobId: "job" })).toBe(
+      false,
+    );
+    expect(next.translationStatus.errorKey).toBe(
+      "translationRouteSameLanguage",
+    );
+  });
+
+  it("ends a translation-only job", () => {
+    expect(sameLanguageState(stateWith("translate")).activeJob).toBeNull();
   });
 });
 

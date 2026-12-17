@@ -98,6 +98,7 @@ import {
   type PanelGenerationStatus,
   type PanelTranslationStatus,
   resolveRunnerUpdateTracks,
+  sameLanguageState,
   saveFloatingPanelPosition,
   saveTabPanelState,
   type TabActiveJob,
@@ -250,7 +251,7 @@ async function cancelJobKeepingProgress(
         {
           status: "partial",
           coveredThroughMs: partial.generatedThroughMs,
-          completedChunkIndices: partial.completedChunkIndices,
+          completedRanges: partial.completedRanges,
           failedChunkIndices: partial.failedChunkIndices,
           ...(partial.cacheIdentity
             ? { cacheIdentity: partial.cacheIdentity }
@@ -714,15 +715,19 @@ async function startTranslationForTab(
     effectiveSourceLang &&
     areSameTranslationLanguage(effectiveSourceLang, existing.targetLanguage)
   ) {
-    const sameLangState: TabPanelState = {
-      ...existing,
-      activeJob: null,
-      translationStatus: {
-        state: "error",
-        errorKey: "translationRouteSameLanguage",
-      },
-    };
-    const res = await persistAndPushPanelState(tabId, sameLangState);
+    const next = sameLanguageState(existing);
+    const res = await persistAndPushPanelState(tabId, next);
+    if (next.activeJob) {
+      await chrome.runtime
+        .sendMessage({
+          type: "RUNNER_SET_TRANSLATION",
+          tabId,
+          jobId: next.activeJob.jobId,
+          targetLanguage: null,
+          allowTranslationDownload: false,
+        })
+        .catch(() => undefined);
+    }
     return {
       ok: false,
       error: "translationRouteSameLanguage",
@@ -2323,8 +2328,8 @@ async function handleRunnerMessage(
           ...(message.generatedThroughMs !== undefined
             ? { coveredThroughMs: message.generatedThroughMs }
             : {}),
-          ...(message.completedChunkIndices
-            ? { completedChunkIndices: message.completedChunkIndices }
+          ...(message.completedRanges
+            ? { completedRanges: message.completedRanges }
             : {}),
           ...(message.failedChunkIndices
             ? { failedChunkIndices: message.failedChunkIndices }
@@ -3415,8 +3420,8 @@ async function handle(
           ...(message.coveredThroughMs !== undefined
             ? { coveredThroughMs: message.coveredThroughMs }
             : {}),
-          ...(message.completedChunkIndices
-            ? { completedChunkIndices: message.completedChunkIndices }
+          ...(message.completedRanges
+            ? { completedRanges: message.completedRanges }
             : {}),
           ...(message.failedChunkIndices
             ? { failedChunkIndices: message.failedChunkIndices }

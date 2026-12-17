@@ -398,6 +398,31 @@ export function createGenerationStartingState(
 }
 
 /**
+ * State after the user picks the spoken language as the target. A running
+ * generation keeps its job, otherwise its remaining cues would be rejected.
+ */
+export function sameLanguageState(existing: TabPanelState): TabPanelState {
+  const generating =
+    isActiveJobRunning(existing.activeJob) &&
+    existing.activeJob?.kind !== "translate";
+  return {
+    ...existing,
+    ...(generating
+      ? {
+          translatedTrack: null,
+          translationRouteKind: null,
+          translationFailedIds: [],
+          view: "original" as const,
+        }
+      : { activeJob: null }),
+    translationStatus: {
+      state: "error",
+      errorKey: "translationRouteSameLanguage",
+    },
+  };
+}
+
+/**
  * Resolves original/translated track fields for an incoming runner job update.
  * When a generation snapshot replaces the active source track without providing
  * a translated track, clears any previous source's translation state.

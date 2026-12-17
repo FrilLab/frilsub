@@ -122,6 +122,41 @@ export interface WindowSchedulingOptions {
   readonly silenceThresholdRms?: number;
 }
 
+const WINDOW_EDGE_TOLERANCE_MS = 50;
+
+/** Merges finished windows into media time spans that outlive their indices. */
+export function completedWindowRanges(
+  windows: readonly WindowDescriptor[],
+  completed: readonly number[],
+): (readonly [number, number])[] {
+  const done = new Set(completed);
+  const ranges: [number, number][] = [];
+  for (const window of windows) {
+    if (!done.has(window.index)) continue;
+    const last = ranges.at(-1);
+    if (last && window.sourceStartMs <= last[1] + WINDOW_EDGE_TOLERANCE_MS) {
+      last[1] = Math.max(last[1], window.sourceEndMs);
+    } else {
+      ranges.push([window.sourceStartMs, window.sourceEndMs]);
+    }
+  }
+  return ranges;
+}
+
+/** Windows whose whole span was already recognized, whatever their layout. */
+export function windowsWithinRanges(
+  windows: readonly WindowDescriptor[],
+  ranges: readonly (readonly [number, number])[],
+): WindowDescriptor[] {
+  return windows.filter((window) =>
+    ranges.some(
+      ([start, end]) =>
+        window.sourceStartMs >= start - WINDOW_EDGE_TOLERANCE_MS &&
+        window.sourceEndMs <= end + WINDOW_EDGE_TOLERANCE_MS,
+    ),
+  );
+}
+
 export function buildWindowDescriptors(
   durationMs: number,
   windowDurationMs = DEFAULT_WINDOW_DURATION_MS,

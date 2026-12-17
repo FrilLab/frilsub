@@ -57,6 +57,8 @@ Chrome 159.0.8154.60, macOS (Darwin 27.2.0), Apple M2 with 8 GB, 2026-12-17. Loc
 | Existing `<track>` captions | PASS | 54 of 54 cues translated in 1.8 s, no speech model used |
 | Missing translation model, asked from the panel | PASS | Japanese to Korean: consent tab, back to the video, 39 of 39 cues |
 | Seek, quality change, target change, cancel, resume | PASS | Started from the popup; no repeated cues, Resume continues after a quality change |
+| Target changed to the spoken language mid-job | PASS | Same job continued to 55 cues without a translation |
+| HLS cancelled, then resumed on an MP4 with other window lengths | PASS | 17 of 20 cues kept, the partly covered window recognized again, 56 cues, none repeated |
 | Chrome stops the service worker | PASS | During a job and when idle |
 | No network except the video server | PASS | Recognition and translation both worked after model setup |
 | Navigation, OFF, tab close | PASS | Job stopped, tab data cleared, background tab closed, other tabs kept |

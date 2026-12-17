@@ -968,14 +968,33 @@ export function mountFloatingSubtitlePanel(
     }
   };
 
+  const clearSubtitlesForVideoReplacement = () => {
+    inlineNotice = null;
+    payload = {
+      ...payload,
+      originalCues: [],
+      translatedCues: [],
+      hasOriginalTrack: false,
+      hasOriginalTiming: false,
+      hasTranslatedTrack: false,
+      view: "original",
+      translationStatus: { state: "idle" },
+      generationStatus: { state: "idle" },
+    };
+    if (nativeTrackActive) syncNativeTrack();
+    syncControls();
+    renderSubtitle();
+    void chrome.runtime
+      .sendMessage({ type: "PANEL_VIDEO_REPLACED" })
+      .catch(() => undefined);
+  };
+
   const onVideoSourceReplaced = () => {
     if (!boundVideo) return;
     const nextSrc = boundVideo.currentSrc || boundVideo.src || "";
     if (boundVideoSrc && nextSrc && nextSrc !== boundVideoSrc) {
       boundVideoSrc = nextSrc;
-      void chrome.runtime
-        .sendMessage({ type: "PANEL_VIDEO_REPLACED" })
-        .catch(() => undefined);
+      clearSubtitlesForVideoReplacement();
     } else if (nextSrc) {
       boundVideoSrc = nextSrc;
     }
@@ -1331,6 +1350,7 @@ export function mountFloatingSubtitlePanel(
       detachVideo();
       const replacement = resolveVideoElement(null);
       if (replacement) {
+        clearSubtitlesForVideoReplacement();
         bindVideo(null);
         renderSubtitle();
       } else {

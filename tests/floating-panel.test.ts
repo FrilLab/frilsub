@@ -5,6 +5,7 @@ import { createDerivedTimedTrack } from "../lib/subtitles/serializer";
 import { clampPanelCoordinates, findActiveCueText } from "../lib/video/overlay";
 import { buildFloatingPanelPayload } from "../lib/video/panel-payload";
 import {
+  computeTabPanelStateSignature,
   createEmptyTabPanelState,
   DEFAULT_FLOATING_PANEL_POSITION,
   findCachedTabTranslation,
@@ -203,5 +204,48 @@ describe("floating subtitle panel helpers and shared state", () => {
       true,
     );
     expect(isPanelRuntimeMessage({ type: "UNKNOWN_MSG" })).toBe(false);
+  });
+
+  it("produces identical shared-state signatures across updatedAt and sanitized bytes to prevent echo sync loops", () => {
+    const withBytes = createDerivedTimedTrack({
+      id: "sub-1",
+      origin: "generated",
+      language: "en",
+      original: {
+        trackId: "sub-1",
+        format: "vtt",
+        filename: "clip.vtt",
+        base64: "V0VCVlRUCg==",
+      },
+      cues: [{ id: "c1", startMs: 0, endMs: 1500, text: "Hello" }],
+    });
+    if (!withBytes.ok) throw new Error(withBytes.error);
+
+    const popupState = {
+      ...createEmptyTabPanelState(1, 3, "https://video.example", "ko"),
+      selectedSourceKind: "detected" as const,
+      selectedSourceId: "sub-1",
+      originalTrack: withBytes.track,
+      panelOpen: true,
+      updatedAt: 1000,
+    };
+
+    const echoedFromStorage = {
+      ...popupState,
+      originalTrack: sanitizeTrackForSession(withBytes.track),
+      updatedAt: 9999,
+    };
+
+    expect(computeTabPanelStateSignature(popupState)).toBe(
+      computeTabPanelStateSignature(echoedFromStorage),
+    );
+
+    const changedTarget = {
+      ...echoedFromStorage,
+      targetLanguage: "ja",
+    };
+    expect(computeTabPanelStateSignature(changedTarget)).not.toBe(
+      computeTabPanelStateSignature(popupState),
+    );
   });
 });

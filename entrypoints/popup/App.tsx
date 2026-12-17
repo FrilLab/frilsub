@@ -78,6 +78,7 @@ import {
 } from "../../lib/video/overlay";
 import { buildFloatingPanelPayload } from "../../lib/video/panel-payload";
 import {
+  computeTabPanelStateSignature,
   createEmptyTabPanelState,
   findCachedTabTranslation,
   getFloatingPanelPosition,
@@ -258,6 +259,9 @@ export default function App() {
   const extractedAudioRef = useRef<ExtractedAudioSource | null>(null);
   const panelOpenRef = useRef(panelOpen);
   const panelClosedEpochRef = useRef(panelClosedEpoch);
+  const sourceLanguageRef = useRef(sourceLanguage);
+  const targetLanguageRef = useRef(targetLanguage);
+  const lastSyncedPanelSignatureRef = useRef<string | null>(null);
 
   useEffect(() => {
     panelOpenRef.current = panelOpen;
@@ -266,6 +270,14 @@ export default function App() {
   useEffect(() => {
     panelClosedEpochRef.current = panelClosedEpoch;
   }, [panelClosedEpoch]);
+
+  useEffect(() => {
+    sourceLanguageRef.current = sourceLanguage;
+  }, [sourceLanguage]);
+
+  useEffect(() => {
+    targetLanguageRef.current = targetLanguage;
+  }, [targetLanguage]);
 
   const active = !!(state?.enabled && state.allowed && state.granted);
 
@@ -397,6 +409,11 @@ export default function App() {
         generationStatus: gStatus,
         ...overrides,
       };
+      const signature = computeTabPanelStateSignature(nextState);
+      if (!overrides && lastSyncedPanelSignatureRef.current === signature) {
+        return;
+      }
+      lastSyncedPanelSignatureRef.current = signature;
       void chrome.runtime
         .sendMessage({
           type: "SYNC_TAB_PANEL_STATE",
@@ -456,6 +473,7 @@ export default function App() {
 
   const clearPreview = useCallback(() => {
     accessRevision.current += 1;
+    lastSyncedPanelSignatureRef.current = null;
     generationJob.current?.abort();
     generationJob.current = null;
     releaseExtractedAudio(extractedAudioRef.current);
@@ -542,6 +560,34 @@ export default function App() {
   // Apply external panel state updates (hydration on popup reopen & live sync from floating panel)
   const applyPanelStateSnapshot = useCallback(
     (panelState: TabPanelState, isInitialHydration: boolean) => {
+      const incomingSignature = computeTabPanelStateSignature(panelState);
+      if (
+        !isInitialHydration &&
+        lastSyncedPanelSignatureRef.current === incomingSignature
+      ) {
+        return;
+      }
+      lastSyncedPanelSignatureRef.current = incomingSignature;
+
+      const nextTarget = panelState.targetLanguage || targetLanguageRef.current;
+      const languagesChanged =
+        !isInitialHydration &&
+        (panelState.sourceLanguage !== sourceLanguageRef.current ||
+          nextTarget !== targetLanguageRef.current);
+
+      if (languagesChanged) {
+        translationJob.current?.abort();
+        translationJob.current = null;
+        setTranslating(false);
+        setTranslationProgress("");
+        setPendingTranslationConsent(null);
+      }
+
+      panelOpenRef.current = panelState.panelOpen;
+      panelClosedEpochRef.current = panelState.panelClosedEpoch;
+      sourceLanguageRef.current = panelState.sourceLanguage;
+      targetLanguageRef.current = nextTarget;
+
       setPanelOpen(panelState.panelOpen);
       setPanelClosedEpoch(panelState.panelClosedEpoch);
       if (panelState.players.length > 0) {
@@ -565,7 +611,7 @@ export default function App() {
           cancelled: false,
           routeKind: panelState.translationRouteKind ?? "direct",
         });
-      } else if (!translating) {
+      } else if (languagesChanged || !translating) {
         setTranslation(null);
       }
 
@@ -1207,6 +1253,8 @@ export default function App() {
     }) => {
       if (!sourceTrack || !editorText.trim() || hasCueTimingErrors) return;
       const activeSourceId = selectedGeneratedId ?? selected;
+      const requestedSourceSetting = sourceLanguage;
+      const requestedTargetSetting = targetLanguage;
 
       translationJob.current?.abort();
       const controller = new AbortController();
@@ -1328,7 +1376,9 @@ export default function App() {
 
         if (
           translationJob.current !== controller ||
-          controller.signal.aborted
+          controller.signal.aborted ||
+          sourceLanguageRef.current !== requestedSourceSetting ||
+          targetLanguageRef.current !== requestedTargetSetting
         ) {
           return;
         }

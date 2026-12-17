@@ -75,35 +75,46 @@ export async function fetchAudioResource(
       throw new Error("audioUnsupportedCodec");
     }
 
-    // Reject incomplete byte-range 206 responses rather than feeding partial
-    // chunks to offline audio decoding as if they were a complete file.
-    if (response.status === 206 && contentRange) {
+    // Reject incomplete or unverified byte-range 206 responses rather than
+    // feeding partial chunks to offline audio decoding as complete files.
+    let expectedTotalBytes: number | null = null;
+    if (response.status === 206) {
+      if (!contentRange) {
+        await response.body?.cancel();
+        throw new Error("audioUnsupportedStream");
+      }
       const rangeMatch = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(
         contentRange.trim(),
       );
-      if (rangeMatch) {
-        const rangeStart = Number(rangeMatch[1]);
-        const rangeEnd = Number(rangeMatch[2]);
-        const totalBytes = rangeMatch[3] === "*" ? null : Number(rangeMatch[3]);
-        if (totalBytes !== null && totalBytes > maxBytes) {
-          await response.body?.cancel();
-          throw new Error("audioTooLarge");
-        }
-        if (
-          rangeStart > 0 ||
-          totalBytes === null ||
-          rangeEnd + 1 < totalBytes
-        ) {
-          await response.body?.cancel();
-          throw new Error("audioUnsupportedStream");
-        }
+      if (!rangeMatch) {
+        await response.body?.cancel();
+        throw new Error("audioUnsupportedStream");
       }
+      const rangeStart = Number(rangeMatch[1]);
+      const rangeEnd = Number(rangeMatch[2]);
+      const totalBytes = rangeMatch[3] === "*" ? null : Number(rangeMatch[3]);
+      if (totalBytes !== null && totalBytes > maxBytes) {
+        await response.body?.cancel();
+        throw new Error("audioTooLarge");
+      }
+      if (rangeStart > 0 || totalBytes === null || rangeEnd + 1 < totalBytes) {
+        await response.body?.cancel();
+        throw new Error("audioUnsupportedStream");
+      }
+      expectedTotalBytes = totalBytes;
     }
 
     const headerLength = Number(contentLengthHeader ?? 0);
     if (Number.isFinite(headerLength) && headerLength > maxBytes) {
       await response.body?.cancel();
       throw new Error("audioTooLarge");
+    }
+    if (
+      expectedTotalBytes === null &&
+      Number.isSafeInteger(headerLength) &&
+      headerLength > 0
+    ) {
+      expectedTotalBytes = headerLength;
     }
     if (!response.body) throw new Error("requestFailed");
 
@@ -122,6 +133,9 @@ export async function fetchAudioResource(
     }
 
     if (received === 0) throw new Error("audioEmpty");
+    if (expectedTotalBytes !== null && received !== expectedTotalBytes) {
+      throw new Error("audioUnsupportedStream");
+    }
 
     const bytes = new Uint8Array(received);
     let offset = 0;

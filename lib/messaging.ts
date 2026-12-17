@@ -1,4 +1,8 @@
-import type { ExtensionMessage, PanelRuntimeMessage } from "../types/subtitle";
+import type {
+  ExtensionMessage,
+  PanelRuntimeMessage,
+  RunnerRuntimeMessage,
+} from "../types/subtitle";
 
 export function isExtensionMessage(value: unknown): value is ExtensionMessage {
   if (!value || typeof value !== "object") return false;
@@ -10,11 +14,82 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
       return true;
     case "STOP_DETECTION":
       return true;
-    case "SYNC_TAB_PANEL_STATE":
+    case "REGISTER_DISCOVERED_PAGE_MEDIA":
       return (
         validRevision(message.revision) &&
-        typeof message.state === "object" &&
-        message.state !== null
+        typeof message.documentId === "string" &&
+        message.documentId.length <= 128 &&
+        Array.isArray(message.players) &&
+        Array.isArray(message.trackElements) &&
+        Array.isArray(message.nativeTracks) &&
+        Array.isArray(message.directVideoMedia) &&
+        Array.isArray(message.resourceUrls)
+      );
+    case "SELECT_SUBTITLE_SOURCE":
+      return (
+        validRevision(message.revision) &&
+        (message.sourceKind === "detected" ||
+          message.sourceKind === "generated" ||
+          message.sourceKind === "native") &&
+        validId(message.sourceId) &&
+        typeof message.filename === "string" &&
+        message.filename.length > 0 &&
+        message.filename.length <= 256 &&
+        isTrackObject(message.recognizedTrack) &&
+        (message.editedTrack === undefined ||
+          message.editedTrack === null ||
+          isTrackObject(message.editedTrack))
+      );
+    case "CLEAR_SUBTITLE_SELECTION":
+      return validRevision(message.revision);
+    case "UPDATE_SUBTITLE_EDIT":
+      return (
+        validRevision(message.revision) &&
+        validId(message.sourceId) &&
+        (message.editedTrack === null || isTrackObject(message.editedTrack))
+      );
+    case "SET_TAB_LANGUAGES":
+      return (
+        validRevision(message.revision) &&
+        typeof message.sourceLanguage === "string" &&
+        message.sourceLanguage.length <= 32 &&
+        typeof message.targetLanguage === "string" &&
+        message.targetLanguage.length > 0 &&
+        message.targetLanguage.length <= 32
+      );
+    case "SET_TAB_VIEW":
+      return (
+        validRevision(message.revision) &&
+        (message.view === "original" || message.view === "translated")
+      );
+    case "SELECT_TAB_PLAYER":
+      return (
+        validRevision(message.revision) &&
+        (message.playerId === null ||
+          (typeof message.playerId === "string" &&
+            message.playerId.length <= 128))
+      );
+    case "SET_PANEL_VISIBILITY":
+      return (
+        validRevision(message.revision) && typeof message.open === "boolean"
+      );
+    case "START_TAB_GENERATION":
+      return (
+        validRevision(message.revision) &&
+        validId(message.resourceId) &&
+        typeof message.sourceLanguage === "string" &&
+        message.sourceLanguage.length <= 32 &&
+        typeof message.targetLanguage === "string" &&
+        message.targetLanguage.length > 0 &&
+        message.targetLanguage.length <= 32 &&
+        typeof message.withTranslation === "boolean"
+      );
+    case "START_TAB_TRANSLATION":
+      return validRevision(message.revision);
+    case "CANCEL_TAB_JOB":
+      return (
+        (message.revision === undefined || validRevision(message.revision)) &&
+        (message.jobId === undefined || validId(message.jobId))
       );
     case "BEGIN_ACTIVATION":
       return (
@@ -154,6 +229,7 @@ export function isPanelRuntimeMessage(
         typeof message.playerId === "string" && message.playerId.length <= 128
       );
     case "PANEL_REQUEST_TRANSLATE":
+    case "PANEL_CANCEL_JOB":
     case "PANEL_CLOSED_BY_USER":
     case "PANEL_VIDEO_REPLACED":
       return true;
@@ -171,4 +247,36 @@ export function isPanelRuntimeMessage(
     default:
       return false;
   }
+}
+
+export function isRunnerRuntimeMessage(
+  value: unknown,
+): value is RunnerRuntimeMessage {
+  if (!value || typeof value !== "object") return false;
+  const message = value as Record<string, unknown>;
+  if (message.type === "RUNNER_READY") return true;
+  if (message.type === "RUNNER_JOB_UPDATE") {
+    return (
+      typeof message.tabId === "number" &&
+      Number.isSafeInteger(message.tabId) &&
+      message.tabId >= 0 &&
+      validRevision(message.tabRevision) &&
+      validId(message.jobId) &&
+      typeof message.status === "string" &&
+      [
+        "extracting",
+        "downloading_stt",
+        "generating",
+        "detecting_language",
+        "downloading_translation",
+        "translating",
+        "needs_stt_consent",
+        "needs_translation_consent",
+        "completed",
+        "cancelled",
+        "error",
+      ].includes(message.status)
+    );
+  }
+  return false;
 }

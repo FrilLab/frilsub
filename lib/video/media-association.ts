@@ -5,7 +5,7 @@ export type MediaAvailabilityState =
   | {
       readonly kind: "accessible";
       readonly resource: AudioResourceSummary;
-      readonly matchConfidence: "exact_player" | "single_resource";
+      readonly matchConfidence: "exact_player";
     }
   | {
       readonly kind: "ambiguous";
@@ -19,15 +19,17 @@ export type MediaAvailabilityState =
 
 /**
  * Safely assesses whether an authorized recorded audio/media resource can be
- * associated with the current video page for subtitle generation.
+ * associated with the current video player for subtitle generation.
  *
- * Strict rules:
- * - Never auto-associate an ambiguous resource when multiple accessible
- *   candidates exist and none uniquely matches the selected video player.
- * - Never auto-associate arbitrary audio resources to an MSE `blob:` player,
+ * Strict P0 rules:
+ * - Only returns `accessible` when the selected direct `<video>` player matches
+ *   a single accessible authorized resource by exact full-URL identity (`srcHash`).
+ * - Never matches solely by pathname when query parameters may identify
+ *   different media resources.
+ * - Never treats a single unverified audio resource as proof it belongs to the
+ *   selected video (returns `ambiguous` so the user must explicitly choose).
+ * - Never auto-associates arbitrary audio resources to an MSE `blob:` player,
  *   DRM-protected player, or live video player.
- * - Distinguish detected video, accessible media, unsupported segmented
- *   streams (HLS/DASH/MSE), oversized media, DRM, live streams, and no media.
  */
 export function assessTabMediaAvailability(params: {
   readonly audioResources: readonly AudioResourceSummary[];
@@ -56,71 +58,45 @@ export function assessTabMediaAvailability(params: {
     (resource) => resource.unsupportedReason === "oversized",
   );
 
-  // If the selected player is a Media Source Extensions `blob:` stream (for
-  // example YouTube/HLS/DASH MSE playback), never guess or bind unrelated
-  // audio resources to it.
+  // Never guess or bind unrelated audio resources to an MSE `blob:` stream.
   if (selectedPlayer?.srcKind === "mse-blob") {
     return { kind: "unsupported_segmented" };
   }
 
-  // Exact match against the selected direct video player.
-  if (selectedPlayer?.srcKind === "direct") {
-    if (selectedPlayer.srcHash) {
-      const exactMatches = accessible.filter(
-        (resource) => resource.urlHash === selectedPlayer.srcHash,
-      );
-      if (exactMatches.length === 1 && exactMatches[0]) {
-        return {
-          kind: "accessible",
-          resource: exactMatches[0],
-          matchConfidence: "exact_player",
-        };
-      }
-      const oversizedExact = audioResources.some(
-        (resource) =>
-          resource.urlHash === selectedPlayer.srcHash &&
-          resource.unsupportedReason === "oversized",
-      );
-      if (oversizedExact) {
-        return { kind: "unsupported_oversized" };
-      }
+  // Exact full-URL identity match (`srcHash`) against the selected direct video player.
+  if (selectedPlayer?.srcKind === "direct" && selectedPlayer.srcHash) {
+    const exactMatches = accessible.filter(
+      (resource) => resource.urlHash === selectedPlayer.srcHash,
+    );
+    if (exactMatches.length === 1 && exactMatches[0]) {
+      return {
+        kind: "accessible",
+        resource: exactMatches[0],
+        matchConfidence: "exact_player",
+      };
     }
-
-    if (selectedPlayer.srcCanonicalPath) {
-      const pathMatches = accessible.filter(
-        (resource) =>
-          resource.canonicalPath === selectedPlayer.srcCanonicalPath,
-      );
-      if (pathMatches.length === 1 && pathMatches[0]) {
-        return {
-          kind: "accessible",
-          resource: pathMatches[0],
-          matchConfidence: "exact_player",
-        };
-      }
+    const oversizedExact = audioResources.some(
+      (resource) =>
+        resource.urlHash === selectedPlayer.srcHash &&
+        resource.unsupportedReason === "oversized",
+    );
+    if (oversizedExact) {
+      return { kind: "unsupported_oversized" };
+    }
+    const segmentedExact = audioResources.some(
+      (resource) =>
+        resource.urlHash === selectedPlayer.srcHash &&
+        (resource.kind === "unsupported-stream" ||
+          resource.unsupportedReason === "segmented_stream"),
+    );
+    if (segmentedExact) {
+      return { kind: "unsupported_segmented" };
     }
   }
 
-  if (accessible.length === 1 && accessible[0]) {
-    // Only associate automatically if there is no conflicting selected player
-    // with a different direct URL.
-    if (
-      selectedPlayer?.srcKind === "direct" &&
-      selectedPlayer.srcHash &&
-      accessible[0].urlHash &&
-      accessible[0].urlHash !== selectedPlayer.srcHash &&
-      selectedPlayer.srcCanonicalPath !== accessible[0].canonicalPath
-    ) {
-      return { kind: "ambiguous", candidates: accessible };
-    }
-    return {
-      kind: "accessible",
-      resource: accessible[0],
-      matchConfidence: "single_resource",
-    };
-  }
-
-  if (accessible.length > 1) {
+  // Unmatched accessible audio resources require explicit user selection rather
+  // than guessing that an arbitrary resource belongs to the selected video.
+  if (accessible.length > 0) {
     return { kind: "ambiguous", candidates: accessible };
   }
 

@@ -34,6 +34,13 @@ describe("video-to-audio association and segmented stream handling", () => {
     );
     expect(queryChunk?.kind).toBe("unsupported-stream");
     expect(queryChunk?.unsupportedReason).toBe("segmented_stream");
+
+    const ytUmp = detectAudioResource(
+      "https://rr6---sn-example.googlevideo.com/videoplayback?expire=1700000000",
+      "application/vnd.yt-ump",
+    );
+    expect(ytUmp?.kind).toBe("unsupported-stream");
+    expect(ytUmp?.unsupportedReason).toBe("segmented_stream");
   });
 
   it("deduplicates repeated segmented chunk requests by canonical endpoint and format", async () => {
@@ -101,6 +108,39 @@ describe("video-to-audio association and segmented stream handling", () => {
               "content-type": "audio/wav",
               "content-length": "1024",
               "content-range": `bytes 0-1023/${wavBytes.byteLength}`,
+            },
+          }),
+      ),
+    );
+    await expect(
+      fetchAudioResource("https://cdn.example.com/clip.wav"),
+    ).rejects.toThrow("audioUnsupportedStream");
+
+    // 206 without Content-Range header must also be rejected.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(wavBytes.slice(0, 512), {
+            status: 206,
+            headers: { "content-type": "audio/wav", "content-length": "512" },
+          }),
+      ),
+    );
+    await expect(
+      fetchAudioResource("https://cdn.example.com/clip.wav"),
+    ).rejects.toThrow("audioUnsupportedStream");
+
+    // Truncated body shorter than declared Content-Length must be rejected.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(wavBytes.slice(0, 512), {
+            status: 200,
+            headers: {
+              "content-type": "audio/wav",
+              "content-length": String(wavBytes.byteLength),
             },
           }),
       ),
@@ -202,6 +242,44 @@ describe("video-to-audio association and segmented stream handling", () => {
         selectedPlayer: msePlayer,
       });
       expect(result).toEqual({ kind: "unsupported_segmented" });
+    });
+
+    it("never treats pathname match with different query parameters or a single unverified resource as exact proof", () => {
+      const playerWithQuery: VideoPlayer = {
+        id: "doc:q1",
+        duration: 120,
+        width: 1280,
+        height: 720,
+        paused: false,
+        visible: true,
+        srcKind: "direct",
+        srcHash: hashMediaUrl(
+          "https://cdn.example.com/media/play.mp4?id=videoA",
+        ),
+        srcCanonicalPath: "https://cdn.example.com/media/play.mp4",
+      };
+      const differentQueryResource: AudioResourceSummary = {
+        ...directResource,
+        id: "res-q2",
+        urlHash: hashMediaUrl(
+          "https://cdn.example.com/media/play.mp4?id=videoB",
+        ),
+        canonicalPath: "https://cdn.example.com/media/play.mp4",
+      };
+      expect(
+        assessTabMediaAvailability({
+          audioResources: [differentQueryResource],
+          selectedPlayer: playerWithQuery,
+        }).kind,
+      ).toBe("ambiguous");
+
+      // Single arbitrary resource without a matched direct player must require explicit selection.
+      expect(
+        assessTabMediaAvailability({
+          audioResources: [directResource],
+          selectedPlayer: null,
+        }).kind,
+      ).toBe("ambiguous");
     });
 
     it("reports ambiguous when multiple accessible resources exist without a unique player match", () => {

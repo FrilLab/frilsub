@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { isPanelRuntimeMessage } from "../lib/messaging";
+import { describe, expect, it, vi } from "vitest";
+import {
+  isExtensionMessage,
+  isPanelRuntimeMessage,
+  isRunnerRuntimeMessage,
+} from "../lib/messaging";
 import { computeTrackContentRevision } from "../lib/stt/history";
 import { createDerivedTimedTrack } from "../lib/subtitles/serializer";
 import { clampPanelCoordinates, findActiveCueText } from "../lib/video/overlay";
@@ -9,7 +13,9 @@ import {
   createEmptyTabPanelState,
   DEFAULT_FLOATING_PANEL_POSITION,
   findCachedTabTranslation,
+  isStaleJobUpdate,
   sanitizeTrackForSession,
+  saveTabPanelState,
   upsertCachedTabTranslation,
 } from "../lib/video/panel-state";
 
@@ -247,5 +253,160 @@ describe("floating subtitle panel helpers and shared state", () => {
     expect(computeTabPanelStateSignature(changedTarget)).not.toBe(
       computeTabPanelStateSignature(popupState),
     );
+  });
+
+  it("rejects stale job updates by revision, jobId, terminal status, or mismatched playerId", () => {
+    const base = {
+      ...createEmptyTabPanelState(1, 5, "https://video.example", "ko", "doc-1"),
+      selectedPlayerId: "doc-1:1",
+      activeJob: {
+        jobId: "job-active",
+        kind: "generate-and-translate" as const,
+        tabRevision: 5,
+        documentId: "doc-1",
+        playerId: "doc-1:1",
+        sourceId: "audio-1",
+        sourceLanguage: "",
+        targetLanguage: "ko",
+        status: "generating" as const,
+        updatedAt: 100,
+      },
+    };
+
+    expect(
+      isStaleJobUpdate(base, {
+        tabRevision: 5,
+        jobId: "job-active",
+        playerId: "doc-1:1",
+      }),
+    ).toBe(false);
+    // Stale revision after navigation
+    expect(
+      isStaleJobUpdate(base, { tabRevision: 4, jobId: "job-active" }),
+    ).toBe(true);
+    // Superseded job ID
+    expect(isStaleJobUpdate(base, { tabRevision: 5, jobId: "job-old" })).toBe(
+      true,
+    );
+    // Mismatched player after switching players
+    expect(
+      isStaleJobUpdate(base, {
+        tabRevision: 5,
+        jobId: "job-active",
+        playerId: "doc-1:2",
+      }),
+    ).toBe(true);
+    // Cancelled job ignores late snapshots
+    expect(
+      isStaleJobUpdate(
+        { ...base, activeJob: { ...base.activeJob, status: "cancelled" } },
+        { tabRevision: 5, jobId: "job-active" },
+      ),
+    ).toBe(true);
+  });
+
+  it("preserves immutable recognizedOriginalTrack separately from editedOriginalTrack and reports storage failure explicitly", async () => {
+    const recognized = createDerivedTimedTrack({
+      id: "gen-1",
+      origin: "generated",
+      language: "en",
+      cues: [{ id: "c1", startMs: 0, endMs: 2000, text: "Original line" }],
+    });
+    const edited = createDerivedTimedTrack({
+      id: "gen-1",
+      origin: "generated",
+      language: "en",
+      cues: [{ id: "c1", startMs: 0, endMs: 2000, text: "Edited line" }],
+    });
+    if (!recognized.ok || !edited.ok) throw new Error("track build failed");
+
+    const store = new Map<string, unknown>();
+    vi.stubGlobal("chrome", {
+      storage: {
+        session: {
+          set: vi.fn(async (obj: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(obj)) store.set(k, v);
+          }),
+          get: vi.fn(async (k: string) =>
+            store.has(k) ? { [k]: store.get(k) } : {},
+          ),
+          remove: vi.fn(async (k: string) => {
+            store.delete(k);
+          }),
+        },
+      },
+    });
+
+    const saved = await saveTabPanelState(1, {
+      ...createEmptyTabPanelState(1, 1, "https://video.example", "ko"),
+      recognizedOriginalTrack: recognized.track,
+      editedOriginalTrack: edited.track,
+      originalTrack: edited.track,
+    });
+    expect(saved.ok).toBe(true);
+    expect(saved.state.recognizedOriginalTrack?.plainText).toBe(
+      "Original line",
+    );
+    expect(saved.state.editedOriginalTrack?.plainText).toBe("Edited line");
+    expect(saved.state.originalTrack?.plainText).toBe("Edited line");
+
+    // Storage write failure must return ok: false rather than faking sync success.
+    vi.stubGlobal("chrome", {
+      storage: {
+        session: {
+          set: vi.fn(async () => {
+            throw new Error("QUOTA_BYTES exceeded");
+          }),
+        },
+      },
+    });
+    const failed = await saveTabPanelState(
+      1,
+      createEmptyTabPanelState(1, 1, "https://video.example", "ko"),
+    );
+    expect(failed.ok).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it("validates runner and field-specific extension messages strictly", () => {
+    expect(isRunnerRuntimeMessage({ type: "RUNNER_READY" })).toBe(true);
+    expect(
+      isRunnerRuntimeMessage({
+        type: "RUNNER_JOB_UPDATE",
+        tabId: 1,
+        tabRevision: 2,
+        jobId: "gen:1:abc",
+        status: "generating",
+      }),
+    ).toBe(true);
+    expect(
+      isRunnerRuntimeMessage({
+        type: "RUNNER_JOB_UPDATE",
+        tabId: 1,
+        tabRevision: 2,
+        jobId: "gen:1:abc",
+        status: "bogus",
+      }),
+    ).toBe(false);
+    expect(
+      isExtensionMessage({
+        type: "START_TAB_GENERATION",
+        tabId: 1,
+        revision: 2,
+        resourceId: "res-1",
+        sourceLanguage: "",
+        targetLanguage: "ko",
+        withTranslation: true,
+      }),
+    ).toBe(true);
+    expect(
+      isExtensionMessage({
+        type: "SET_PANEL_VISIBILITY",
+        tabId: 1,
+        revision: 2,
+        open: true,
+      }),
+    ).toBe(true);
+    expect(isPanelRuntimeMessage({ type: "PANEL_CANCEL_JOB" })).toBe(true);
   });
 });

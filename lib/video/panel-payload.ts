@@ -8,6 +8,7 @@ import {
   type FloatingPanelLanguageOption,
   type FloatingPanelPayload,
   overlayTrackLabel,
+  type PanelEmptyHintKind,
 } from "./overlay";
 import type { FloatingPanelPosition, TabPanelState } from "./panel-state";
 
@@ -28,23 +29,39 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     languageSettings: i18n("languageSettings", "Language settings"),
     translate: i18n("translateSubtitles", "Translate"),
     translating: i18n("translatingSubtitles", "Translating…"),
+    cancelJob: i18n("cancelAi", "Cancel"),
     close: i18n("closePanel", "Close subtitle panel"),
     sourceLanguage: i18n("sourceLanguage", "Source"),
     targetLanguage: i18n("targetLanguage", "Target"),
     autoLanguage: i18n("languageAuto", "Auto"),
     videoPlayer: i18n("videoPlayer", "Video"),
-    waitingSubtitles: i18n("panelWaitingSubtitles", "Waiting for subtitles…"),
+    hintDetectionOff: i18n(
+      "panelHintDetectionOff",
+      "Turn ON detection in FrilSub to find subtitles.",
+    ),
+    hintCanGenerate: i18n(
+      "panelHintCanGenerate",
+      "Open FrilSub to generate subtitles for this video.",
+    ),
+    hintUnsupportedStream: i18n(
+      "panelHintUnsupportedStream",
+      "No captions detected; this stream is unsupported for generation.",
+    ),
+    hintNoSubtitles: i18n(
+      "panelHintNoSubtitles",
+      "No subtitles detected yet. Play the video with captions enabled.",
+    ),
     notTranslatedYet: i18n(
       "panelNotTranslatedYet",
       "Not translated yet. Click Translate.",
     ),
-    openPopupToTranslate: i18n(
-      "panelOpenPopupToTranslate",
-      "Open FrilSub from the toolbar to translate locally.",
+    consentNeededInTab: i18n(
+      "panelConsentNeeded",
+      "Confirm local model download in the FrilSub tab.",
     ),
     untimedSubtitlesHint: i18n(
       "panelUntimedHint",
-      "Timing is unavailable for synchronized playback.",
+      "Timestamps are unavailable for synchronized playback.",
     ),
     generatingSubtitles: i18n("generatingSubtitles", "Generating subtitles…"),
   };
@@ -70,20 +87,35 @@ export function buildFloatingPanelLanguageOptions(
 export function buildFloatingPanelPayload(
   state: TabPanelState,
   position: FloatingPanelPosition,
+  emptyHintKind: PanelEmptyHintKind = "no_subtitles",
 ): FloatingPanelPayload {
-  const originalCues = state.originalTrack
-    ? (buildOverlayCues(state.originalTrack) ?? [])
+  const effectiveOriginal =
+    state.editedOriginalTrack ??
+    state.originalTrack ??
+    state.recognizedOriginalTrack;
+  const originalCues = effectiveOriginal
+    ? (buildOverlayCues(effectiveOriginal) ?? [])
     : [];
   const translatedCues = state.translatedTrack
     ? (buildOverlayCues(state.translatedTrack) ?? [])
     : [];
-  const trackLabel = state.originalTrack
+  const trackLabel = effectiveOriginal
     ? overlayTrackLabel(
         state.view === "translated" && state.translatedTrack
           ? state.translatedTrack
-          : state.originalTrack,
+          : effectiveOriginal,
       )
     : "FrilSub";
+
+  const errorKey =
+    state.activeJob?.status === "error"
+      ? state.activeJob.errorKey
+      : state.translationStatus.state === "error"
+        ? state.translationStatus.errorKey
+        : state.generationStatus.state === "error"
+          ? state.generationStatus.errorKey
+          : undefined;
+  const errorMessage = errorKey ? i18n(errorKey, errorKey) : undefined;
 
   return {
     origin: state.pageOrigin,
@@ -99,9 +131,10 @@ export function buildFloatingPanelPayload(
     view: state.view,
     originalCues,
     translatedCues,
-    hasOriginalTrack: Boolean(state.originalTrack),
+    hasOriginalTrack: Boolean(effectiveOriginal),
     hasOriginalTiming: originalCues.length > 0,
     hasTranslatedTrack: Boolean(state.translatedTrack),
+    emptyHintKind,
     trackLabel,
     sourceLanguage: state.sourceLanguage,
     detectedSourceLanguage: state.detectedSourceLanguage,
@@ -113,6 +146,7 @@ export function buildFloatingPanelPayload(
     ]),
     translationStatus: state.translationStatus,
     generationStatus: state.generationStatus,
+    ...(errorMessage ? { errorMessage } : {}),
     position,
     labels: buildFloatingPanelLabels(),
   };

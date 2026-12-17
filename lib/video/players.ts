@@ -5,6 +5,7 @@ export type VideoSourceKind = "direct" | "mse-blob" | "none" | "other";
 export interface VideoPlayer {
   id: string;
   duration: number | null;
+  currentTimeMs?: number;
   width: number;
   height: number;
   paused: boolean;
@@ -17,6 +18,43 @@ export interface VideoPlayer {
   srcHash?: string;
   /** Sanitized origin + pathname without query parameters or fragments. */
   srcCanonicalPath?: string;
+}
+
+export interface DiscoveredTrackElement {
+  readonly playerId: string;
+  readonly src: string;
+  readonly label: string;
+  readonly srclang: string;
+  readonly isDefault: boolean;
+}
+
+export interface DiscoveredNativeCue {
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly text: string;
+}
+
+export interface DiscoveredNativeSubtitleTrack {
+  readonly id: string;
+  readonly playerId: string;
+  readonly documentId: string;
+  readonly label: string;
+  readonly language: string;
+  readonly cues: readonly DiscoveredNativeCue[];
+}
+
+export interface DiscoveredDirectVideoMedia {
+  readonly playerId: string;
+  readonly url: string;
+}
+
+export interface DiscoveredPageMedia {
+  readonly documentId: string;
+  readonly players: readonly VideoPlayer[];
+  readonly trackElements: readonly DiscoveredTrackElement[];
+  readonly nativeTracks: readonly DiscoveredNativeSubtitleTrack[];
+  readonly directVideoMedia: readonly DiscoveredDirectVideoMedia[];
+  readonly resourceUrls: readonly string[];
 }
 
 interface PlayerRegistry {
@@ -65,9 +103,11 @@ export function selectPreferredVideoPlayer(
   return best;
 }
 
-// Serialized by Chrome; keep this function self-contained and in the isolated world.
-export function discoverVideoPlayers(expectedOrigin: string): VideoPlayer[] {
-  if (location.origin !== expectedOrigin) return [];
+// Serialized by Chrome; keep this function 100% self-contained in the isolated world.
+export function discoverPageMediaInDocument(
+  expectedOrigin: string,
+): DiscoveredPageMedia | null {
+  if (location.origin !== expectedOrigin) return null;
   const scope = globalThis as typeof globalThis & {
     __frilsubPlayers?: PlayerRegistry;
   };
@@ -97,77 +137,192 @@ export function discoverVideoPlayers(expectedOrigin: string): VideoPlayer[] {
   const vw = window.innerWidth || document.documentElement.clientWidth || 0;
   const vh = window.innerHeight || document.documentElement.clientHeight || 0;
 
-  return Array.from(document.querySelectorAll("video"))
-    .slice(0, 100)
-    .map((video) => {
-      let id = registry.ids.get(video);
-      if (!id) {
-        id = `${registry.documentId}:${++registry.nextId}`;
-        registry.ids.set(video, id);
-      }
-      const rect = video.getBoundingClientRect();
-      const style = window.getComputedStyle(video);
-      const interW = Math.max(
-        0,
-        Math.min(rect.right, vw) - Math.max(rect.left, 0),
-      );
-      const interH = Math.max(
-        0,
-        Math.min(rect.bottom, vh) - Math.max(rect.top, 0),
-      );
-      const visibleArea = Math.round(interW * interH);
-      const visible =
-        rect.width > 0 &&
-        rect.height > 0 &&
-        style.display !== "none" &&
-        style.visibility !== "hidden" &&
-        Number.parseFloat(style.opacity || "1") > 0;
+  const players: VideoPlayer[] = [];
+  const trackElements: DiscoveredTrackElement[] = [];
+  const nativeTracks: DiscoveredNativeSubtitleTrack[] = [];
+  const directVideoMedia: DiscoveredDirectVideoMedia[] = [];
 
-      const rawSrc = (video.currentSrc || video.src || "").trim();
-      let srcKind: VideoSourceKind = "none";
-      let srcHash: string | undefined;
-      let srcCanonicalPath: string | undefined;
-      if (rawSrc.startsWith("blob:")) {
-        srcKind = "mse-blob";
-      } else if (
-        rawSrc.startsWith("http://") ||
-        rawSrc.startsWith("https://")
-      ) {
-        srcKind = "direct";
-        try {
-          const parsed = new URL(rawSrc);
-          srcHash = hashUrl(parsed.href);
-          srcCanonicalPath = `${parsed.origin}${parsed.pathname}`;
-        } catch {
-          srcKind = "other";
-        }
-      } else if (rawSrc) {
+  const videos = Array.from(document.querySelectorAll("video")).slice(0, 100);
+  for (const video of videos) {
+    let id = registry.ids.get(video);
+    if (!id) {
+      id = `${registry.documentId}:${++registry.nextId}`;
+      registry.ids.set(video, id);
+    }
+    const rect = video.getBoundingClientRect();
+    const style = window.getComputedStyle(video);
+    const interW = Math.max(
+      0,
+      Math.min(rect.right, vw) - Math.max(rect.left, 0),
+    );
+    const interH = Math.max(
+      0,
+      Math.min(rect.bottom, vh) - Math.max(rect.top, 0),
+    );
+    const visibleArea = Math.round(interW * interH);
+    const visible =
+      rect.width > 0 &&
+      rect.height > 0 &&
+      style.display !== "none" &&
+      style.visibility !== "hidden" &&
+      Number.parseFloat(style.opacity || "1") > 0;
+
+    const rawSrc = (video.currentSrc || video.src || "").trim();
+    let srcKind: VideoSourceKind = "none";
+    let srcHash: string | undefined;
+    let srcCanonicalPath: string | undefined;
+    if (rawSrc.startsWith("blob:")) {
+      srcKind = "mse-blob";
+    } else if (rawSrc.startsWith("http://") || rawSrc.startsWith("https://")) {
+      srcKind = "direct";
+      try {
+        const parsed = new URL(rawSrc);
+        srcHash = hashUrl(parsed.href);
+        srcCanonicalPath = `${parsed.origin}${parsed.pathname}`;
+        directVideoMedia.push({ playerId: id, url: parsed.href });
+      } catch {
         srcKind = "other";
       }
+    } else if (rawSrc) {
+      srcKind = "other";
+    }
 
-      const isLive = video.duration === Number.POSITIVE_INFINITY;
-      const drmProtected = Boolean(
-        (video as HTMLVideoElement & { mediaKeys?: unknown }).mediaKeys,
-      );
+    const isLive = video.duration === Number.POSITIVE_INFINITY;
+    const drmProtected = Boolean(
+      (video as HTMLVideoElement & { mediaKeys?: unknown }).mediaKeys,
+    );
 
-      return {
-        id,
-        duration:
-          Number.isFinite(video.duration) && video.duration > 0
-            ? video.duration
-            : null,
-        width: video.videoWidth || Math.round(rect.width),
-        height: video.videoHeight || Math.round(rect.height),
-        paused: video.paused,
-        visible,
-        visibleArea,
-        isLive,
-        drmProtected,
-        srcKind,
-        ...(srcHash ? { srcHash } : {}),
-        ...(srcCanonicalPath ? { srcCanonicalPath } : {}),
-      };
+    players.push({
+      id,
+      duration:
+        Number.isFinite(video.duration) && video.duration > 0
+          ? video.duration
+          : null,
+      currentTimeMs:
+        Number.isFinite(video.currentTime) && video.currentTime >= 0
+          ? Math.round(video.currentTime * 1000)
+          : 0,
+      width: video.videoWidth || Math.round(rect.width),
+      height: video.videoHeight || Math.round(rect.height),
+      paused: video.paused,
+      visible,
+      visibleArea,
+      isLive,
+      drmProtected,
+      srcKind,
+      ...(srcHash ? { srcHash } : {}),
+      ...(srcCanonicalPath ? { srcCanonicalPath } : {}),
     });
+
+    // Inspect HTML <track> elements associated with this video.
+    const tracks = Array.from(video.querySelectorAll("track")).slice(0, 30);
+    for (const trackEl of tracks) {
+      const kind = (trackEl.kind || "").toLowerCase();
+      if (kind && kind !== "subtitles" && kind !== "captions") continue;
+      const src = (trackEl.src || "").trim();
+      if (!src.startsWith("http://") && !src.startsWith("https://")) continue;
+      trackElements.push({
+        playerId: id,
+        src,
+        label: (trackEl.label || "").trim().slice(0, 80),
+        srclang: (trackEl.srclang || "").trim().slice(0, 32),
+        isDefault: Boolean(trackEl.default),
+      });
+    }
+
+    // Inspect already-loaded native HTMLVideoElement textTracks cues (skip FrilSub's own fallback tracks).
+    if (video.textTracks && video.textTracks.length > 0) {
+      for (
+        let tIdx = 0;
+        tIdx < Math.min(video.textTracks.length, 20);
+        tIdx += 1
+      ) {
+        const textTrack = video.textTracks[tIdx];
+        if (!textTrack) continue;
+        if (textTrack.kind !== "subtitles" && textTrack.kind !== "captions") {
+          continue;
+        }
+        if ((textTrack.label || "").startsWith("FrilSub")) continue;
+        const cueList = textTrack.cues;
+        if (!cueList || cueList.length === 0) continue;
+        const extracted: DiscoveredNativeCue[] = [];
+        let totalChars = 0;
+        const limit = Math.min(cueList.length, 5_000);
+        for (let cIdx = 0; cIdx < limit; cIdx += 1) {
+          const cue = cueList[cIdx] as TextTrackCue & { text?: string };
+          if (!cue || typeof cue.text !== "string") continue;
+          const clean = cue.text.replace(/<[^>]+>/g, "").trim();
+          if (!clean) continue;
+          const startMs = Math.max(0, Math.round(cue.startTime * 1000));
+          const endMs = Math.max(startMs + 1, Math.round(cue.endTime * 1000));
+          if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs)) {
+            continue;
+          }
+          totalChars += clean.length;
+          if (totalChars > 120_000) break;
+          extracted.push({ startMs, endMs, text: clean });
+        }
+        if (extracted.length > 0) {
+          nativeTracks.push({
+            id: `native:${id}:${tIdx}:${hashUrl(`${textTrack.label}|${textTrack.language}|${extracted.length}`)}`,
+            playerId: id,
+            documentId: registry.documentId,
+            label: (
+              textTrack.label ||
+              textTrack.language ||
+              `Track ${tIdx + 1}`
+            )
+              .trim()
+              .slice(0, 80),
+            language: (textTrack.language || "").trim().slice(0, 32),
+            cues: extracted,
+          });
+        }
+      }
+    }
+  }
+
+  // Recover already-loaded HTTP(S) resource URLs from PerformanceResourceTiming
+  // so captions and direct media loaded before FrilSub activation are discoverable
+  // without requiring a page reload.
+  const seenUrls = new Set<string>();
+  const resourceUrls: string[] = [];
+  try {
+    const entries = performance.getEntriesByType("resource");
+    for (
+      let i = Math.max(0, entries.length - 300);
+      i < entries.length;
+      i += 1
+    ) {
+      const name = entries[i]?.name;
+      if (
+        typeof name === "string" &&
+        name.length <= 8192 &&
+        (name.startsWith("http://") || name.startsWith("https://")) &&
+        !seenUrls.has(name)
+      ) {
+        seenUrls.add(name);
+        resourceUrls.push(name);
+      }
+    }
+  } catch {
+    // Performance API unavailable.
+  }
+
+  return {
+    documentId: registry.documentId,
+    players,
+    trackElements,
+    nativeTracks,
+    directVideoMedia,
+    resourceUrls,
+  };
+}
+
+// Serialized by Chrome; backward-compatible player-only discovery helper.
+export function discoverVideoPlayers(expectedOrigin: string): VideoPlayer[] {
+  const media = discoverPageMediaInDocument(expectedOrigin);
+  return media ? [...media.players] : [];
 }
 
 export async function assertPlayerAccess(
@@ -202,18 +357,26 @@ export async function assertPlayerAccess(
   }
 }
 
+export async function findPageMedia(
+  tabId: number,
+  origin: string,
+): Promise<DiscoveredPageMedia | null> {
+  await assertPlayerAccess(tabId, origin);
+  const result = await chrome.scripting.executeScript({
+    target: { tabId, frameIds: [0] },
+    func: discoverPageMediaInDocument,
+    args: [origin],
+  });
+  await assertPlayerAccess(tabId, origin);
+  return result[0]?.result ?? null;
+}
+
 export async function findVideoPlayers(
   tabId: number,
   origin: string,
 ): Promise<VideoPlayer[]> {
-  await assertPlayerAccess(tabId, origin);
-  const result = await chrome.scripting.executeScript({
-    target: { tabId, frameIds: [0] },
-    func: discoverVideoPlayers,
-    args: [origin],
-  });
-  await assertPlayerAccess(tabId, origin);
-  return result[0]?.result ?? [];
+  const media = await findPageMedia(tabId, origin);
+  return media ? [...media.players] : [];
 }
 
 // Serialized by Chrome; seeks an already-discovered video to inspect cue timing.

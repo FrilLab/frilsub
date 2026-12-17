@@ -637,5 +637,32 @@
   },
   "panelUntimedHint": {
     "message": "同期再生に必要なタイムスタンプがありません。"
+  },
+  "mediaSelectPlaceholder": {
+    "message": "検出されたメディアソースを選択…"
+  },
+  "panelHintDetectionOff": {
+    "message": "字幕を検出するには FrilSub で検出をオンにしてください。"
+  },
+  "panelHintCanGenerate": {
+    "message": "この動画の字幕を生成するには FrilSub を開いてください。"
+  },
+  "panelHintUnsupportedStream": {
+    "message": "字幕が検出されず、このストリームはローカル生成に非対応です。"
+  },
+  "panelHintNoSubtitles": {
+    "message": "字幕が検出されていません。字幕を有効にして動画を再生してください。"
+  },
+  "panelConsentNeeded": {
+    "message": "FrilSub タブでローカルモデルのダウンロードを承認してください。"
+  },
+  "runnerActiveSubtitle": {
+    "message": "ローカルで字幕を処理しています。動画タブに戻っても処理は継続されます。"
+  },
+  "runnerIdleSubtitle": {
+    "message": "実行中のローカル字幕タスクはありません。"
+  },
+  "translationUnsupportedBrowser": {
+    "message": "このブラウザではローカル Chrome 翻訳はサポートされていません。"
   }
 }

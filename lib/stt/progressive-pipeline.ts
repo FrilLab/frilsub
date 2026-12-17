@@ -124,6 +124,10 @@ export interface ProgressiveSubtitleJobOptions {
   readonly sourceLanguage?: string;
   /** Required when `mode === "generate-and-translate"`. */
   readonly targetLanguage?: string;
+  /** Resolves the effective target after STT identifies an automatic source language. */
+  readonly resolveTargetLanguage?: (
+    sourceLanguage: string,
+  ) => string | Promise<string>;
   readonly engine?: LocalSttEngine;
   readonly chunking?: ChunkingOptions;
   readonly skipSilenceChunks?: boolean;
@@ -463,7 +467,7 @@ export async function runProgressiveSubtitleJob(
     : "idle";
   let pendingTranslationPlan: TranslationRoutePlan | undefined;
   let translationErrorCode: string | undefined;
-  const normalizedTarget = options.targetLanguage
+  let normalizedTarget = options.targetLanguage
     ? (normalizeTranslationLanguageTag(options.targetLanguage) ??
       options.targetLanguage)
     : undefined;
@@ -1021,6 +1025,15 @@ export async function runProgressiveSubtitleJob(
         ? windowedSource.meta.sampleRate
         : audio.sampleRate;
       try {
+        if (probe.length === 0) {
+          return {
+            ok: false,
+            status: "empty",
+            errorCode: "stt_no_speech",
+            message: "No spoken audio was found to transcribe.",
+            elapsedMs: Math.max(0, now() - startTime),
+          };
+        }
         languageDetection = await session.detectLanguage(
           { samples: probe, sampleRate: probeSampleRate },
           options.signal ? { signal: options.signal } : undefined,
@@ -1063,6 +1076,22 @@ export async function runProgressiveSubtitleJob(
         };
       }
       outputLanguage = languageDetection.language;
+    }
+
+    if (translationEnabled && outputLanguage && options.resolveTargetLanguage) {
+      const resolvedTarget =
+        await options.resolveTargetLanguage(outputLanguage);
+      if (options.signal?.aborted) {
+        return {
+          ok: false,
+          status: "cancelled",
+          errorCode: "stt_cancelled",
+          message: "Progressive subtitle job was cancelled.",
+          elapsedMs: Math.max(0, now() - startTime),
+        };
+      }
+      normalizedTarget =
+        normalizeTranslationLanguageTag(resolvedTarget) ?? resolvedTarget;
     }
 
     // Prepare single reusable Chrome Translator session(s) once source language is known.

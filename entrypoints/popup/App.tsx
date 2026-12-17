@@ -557,7 +557,13 @@ export default function App() {
       const nextRev = response.tabRevision ?? 0;
       let reconciledPanel: TabPanelState | null = response.panelState ?? null;
       if (reconciledPanel?.panelOpen) {
-        const live = await getFloatingPanelStatus(id);
+        const selectedPlayer = reconciledPanel.players.find(
+          (player) => player.id === reconciledPanel?.selectedPlayerId,
+        );
+        const live = await getFloatingPanelStatus(
+          id,
+          selectedPlayer?.frameId ?? 0,
+        );
         if (
           requestId !== refreshRequestId.current ||
           revision !== accessRevision.current
@@ -800,7 +806,7 @@ export default function App() {
     setPanelPending(true);
     try {
       if (panelOpen) {
-        await stopVideoOverlay(tabId);
+        await stopVideoOverlay(tabId, selectedPlayer?.frameId ?? 0);
         const res = (await chrome.runtime.sendMessage({
           type: "SET_PANEL_VISIBILITY",
           tabId,

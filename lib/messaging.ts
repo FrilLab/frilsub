@@ -269,6 +269,18 @@ export function isRunnerRuntimeMessage(
   if (message.type === "RUNNER_READY" || message.type === "RUNNER_IDLE_CLOSE") {
     return true;
   }
+  if (message.type === "RUNNER_RESOLVE_TARGET_LANGUAGE") {
+    return (
+      typeof message.tabId === "number" &&
+      Number.isSafeInteger(message.tabId) &&
+      message.tabId >= 0 &&
+      validRevision(message.tabRevision) &&
+      validId(message.jobId) &&
+      typeof message.sourceLanguage === "string" &&
+      message.sourceLanguage.length > 0 &&
+      message.sourceLanguage.length <= 32
+    );
+  }
   if (message.type === "RUNNER_JOB_UPDATE") {
     return (
       typeof message.tabId === "number" &&

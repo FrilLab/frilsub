@@ -221,6 +221,13 @@ export type RunnerRuntimeMessage =
   | { type: "RUNNER_READY" }
   | { type: "RUNNER_IDLE_CLOSE" }
   | {
+      type: "RUNNER_RESOLVE_TARGET_LANGUAGE";
+      tabId: number;
+      tabRevision: number;
+      jobId: string;
+      sourceLanguage: string;
+    }
+  | {
       type: "RUNNER_JOB_UPDATE";
       tabId: number;
       tabRevision: number;

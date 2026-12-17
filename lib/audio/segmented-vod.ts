@@ -15,6 +15,7 @@ import {
 import {
   DEFAULT_WINDOW_DURATION_MS,
   type DecodedAudioWindow,
+  readSpokenProbeSamples,
   type WindowDescriptor,
   type WindowedAudioSource,
 } from "./windowed-decoder";
@@ -305,13 +306,42 @@ function extractXmlTagBlocks(xml: string, tagName: string): string[] {
   return xml.match(re) ?? [];
 }
 
-function extractFirstInnerText(
-  xml: string,
-  tagName: string,
+function extractDirectChildText(
+  parentBlock: string,
+  childTag: string,
 ): string | undefined {
-  const re = new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)<\\/${tagName}>`, "i");
-  const m = re.exec(xml);
-  return m?.[1]?.trim();
+  const openEnd = parentBlock.indexOf(">") + 1;
+  const closeStart = parentBlock.lastIndexOf("</");
+  if (openEnd <= 0 || closeStart < openEnd) return undefined;
+  const body = parentBlock.slice(openEnd, closeStart);
+  const token = /<\/?([A-Za-z_][\w:.-]*)\b[^>]*>/g;
+  const targetName = childTag.toLowerCase();
+  let depth = 0;
+  let match: RegExpExecArray | null = token.exec(body);
+  while (match) {
+    const rawTag = match[1] ?? "";
+    const localName = (rawTag.split(":").at(-1) ?? rawTag).toLowerCase();
+    const tagText = match[0] ?? "";
+    const isClosing = tagText.startsWith("</");
+    const isSelfClosing = /\/\s*>$/.test(tagText);
+    if (isClosing) {
+      depth = Math.max(0, depth - 1);
+    } else {
+      if (depth === 0 && localName === targetName) {
+        if (isSelfClosing) return undefined;
+        const rest = body.slice(token.lastIndex);
+        const escapedName = rawTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const closingTag = new RegExp(`<\\/${escapedName}\\s*>`, "i");
+        const closingMatch = closingTag.exec(rest);
+        return closingMatch
+          ? rest.slice(0, closingMatch.index).trim()
+          : undefined;
+      }
+      if (!isSelfClosing) depth += 1;
+    }
+    match = token.exec(body);
+  }
+  return undefined;
 }
 
 function applyDashTemplate(
@@ -367,12 +397,38 @@ export function parseDashManifest(
   const mpdDurationMs = parseIso8601DurationMs(
     getXmlAttr(mpdOpen, "mediaPresentationDuration"),
   );
-  const topBaseText = extractFirstInnerText(xmlText, "BaseURL");
-  const baseUrl = topBaseText
+  const mpdBlock = extractXmlTagBlocks(xmlText, "MPD")[0] ?? xmlText;
+  const topBaseText = extractDirectChildText(mpdBlock, "BaseURL");
+  const mpdBaseUrl = topBaseText
     ? (resolveHttpUrl(topBaseText, manifestUrl) ?? manifestUrl)
     : manifestUrl;
 
-  const adaptationSets = extractXmlTagBlocks(xmlText, "AdaptationSet");
+  const periodBlocks = extractXmlTagBlocks(mpdBlock, "Period");
+  const periodBlock = periodBlocks[0] ?? "";
+  const periodOpen = /<Period\b[^>]*>/i.exec(periodBlock)?.[0] ?? "";
+  const periodStartMs = parseIso8601DurationMs(getXmlAttr(periodOpen, "start"));
+  const nextPeriodOpen = /<Period\b[^>]*>/i.exec(periodBlocks[1] ?? "")?.[0];
+  const nextPeriodStartMs = parseIso8601DurationMs(
+    getXmlAttr(nextPeriodOpen ?? "", "start"),
+  );
+  const declaredPeriodDurationMs = parseIso8601DurationMs(
+    getXmlAttr(periodOpen, "duration"),
+  );
+  const inferredPeriodDurationMs =
+    nextPeriodStartMs > periodStartMs
+      ? nextPeriodStartMs - periodStartMs
+      : periodBlocks.length === 1 && mpdDurationMs > periodStartMs
+        ? mpdDurationMs - periodStartMs
+        : 0;
+  const periodDurationMs = declaredPeriodDurationMs || inferredPeriodDurationMs;
+  const periodBaseText = periodBlock
+    ? extractDirectChildText(periodBlock, "BaseURL")
+    : undefined;
+  const periodBaseUrl = periodBaseText
+    ? (resolveHttpUrl(periodBaseText, mpdBaseUrl) ?? mpdBaseUrl)
+    : mpdBaseUrl;
+  const setContainer = periodBlock || mpdBlock;
+  const adaptationSets = extractXmlTagBlocks(setContainer, "AdaptationSet");
   const audioSet = adaptationSets.find((block) => {
     const open = /<AdaptationSet\b[^>]*>/i.exec(block)?.[0] ?? "";
     const mime = (getXmlAttr(open, "mimeType") ?? "").toLowerCase();
@@ -394,6 +450,10 @@ export function parseDashManifest(
 
   const setOpen = /<AdaptationSet\b[^>]*>/i.exec(audioSet)?.[0] ?? "";
   const setMime = getXmlAttr(setOpen, "mimeType") ?? "";
+  const setBaseText = extractDirectChildText(audioSet, "BaseURL");
+  const setBaseUrl = setBaseText
+    ? (resolveHttpUrl(setBaseText, periodBaseUrl) ?? periodBaseUrl)
+    : periodBaseUrl;
   const reps = extractXmlTagBlocks(audioSet, "Representation");
   // Choose lowest-bandwidth representation for fast, low-memory audio extraction.
   let chosenRep = reps[0] ?? "";
@@ -410,10 +470,10 @@ export function parseDashManifest(
   const repOpen = /<Representation\b[^>]*>/i.exec(chosenRep)?.[0] ?? "";
   const repId = getXmlAttr(repOpen, "id") ?? "audio";
   const repMime = getXmlAttr(repOpen, "mimeType") ?? setMime;
-  const repBaseText = extractFirstInnerText(chosenRep, "BaseURL");
+  const repBaseText = extractDirectChildText(chosenRep, "BaseURL");
   const effectiveBase = repBaseText
-    ? (resolveHttpUrl(repBaseText, baseUrl) ?? baseUrl)
-    : baseUrl;
+    ? (resolveHttpUrl(repBaseText, setBaseUrl) ?? setBaseUrl)
+    : setBaseUrl;
 
   const segTemplateBlock =
     extractXmlTagBlocks(chosenRep, "SegmentTemplate")[0] ??
@@ -456,17 +516,72 @@ export function parseDashManifest(
         const sNodes = extractXmlTagBlocks(timelineBlock, "S");
         let curTicks = 0;
         let segNum = startNumber;
-        for (const sNode of sNodes) {
+        let invalidTimeline = false;
+        let exceededSegmentLimit = false;
+        for (let nodeIndex = 0; nodeIndex < sNodes.length; nodeIndex += 1) {
+          const sNode = sNodes[nodeIndex];
+          if (!sNode) continue;
           const tAttr = getXmlAttr(sNode, "t");
           const dAttr = getXmlAttr(sNode, "d");
           const rAttr = getXmlAttr(sNode, "r");
           if (tAttr !== undefined) curTicks = Number(tAttr);
           const dTicks = Number(dAttr ?? "0");
-          const repeat = Math.max(0, Number(rAttr ?? "0"));
-          if (!Number.isFinite(dTicks) || dTicks <= 0) continue;
-          for (let r = 0; r <= repeat; r += 1) {
+          const repeat = Number(rAttr ?? "0");
+          if (
+            !Number.isFinite(dTicks) ||
+            dTicks <= 0 ||
+            !Number.isFinite(curTicks) ||
+            !Number.isInteger(repeat) ||
+            repeat < -1
+          ) {
+            invalidTimeline = true;
+            break;
+          }
+
+          let boundaryTicks: number | null = null;
+          let repeatCount = repeat;
+          if (repeat === -1) {
+            const nextExplicitStart = sNodes
+              .slice(nodeIndex + 1)
+              .map((nextNode) => getXmlAttr(nextNode, "t"))
+              .find((value) => value !== undefined);
+            boundaryTicks = nextExplicitStart
+              ? Number(nextExplicitStart)
+              : periodDurationMs > 0
+                ? Math.round((periodDurationMs * timescale) / 1000)
+                : null;
+            if (
+              boundaryTicks === null ||
+              !Number.isFinite(boundaryTicks) ||
+              boundaryTicks <= curTicks
+            ) {
+              invalidTimeline = true;
+              break;
+            }
+            repeatCount = Math.max(
+              0,
+              Math.ceil((boundaryTicks - curTicks) / dTicks) - 1,
+            );
+          }
+
+          if (segments.length + repeatCount + 1 > MAX_SEGMENTS) {
+            exceededSegmentLimit = true;
+            break;
+          }
+
+          for (let r = 0; r <= repeatCount; r += 1) {
             const startMs = Math.round((curTicks / timescale) * 1000);
-            const durMs = Math.round((dTicks / timescale) * 1000);
+            const endTicks =
+              boundaryTicks === null
+                ? curTicks + dTicks
+                : Math.min(curTicks + dTicks, boundaryTicks);
+            const durMs = Math.round(
+              ((endTicks - curTicks) / timescale) * 1000,
+            );
+            if (durMs <= 0) {
+              invalidTimeline = true;
+              break;
+            }
             const segUrl = resolveHttpUrl(
               applyDashTemplate(mediaTmpl, {
                 repId,
@@ -486,10 +601,25 @@ export function parseDashManifest(
             }
             curTicks += dTicks;
             segNum += 1;
-            totalDurationMs = startMs + durMs;
-            if (segments.length >= MAX_SEGMENTS) break;
+            totalDurationMs = Math.max(totalDurationMs, startMs + durMs);
           }
-          if (segments.length >= MAX_SEGMENTS) break;
+          if (invalidTimeline || exceededSegmentLimit) break;
+        }
+        if (invalidTimeline) {
+          return {
+            ok: false,
+            errorKey: "audioUnsupportedStream",
+            reason:
+              "DASH SegmentTimeline repeat cannot be bounded to the static period.",
+          };
+        }
+        if (exceededSegmentLimit) {
+          return {
+            ok: false,
+            errorKey: "audioTooLong",
+            reason:
+              "DASH SegmentTimeline exceeds the segment processing limit.",
+          };
         }
       } else {
         const durationTicks = Number(getXmlAttr(tmplOpen, "duration") ?? "0");
@@ -596,9 +726,11 @@ async function fetchBoundedBytes(
     readonly maxBytes: number;
     readonly byteRange?: { readonly start: number; readonly end: number };
     readonly fetchImpl?: typeof fetch;
+    readonly authorizeUrl: (url: string) => Promise<boolean>;
   },
 ): Promise<Uint8Array> {
   if (!webOrigin(url)) throw new Error("invalidUrl");
+  if (!(await options.authorizeUrl(url))) throw new Error("permissionDenied");
   const controller = new AbortController();
   let timedOut = false;
   const onAbort = () => controller.abort();
@@ -727,7 +859,8 @@ export function createSegmentedVodWindowedSource(
     readonly adapter?: BrowserDecodeAdapter;
     readonly fetchImpl?: typeof fetch;
     readonly signal?: AbortSignal;
-  } = {},
+    readonly authorizeUrl: (url: string) => Promise<boolean>;
+  },
 ): WindowedAudioSource {
   const targetRate = options.targetSampleRate ?? DEFAULT_TARGET_SAMPLE_RATE;
   const silenceThresholdRms =
@@ -750,6 +883,7 @@ export function createSegmentedVodWindowedSource(
       ...(options.signal ? { signal: options.signal } : {}),
       ...(plan.initByteRange ? { byteRange: plan.initByteRange } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      authorizeUrl: options.authorizeUrl,
     });
     cumulativeBytesFetched += fetched.byteLength;
     initBytes = fetched;
@@ -773,6 +907,7 @@ export function createSegmentedVodWindowedSource(
           ...(options.signal ? { signal: options.signal } : {}),
           ...(seg.byteRange ? { byteRange: seg.byteRange } : {}),
           ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+          authorizeUrl: options.authorizeUrl,
         });
         cumulativeBytesFetched += bytes.byteLength;
         segBuffers.push(bytes);
@@ -863,14 +998,30 @@ export function createSegmentedVodWindowedSource(
       };
     },
     async readProbeSamples(maxSeconds = 30): Promise<Float32Array> {
-      const firstGroup = groups[0];
-      if (!firstGroup) return new Float32Array(0);
-      const samples = await decodeSingleWindow(firstGroup);
-      const maxSamples = Math.max(1, Math.round(targetRate * maxSeconds));
-      if (samples.length <= maxSamples) return samples;
-      const trimmed = samples.slice(0, maxSamples);
-      samples.fill(0);
-      return trimmed;
+      return readSpokenProbeSamples(
+        windows,
+        async (index) => {
+          const group = groups[index];
+          if (!group)
+            throw new RangeError(`VOD window index out of bounds: ${index}`);
+          const samples = await decodeSingleWindow(group);
+          const rms = computeRms(samples);
+          return {
+            ...group.descriptor,
+            samples,
+            sampleRate: targetRate,
+            rms,
+            isSilence: rms < silenceThresholdRms,
+            ownsSamples: true,
+          };
+        },
+        (window) => {
+          if (window.ownsSamples) window.samples.fill(0);
+        },
+        targetRate,
+        Math.max(1, maxSeconds),
+        silenceThresholdRms,
+      );
     },
     releaseWindow(win: DecodedAudioWindow): void {
       if (!win.ownsSamples) return;
@@ -913,13 +1064,15 @@ export async function loadSegmentedVodWindowedSource(
     readonly signal?: AbortSignal;
     readonly adapter?: BrowserDecodeAdapter;
     readonly fetchImpl?: typeof fetch;
-  } = {},
+    readonly authorizeUrl: (url: string) => Promise<boolean>;
+  },
 ): Promise<WindowedAudioSource> {
   const decoder = new TextDecoder();
   const rawBytes = await fetchBoundedBytes(manifestUrl, {
     maxBytes: MAX_MANIFEST_BYTES,
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    authorizeUrl: options.authorizeUrl,
   });
   const text = decoder.decode(rawBytes);
 
@@ -933,6 +1086,7 @@ export async function loadSegmentedVodWindowedSource(
       maxBytes: MAX_MANIFEST_BYTES,
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      authorizeUrl: options.authorizeUrl,
     });
     parsed = parseHlsManifest(decoder.decode(mediaBytes), parsed.variantUrl);
   }

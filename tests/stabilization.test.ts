@@ -345,6 +345,30 @@ describe("incremental playback-prioritized translation and caching", () => {
 });
 
 describe("generated subtitle translation consent, windowed decoding, and progress", () => {
+  it("finds spoken probe samples after a long silent introduction", async () => {
+    const fixture = createSyntheticToneFixture({
+      durationSec: 60,
+      segments: [
+        { startSec: 42, endSec: 50, frequencyHz: 440, amplitude: 0.25 },
+      ],
+    });
+    const source = createWavWindowedAudioSource(fixture.wavBuffer, {
+      id: "audio-late-speech",
+      sourceType: "detected-resource",
+      name: "late-speech.wav",
+      format: "wav",
+      kind: "standalone",
+      timelineOffsetMs: 0,
+    });
+    if (!source) throw new Error("expected windowed WAV source");
+
+    const probe = await source.readProbeSamples(4);
+    expect(probe.length).toBeGreaterThan(0);
+    expect(probe.some((sample) => Math.abs(sample) > 0.1)).toBe(true);
+    probe.fill(0);
+    source.releaseAll();
+  });
+
   it("exposes download_required truthfully when generated subtitle translation model needs download", async () => {
     const fixture = createSyntheticToneFixture({
       durationSec: 30,

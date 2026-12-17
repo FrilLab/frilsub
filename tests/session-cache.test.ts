@@ -5,6 +5,7 @@ import {
   clearTabGeneratedTranscripts,
   computeAudioFingerprint,
   computeTrackContentRevision,
+  createAudioFingerprintBuilder,
   findMatchingCachedTranslation,
   findMatchingGeneratedCache,
   type GeneratedCacheIdentity,
@@ -114,6 +115,14 @@ describe("Session-scoped generated subtitle and translation caching (#110)", () 
     const fpA = computeAudioFingerprint(audioA);
     expect(fpA).toBeTruthy();
 
+    const windowedBuilder = createAudioFingerprintBuilder(audioA);
+    if (!windowedBuilder) throw new Error("expected fingerprint builder");
+    const split = Math.floor(audioA.samples.length / 3);
+    windowedBuilder.update(audioA.samples.subarray(0, split));
+    windowedBuilder.update(audioA.samples.subarray(split, split * 2));
+    windowedBuilder.update(audioA.samples.subarray(split * 2));
+    expect(windowedBuilder.finish()).toBe(fpA);
+
     // Missing samples cannot establish safe identity -> null (skip reuse).
     expect(
       computeAudioFingerprint(makeAudio({ samples: new Float32Array(0) })),
@@ -127,6 +136,16 @@ describe("Session-scoped generated subtitle and translation caching (#110)", () 
       makeAudio({ samples: modifiedSamples }),
     );
     expect(fpB).not.toBe(fpA);
+
+    const changedTail = new Float32Array(audioA.samples);
+    changedTail[changedTail.length - 1] =
+      (changedTail[changedTail.length - 1] ?? 0) + 0.0001;
+    const tailBuilder = createAudioFingerprintBuilder(audioA);
+    if (!tailBuilder) throw new Error("expected fingerprint builder");
+    const tailSplit = Math.floor(changedTail.length / 2);
+    tailBuilder.update(changedTail.subarray(0, tailSplit));
+    tailBuilder.update(changedTail.subarray(tailSplit));
+    expect(tailBuilder.finish()).not.toBe(fpA);
 
     const track = makeTimedTrack("gen-es-1", "Hola mundo", "es");
     const identity: GeneratedCacheIdentity = {

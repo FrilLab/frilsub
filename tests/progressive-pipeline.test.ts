@@ -162,6 +162,83 @@ describe("Progressive subtitle generation and translation pipeline (#109)", () =
     }
   });
 
+  it("resolves the automatic target after speech-language detection before preparing translation", async () => {
+    const detectedTargets: string[] = [];
+    const translatorPairs: Array<{
+      sourceLanguage: string;
+      targetLanguage: string;
+    }> = [];
+    const engine: LocalSttEngine = {
+      id: "test-target-resolution",
+      checkAvailability: async () => ({
+        engineId: "test-target-resolution",
+        state: "ready",
+        timingProvenance: "accurate",
+      }),
+      prepare: async () => ({
+        ok: true,
+        session: {
+          engineId: "test-target-resolution:webgpu",
+          timingProvenance: "accurate",
+          detectLanguage: async () => ({
+            status: "detected",
+            language: "es",
+            probability: 0.97,
+            candidates: [{ language: "es", probability: 0.97 }],
+            mixedOrUncertain: false,
+          }),
+          transcribeChunk: async (input) => ({
+            timingProvenance: "accurate",
+            segments: [
+              {
+                text: "Hola",
+                startOffsetMs: 100,
+                endOffsetMs: Math.min(1500, input.durationMs),
+              },
+            ],
+          }),
+          destroy: async () => undefined,
+        },
+      }),
+    };
+    const scope: ChromeAIGlobalScope = {
+      Translator: {
+        availability: async () => "available",
+        create: async (pair) => {
+          translatorPairs.push(pair);
+          return {
+            translate: async (text) => `[JA] ${text}`,
+            destroy: async () => undefined,
+          };
+        },
+      },
+    };
+
+    const result = await runProgressiveSubtitleJob(makeLongAudio(4), {
+      mode: "generate-and-translate",
+      sourceLanguage: "auto",
+      targetLanguage: "ko",
+      resolveTargetLanguage: async (sourceLanguage) => {
+        detectedTargets.push(sourceLanguage);
+        return "ja";
+      },
+      engine,
+      scope,
+      executionStrategy: "sequential",
+      chunking: { targetChunkMs: 3_000, maxChunkMs: 4_000, overlapMs: 0 },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(detectedTargets).toEqual(["es"]);
+    expect(translatorPairs).toHaveLength(1);
+    expect(translatorPairs[0]).toMatchObject({
+      sourceLanguage: "es",
+      targetLanguage: "ja",
+    });
+    expect(result.translatedTrack?.language).toBe("ja");
+  });
+
   it("holds overlap-zone boundary cues until reconciled so duplicates are never published as final", async () => {
     const snapshots: ProgressiveJobSnapshot[] = [];
     const engine: LocalSttEngine = {

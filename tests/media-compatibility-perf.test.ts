@@ -8,6 +8,7 @@ import {
 import type { ChromeAIGlobalScope } from "../lib/ai/types";
 import {
   createSegmentedVodWindowedSource,
+  loadSegmentedVodWindowedSource,
   parseDashManifest,
   parseHlsManifest,
 } from "../lib/audio/segmented-vod";
@@ -83,7 +84,7 @@ describe("shared media capability resolution layer", () => {
     expect(withSubtitles.prioritizeSubtitles).toBe(true);
     expect(withSubtitles.hasAuthorizedIframePlayer).toBe(true);
 
-    // Without captions, unencrypted VOD HLS manifest resolves cleanly even for MSE blob player.
+    // An MSE blob player has no proof linking it to the manifest, so require an explicit choice.
     const vodHls = resolveTabMediaCapability({
       origin: "https://watch.example.com",
       subtitles: [],
@@ -91,8 +92,8 @@ describe("shared media capability resolution layer", () => {
       players: [msePlayer],
       selectedPlayer: msePlayer,
     });
-    expect(vodHls.primaryStrategy).toBe("vod_hls_audio");
-    expect(vodHls.mediaAvailability.kind).toBe("accessible");
+    expect(vodHls.primaryStrategy).toBe("ambiguous_audio");
+    expect(vodHls.mediaAvailability.kind).toBe("ambiguous");
 
     // Fallback adapter is only called when standard discovery yields nothing.
     const adapterSpy = vi.fn(() => ({
@@ -201,6 +202,7 @@ seg3.wav
         windowDurationMs: 20_000,
         adapter: makeWavAdapter(),
         fetchImpl: mockFetch,
+        authorizeUrl: async () => true,
       },
     );
     expect(source.windows).toHaveLength(2);
@@ -214,6 +216,96 @@ seg3.wav
     source.releaseWindow(w1);
     expect(w1.samples.every((s) => s === 0)).toBe(true);
     source.releaseAll();
+  });
+
+  it("checks host authorization before fetching every manifest-derived URL", async () => {
+    const manifestUrl = "https://media.example/master.m3u8";
+    const variantUrl = "https://cdn.example/audio/index.m3u8";
+    const masterText = `#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=64000
+${variantUrl}`;
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(masterText, {
+          status: 200,
+          headers: { "content-type": "application/vnd.apple.mpegurl" },
+        }),
+    ) as unknown as typeof fetch;
+
+    await expect(
+      loadSegmentedVodWindowedSource(
+        manifestUrl,
+        "hls-manifest",
+        {
+          id: "auth-vod",
+          name: "master.m3u8",
+          format: "m3u8",
+        },
+        {
+          fetchImpl,
+          authorizeUrl: async (url) => url === manifestUrl,
+        },
+      ),
+    ).rejects.toThrow("permissionDenied");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    const mediaPlaylist = parseHlsManifest(
+      `#EXTM3U
+#EXT-X-MAP:URI="https://cdn.example/init.mp4"
+#EXTINF:4.0,
+https://media.example/segment.m4s
+#EXT-X-ENDLIST`,
+      "https://media.example/media.m3u8",
+    );
+    if (!mediaPlaylist.ok || mediaPlaylist.kind !== "media") {
+      throw new Error("expected HLS media plan");
+    }
+    const derivedFetch = vi.fn() as unknown as typeof fetch;
+    const initSource = createSegmentedVodWindowedSource(
+      mediaPlaylist.plan,
+      {
+        id: "auth-init",
+        name: "media.m3u8",
+        format: "m3u8",
+        kind: "hls-manifest",
+      },
+      {
+        fetchImpl: derivedFetch,
+        authorizeUrl: async (url) => url.startsWith("https://media.example/"),
+      },
+    );
+    await expect(initSource.decodeWindow(0)).rejects.toThrow(
+      "permissionDenied",
+    );
+    expect(derivedFetch).not.toHaveBeenCalled();
+
+    const segmentPlaylist = parseHlsManifest(
+      `#EXTM3U
+#EXTINF:4.0,
+https://cdn.example/segment.wav
+#EXT-X-ENDLIST`,
+      "https://media.example/media.m3u8",
+    );
+    if (!segmentPlaylist.ok || segmentPlaylist.kind !== "media") {
+      throw new Error("expected HLS media plan");
+    }
+    const segmentSource = createSegmentedVodWindowedSource(
+      segmentPlaylist.plan,
+      {
+        id: "auth-segment",
+        name: "media.m3u8",
+        format: "m3u8",
+        kind: "hls-manifest",
+      },
+      {
+        fetchImpl: derivedFetch,
+        authorizeUrl: async (url) => url.startsWith("https://media.example/"),
+      },
+    );
+    await expect(segmentSource.decodeWindow(0)).rejects.toThrow(
+      "permissionDenied",
+    );
+    expect(derivedFetch).not.toHaveBeenCalled();
   });
 
   it("parses static unencrypted DASH MPD and rejects DRM or dynamic live manifests", () => {
@@ -251,6 +343,92 @@ seg3.wav
       "https://dash.example/chunk-aud64-3.m4s",
     );
     expect(okRes.plan.totalDurationMs).toBe(12_000);
+
+    const representationBaseMpd = `<MPD type="static" mediaPresentationDuration="PT4S">
+  <Period>
+    <AdaptationSet mimeType="audio/mp4">
+      <Representation id="audio">
+        <BaseURL>audio/</BaseURL>
+        <SegmentTemplate initialization="init.mp4" media="chunk-$Number$.m4s" duration="4000" timescale="1000"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>`;
+    const baseRes = parseDashManifest(
+      representationBaseMpd,
+      "https://dash.example/vod/manifest.mpd",
+    );
+    expect(baseRes.ok && baseRes.kind === "media").toBe(true);
+    if (!baseRes.ok || baseRes.kind !== "media") return;
+    expect(baseRes.plan.initSegmentUrl).toBe(
+      "https://dash.example/vod/audio/init.mp4",
+    );
+    expect(baseRes.plan.segments[0]?.url).toBe(
+      "https://dash.example/vod/audio/chunk-1.m4s",
+    );
+  });
+
+  it("expands negative DASH timeline repeats to a known boundary or rejects them", () => {
+    const boundedRepeat = `<MPD type="static" mediaPresentationDuration="PT12S">
+  <Period>
+    <AdaptationSet mimeType="audio/mp4">
+      <Representation id="audio">
+        <SegmentTemplate timescale="1" initialization="init.mp4" media="chunk-$Time$.m4s">
+          <SegmentTimeline><S t="0" d="4" r="-1"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>`;
+    const repeatRes = parseDashManifest(
+      boundedRepeat,
+      "https://dash.example/vod/manifest.mpd",
+    );
+    expect(repeatRes.ok && repeatRes.kind === "media").toBe(true);
+    if (!repeatRes.ok || repeatRes.kind !== "media") return;
+    expect(repeatRes.plan.segments).toHaveLength(3);
+    expect(repeatRes.plan.totalDurationMs).toBe(12_000);
+
+    const nextStartRepeat = `<MPD type="static">
+  <Period>
+    <AdaptationSet mimeType="audio/mp4">
+      <Representation id="audio">
+        <SegmentTemplate timescale="1" media="chunk-$Time$.m4s">
+          <SegmentTimeline>
+            <S t="0" d="4" r="-1"/>
+            <S t="12" d="4"/>
+          </SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>`;
+    const nextStartRes = parseDashManifest(
+      nextStartRepeat,
+      "https://dash.example/vod/manifest.mpd",
+    );
+    expect(nextStartRes.ok && nextStartRes.kind === "media").toBe(true);
+    if (!nextStartRes.ok || nextStartRes.kind !== "media") return;
+    expect(nextStartRes.plan.segments).toHaveLength(4);
+    expect(nextStartRes.plan.totalDurationMs).toBe(16_000);
+
+    const unboundedRepeat = `<MPD type="static">
+  <Period>
+    <AdaptationSet mimeType="audio/mp4">
+      <Representation id="audio">
+        <SegmentTemplate timescale="1" media="chunk-$Time$.m4s">
+          <SegmentTimeline><S t="0" d="4" r="-1"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>`;
+    expect(
+      parseDashManifest(
+        unboundedRepeat,
+        "https://dash.example/vod/manifest.mpd",
+      ),
+    ).toMatchObject({ ok: false, errorKey: "audioUnsupportedStream" });
   });
 });
 

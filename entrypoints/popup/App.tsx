@@ -582,7 +582,9 @@ export default function App() {
     [hydrateDraftFromPanelState, runPageDiscovery],
   );
 
-  // Auto-select single discovered valid subtitle track when authorized & nothing selected yet
+  // Auto-select single already-loaded in-memory native subtitle track only.
+  // Remote subtitle URLs (webRequest / <track> / performance) always wait for
+  // an explicit user click before fetching content (AGENTS.md privacy boundary).
   useEffect(() => {
     if (
       !active ||
@@ -596,16 +598,44 @@ export default function App() {
       return;
     }
     const only = items[0];
-    if (!only) return;
+    if (only?.sourceKind !== "native-track" || !only.nativeTrack) {
+      return;
+    }
     autoSelectedTabRevRef.current = tabRevisionRef.current;
-    void selectEntry(only, false);
+    const detectedLang =
+      (only.nativeTrack.language
+        ? normalizeTranslationLanguageTag(only.nativeTrack.language)
+        : null) ??
+      (only.language ? normalizeTranslationLanguageTag(only.language) : null) ??
+      "";
+    const filename = `${only.name.replace(/[^\w.-]+/g, "_") || "subtitles"}.vtt`;
+    void chrome.runtime
+      .sendMessage({
+        type: "SELECT_SUBTITLE_SOURCE",
+        tabId,
+        revision: tabRevisionRef.current,
+        sourceKind: "native",
+        sourceId: only.id,
+        filename,
+        recognizedTrack: only.nativeTrack,
+        detectedSourceLanguage: detectedLang,
+        ...(only.playerId ? { playerId: only.playerId } : {}),
+      })
+      .then((res) => {
+        const reply = res as Reply<{ panelState: TabPanelState }>;
+        if (reply.ok && reply.panelState) {
+          setPanelState(reply.panelState);
+          hydrateDraftFromPanelState(reply.panelState);
+        }
+      })
+      .catch(() => undefined);
   }, [
     active,
+    hydrateDraftFromPanelState,
     isGenerating,
     items,
     loading,
     panelState?.selectedSourceId,
-    selectEntry,
     tabId,
   ]);
 

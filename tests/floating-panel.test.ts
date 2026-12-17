@@ -11,9 +11,11 @@ import { buildFloatingPanelPayload } from "../lib/video/panel-payload";
 import {
   computeTabPanelStateSignature,
   createEmptyTabPanelState,
+  createGenerationStartingState,
   DEFAULT_FLOATING_PANEL_POSITION,
   findCachedTabTranslation,
   isStaleJobUpdate,
+  resolveRunnerUpdateTracks,
   sanitizeTrackForSession,
   saveTabPanelState,
   upsertCachedTabTranslation,
@@ -408,5 +410,98 @@ describe("floating subtitle panel helpers and shared state", () => {
       }),
     ).toBe(true);
     expect(isPanelRuntimeMessage({ type: "PANEL_CANCEL_JOB" })).toBe(true);
+  });
+
+  it("clears previous source translations when starting or applying a replacement generation job", () => {
+    const oldOrig = createDerivedTimedTrack({
+      id: "sub-old",
+      origin: "generated",
+      language: "en",
+      cues: [{ id: "c1", startMs: 0, endMs: 2000, text: "Old subtitle" }],
+    });
+    const oldTr = createDerivedTimedTrack({
+      id: "sub-old:translated:ko",
+      origin: "translated",
+      language: "ko",
+      sourceLanguage: "en",
+      cues: [{ id: "c1", startMs: 0, endMs: 2000, text: "이전 번역" }],
+    });
+    const newGen = createDerivedTimedTrack({
+      id: "gen-new",
+      origin: "generated",
+      language: "en",
+      cues: [{ id: "c1", startMs: 0, endMs: 2000, text: "Fresh transcript" }],
+    });
+    if (!oldOrig.ok || !oldTr.ok || !newGen.ok) {
+      throw new Error("track build failed");
+    }
+
+    const withOldTranslation = {
+      ...createEmptyTabPanelState(1, 3, "https://video.example", "ko", "doc-1"),
+      selectedSourceKind: "detected" as const,
+      selectedSourceId: "sub-old",
+      selectedFilename: "old.vtt",
+      recognizedOriginalTrack: oldOrig.track,
+      originalTrack: oldOrig.track,
+      translatedTrack: oldTr.track,
+      translationRouteKind: "direct" as const,
+      translationFailedIds: ["c9"],
+      detectedSourceLanguage: "en",
+      view: "translated" as const,
+      panelOpen: true,
+      panelClosedEpoch: 2,
+      selectedPlayerId: "doc-1:1",
+    };
+
+    const starting = createGenerationStartingState(withOldTranslation, {
+      revision: 3,
+      sourceLanguage: "",
+      targetLanguage: "ko",
+      withTranslation: false,
+      job: {
+        jobId: "gen:1:new",
+        kind: "generate",
+        tabRevision: 3,
+        documentId: "doc-1",
+        playerId: "doc-1:1",
+        sourceId: "audio-2",
+        sourceLanguage: "",
+        targetLanguage: "ko",
+        status: "starting",
+        updatedAt: 200,
+      },
+    });
+    expect(starting.selectedSourceId).toBeNull();
+    expect(starting.originalTrack).toBeNull();
+    expect(starting.translatedTrack).toBeNull();
+    expect(starting.translationRouteKind).toBeNull();
+    expect(starting.translationFailedIds).toEqual([]);
+    expect(starting.view).toBe("original");
+    expect(starting.translationStatus).toEqual({ state: "idle" });
+    // Preserves independent panel visibility & player binding
+    expect(starting.panelOpen).toBe(true);
+    expect(starting.panelClosedEpoch).toBe(2);
+    expect(starting.selectedPlayerId).toBe("doc-1:1");
+
+    // Even if a replacement recognizedTrack snapshot arrives directly against a
+    // state holding an old source's translation, resolveRunnerUpdateTracks must
+    // drop the stale translation rather than attaching it to the new source.
+    const resolvedReplaced = resolveRunnerUpdateTracks(withOldTranslation, {
+      recognizedTrack: newGen.track,
+      filename: "fresh.vtt",
+    });
+    expect(resolvedReplaced.selectedSourceId).toBe("gen-new");
+    expect(resolvedReplaced.effectiveOriginal?.plainText).toBe(
+      "Fresh transcript",
+    );
+    expect(resolvedReplaced.translatedTrack).toBeNull();
+    expect(resolvedReplaced.translationRouteKind).toBeNull();
+    expect(resolvedReplaced.translationFailedIds).toEqual([]);
+
+    // Updating the same source retains its existing translation when omitted.
+    const resolvedSame = resolveRunnerUpdateTracks(withOldTranslation, {
+      recognizedTrack: oldOrig.track,
+    });
+    expect(resolvedSame.translatedTrack?.plainText).toBe("이전 번역");
   });
 });

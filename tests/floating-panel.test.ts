@@ -283,7 +283,7 @@ describe("floating subtitle panel helpers and shared state", () => {
     );
   });
 
-  it("rejects stale job updates by revision, jobId, terminal status, or mismatched playerId", () => {
+  it("rejects stale job updates by revision, jobId, terminal status, or mismatched job playerId", () => {
     const base = {
       ...createEmptyTabPanelState(1, 5, "https://video.example", "ko", "doc-1"),
       selectedPlayerId: "doc-1:1",
@@ -324,6 +324,14 @@ describe("floating subtitle panel helpers and shared state", () => {
         playerId: "doc-1:2",
       }),
     ).toBe(true);
+    // A verified same-source node replacement may update panel selection while
+    // the in-flight runner still reports against the player it started with.
+    expect(
+      isStaleJobUpdate(
+        { ...base, selectedPlayerId: "replacement-node" },
+        { tabRevision: 5, jobId: "job-active", playerId: "doc-1:1" },
+      ),
+    ).toBe(false);
     // Cancelled job ignores late snapshots
     expect(
       isStaleJobUpdate(

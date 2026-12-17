@@ -14,7 +14,7 @@ export interface VideoPlayer {
   isLive?: boolean;
   drmProtected?: boolean;
   srcKind?: VideoSourceKind;
-  /** Non-reversible FNV-1a hash of exact currentSrc (for unambiguous direct audio matching). */
+  /** Local non-cryptographic fingerprint of exact currentSrc for source matching. */
   srcHash?: string;
   /** Sanitized origin + pathname without query parameters or fragments. */
   srcCanonicalPath?: string;
@@ -81,10 +81,7 @@ export function selectPreferredVideoPlayer(
     const visible = player.visible !== false;
     const playing = !player.paused;
     const finite = player.duration !== null && player.duration > 0;
-    const area = Math.min(
-      player.visibleArea ?? player.width * player.height,
-      4_000_000,
-    );
+    const area = Math.min(player.visibleArea ?? 0, 4_000_000);
     return (
       (visible && playing ? 1_000_000_000 : 0) +
       (visible && finite ? 100_000_000 : 0) +
@@ -162,8 +159,11 @@ export function filterMeaningfulVideoPlayers(
   const seenSignature = new Set<string>();
   const deduped: VideoPlayer[] = [];
   for (const player of ranked) {
+    // Source identity is the verified exact URL (or exact blob URL), scoped to
+    // its frame. Intrinsic/display resolution and duration are mutable media
+    // metadata and must never split equivalent players into separate sources.
     const sig = player.srcHash
-      ? `${player.frameId ?? 0}|${player.srcHash}|${player.width}x${player.height}|${player.duration ?? ""}`
+      ? `${player.frameId ?? 0}|${player.srcHash}`
       : null;
     if (sig) {
       if (seenSignature.has(sig)) continue;
@@ -172,6 +172,39 @@ export function filterMeaningfulVideoPlayers(
     deduped.push(player);
   }
   return deduped;
+}
+
+/**
+ * A manual picker is useful only when multiple verified sources remain visible
+ * and playback does not identify one clear primary player.
+ */
+export function requiresManualPlayerSelection(
+  players: readonly VideoPlayer[],
+): boolean {
+  if (players.length < 2) return false;
+  const visibleWithIdentity = players.filter(
+    (player) => player.visible !== false && Boolean(player.srcHash),
+  );
+  if (visibleWithIdentity.length < 2) return false;
+  const visiblePlaying = visibleWithIdentity.filter((player) => !player.paused);
+  return visiblePlaying.length !== 1;
+}
+
+/**
+ * Compares verified media identity without considering player dimensions or
+ * duration, both of which can change while the same source remains selected.
+ */
+export function hasSameVerifiedMediaIdentity(
+  first: VideoPlayer | undefined,
+  second: VideoPlayer | undefined,
+): boolean {
+  return Boolean(
+    first?.srcHash &&
+      second?.srcHash &&
+      first.srcHash === second.srcHash &&
+      first.srcKind === second.srcKind &&
+      (first.frameId ?? 0) === (second.frameId ?? 0),
+  );
 }
 
 // Serialized by Chrome; keep this function 100% self-contained in the isolated world.
@@ -279,6 +312,9 @@ export function discoverPageMediaInDocument(
     let srcCanonicalPath: string | undefined;
     if (rawSrc.startsWith("blob:")) {
       srcKind = "mse-blob";
+      // Blob URLs are stable identity for the same MediaSource object. Hash
+      // locally; never serialize or display the opaque blob URL itself.
+      srcHash = hashUrl(rawSrc);
     } else if (rawSrc.startsWith("http://") || rawSrc.startsWith("https://")) {
       srcKind = "direct";
       try {

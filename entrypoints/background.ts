@@ -103,6 +103,7 @@ import {
   type DiscoveredPageMedia,
   filterMeaningfulVideoPlayers,
   findPageMedia,
+  hasSameVerifiedMediaIdentity,
   selectPreferredVideoPlayer,
   type VideoPlayer,
 } from "../lib/video/players";
@@ -927,9 +928,23 @@ async function registerDiscoveredMediaForTab(
     existingPanel.selectedPlayerId &&
     players.some((p) => p.id === existingPanel.selectedPlayerId);
   const preferred = selectPreferredVideoPlayer(players);
-  const nextPlayerId = existingPlayerStillPresent
+  const preserveManualPlayer =
+    Boolean(existingPanel.selectedPlayerManual) &&
+    Boolean(existingPlayerStillPresent);
+  const nextPlayerId = preserveManualPlayer
     ? existingPanel.selectedPlayerId
     : (preferred?.id ?? null);
+  const previousSelectedPlayer = existingPanel.players.find(
+    (player) => player.id === existingPanel.selectedPlayerId,
+  );
+  const nextSelectedPlayer = players.find(
+    (player) => player.id === nextPlayerId,
+  );
+  const automaticMediaChanged =
+    existingPanel.selectedPlayerId !== null &&
+    existingPanel.selectedPlayerId !== nextPlayerId &&
+    !hasSameVerifiedMediaIdentity(previousSelectedPlayer, nextSelectedPlayer);
+  if (automaticMediaChanged) await cancelRunnerJob(tabId);
 
   const authOrigin = await authorizedOrigin(tabId);
   if (authOrigin && authOrigin === tabOrigin) {
@@ -1072,6 +1087,24 @@ async function registerDiscoveredMediaForTab(
     documentId: discovered.documentId,
     players,
     selectedPlayerId: nextPlayerId,
+    selectedPlayerManual: preserveManualPlayer,
+    ...(automaticMediaChanged
+      ? {
+          selectedSourceKind: null,
+          selectedSourceId: null,
+          selectedFilename: null,
+          recognizedOriginalTrack: null,
+          editedOriginalTrack: null,
+          originalTrack: null,
+          translatedTrack: null,
+          translationRouteKind: null,
+          translationFailedIds: [],
+          view: "original" as const,
+          activeJob: null,
+          translationStatus: { state: "idle" as const },
+          generationStatus: { state: "idle" as const },
+        }
+      : {}),
   };
   const saved = await persistAndPushPanelState(tabId, updatedPanel);
   return saved.panelState;
@@ -2495,6 +2528,7 @@ async function handlePanelMessage(
         ? {
             ...existing,
             selectedPlayerId: message.playerId || null,
+            selectedPlayerManual: Boolean(message.playerId),
             selectedSourceKind: null,
             selectedSourceId: null,
             selectedFilename: null,
@@ -2512,6 +2546,7 @@ async function handlePanelMessage(
         : {
             ...existing,
             selectedPlayerId: message.playerId || null,
+            selectedPlayerManual: Boolean(message.playerId),
           };
       const res = await persistAndPushPanelState(tabId, next);
       return { ok: res.ok, panelState: res.panelState };
@@ -2966,6 +3001,7 @@ async function handle(
         ? {
             ...existing,
             selectedPlayerId: message.playerId,
+            selectedPlayerManual: true,
             ...(message.players
               ? { players: message.players as unknown as VideoPlayer[] }
               : {}),
@@ -2986,6 +3022,7 @@ async function handle(
         : {
             ...existing,
             selectedPlayerId: message.playerId,
+            selectedPlayerManual: true,
             ...(message.players
               ? { players: message.players as unknown as VideoPlayer[] }
               : {}),
@@ -3033,7 +3070,7 @@ async function handle(
           ? existing.panelClosedEpoch
           : existing.panelClosedEpoch + 1,
         ...(message.playerId !== undefined
-          ? { selectedPlayerId: message.playerId }
+          ? { selectedPlayerId: message.playerId, selectedPlayerManual: true }
           : {}),
         ...(message.players
           ? { players: message.players as unknown as VideoPlayer[] }

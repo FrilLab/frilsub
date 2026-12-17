@@ -233,6 +233,12 @@ export function isPanelRuntimeMessage(
     case "PANEL_CLOSED_BY_USER":
     case "PANEL_VIDEO_REPLACED":
       return true;
+    case "PANEL_PLAYHEAD_SEEK":
+      return (
+        typeof message.timeMs === "number" &&
+        Number.isFinite(message.timeMs) &&
+        message.timeMs >= 0
+      );
     case "PANEL_SET_POSITION": {
       const pos = message.position as Record<string, unknown> | undefined;
       return (
@@ -241,7 +247,13 @@ export function isPanelRuntimeMessage(
         typeof pos.xRatio === "number" &&
         Number.isFinite(pos.xRatio) &&
         typeof pos.yRatio === "number" &&
-        Number.isFinite(pos.yRatio)
+        Number.isFinite(pos.yRatio) &&
+        (pos.width === undefined ||
+          (typeof pos.width === "number" && Number.isFinite(pos.width))) &&
+        (pos.height === undefined ||
+          (typeof pos.height === "number" && Number.isFinite(pos.height))) &&
+        (pos.fontSize === undefined ||
+          (typeof pos.fontSize === "number" && Number.isFinite(pos.fontSize)))
       );
     }
     default:
@@ -254,7 +266,9 @@ export function isRunnerRuntimeMessage(
 ): value is RunnerRuntimeMessage {
   if (!value || typeof value !== "object") return false;
   const message = value as Record<string, unknown>;
-  if (message.type === "RUNNER_READY") return true;
+  if (message.type === "RUNNER_READY" || message.type === "RUNNER_IDLE_CLOSE") {
+    return true;
+  }
   if (message.type === "RUNNER_JOB_UPDATE") {
     return (
       typeof message.tabId === "number" &&

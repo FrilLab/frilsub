@@ -158,6 +158,7 @@ export type ExtensionMessage =
       revision: number;
       sourceLanguage: string;
       targetLanguage: string;
+      targetManual?: boolean;
     }
   | {
       type: "SET_TAB_VIEW";
@@ -218,6 +219,7 @@ export type ExtensionMessage =
 
 export type RunnerRuntimeMessage =
   | { type: "RUNNER_READY" }
+  | { type: "RUNNER_IDLE_CLOSE" }
   | {
       type: "RUNNER_JOB_UPDATE";
       tabId: number;
@@ -239,14 +241,35 @@ export type RunnerRuntimeMessage =
       progressText?: string;
       generatedThroughMs?: number;
       translatedThroughMs?: number;
+      completedDurationMs?: number;
       totalDurationMs?: number;
+      completedUnits?: number;
+      totalUnits?: number;
+      failedUnits?: number;
+      downloadPercent?: number;
+      hasGaps?: boolean;
       detectedSourceLanguage?: string;
       filename?: string;
       recognizedTrack?: SubtitleTrack;
       translatedTrack?: SubtitleTrack | null;
+      /** Incremental cue text deltas merged by background without re-sending the entire track. */
+      translatedCueDeltas?: readonly { id: string; text: string }[];
       intermediateEnglishTrack?: SubtitleTrack | null;
       translationRouteKind?: "direct" | "pivot-en";
       translationFailedIds?: readonly string[];
+      translationStage?:
+        | "idle"
+        | "preparing"
+        | "download_required"
+        | "downloading"
+        | "processing"
+        | "partially_completed"
+        | "completed"
+        | "cancelled"
+        | "unsupported"
+        | "failed"
+        | "skipped_same_language";
+      translationErrorKey?: string;
       cacheIdentity?: GeneratedCacheIdentityPayload;
       completedChunkIndices?: readonly number[];
       failedChunkIndices?: readonly number[];
@@ -263,15 +286,23 @@ export type PanelRuntimeMessage =
       type: "PANEL_SET_LANGUAGES";
       sourceLanguage: string;
       targetLanguage: string;
+      targetManual?: boolean;
     }
   | { type: "PANEL_SELECT_PLAYER"; playerId: string }
   | { type: "PANEL_REQUEST_TRANSLATE" }
   | { type: "PANEL_CANCEL_JOB" }
   | { type: "PANEL_CLOSED_BY_USER" }
   | { type: "PANEL_VIDEO_REPLACED" }
+  | { type: "PANEL_PLAYHEAD_SEEK"; timeMs: number }
   | {
       type: "PANEL_SET_POSITION";
-      position: { xRatio: number; yRatio: number };
+      position: {
+        xRatio: number;
+        yRatio: number;
+        width?: number;
+        height?: number;
+        fontSize?: number;
+      };
     };
 
 export interface SubtitleContent {

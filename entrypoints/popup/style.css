@@ -99,7 +99,7 @@ body {
 
 .panel-toggle-btn.active {
   color: var(--brand);
-  background: var(--brand-soft);
+  background: transparent;
 }
 
 .empty-state {
@@ -258,9 +258,9 @@ body {
 }
 
 .subtitle-tab[aria-selected="true"] {
-  color: var(--foreground);
-  background: var(--brand-soft);
-  box-shadow: inset 0 -2px 0 var(--brand);
+  color: var(--brand);
+  font-weight: 600;
+  background: transparent;
 }
 
 .subtitle-tab:focus-visible {
@@ -282,7 +282,54 @@ body {
 
 .toolbar-icon-btn.active {
   color: var(--brand);
-  background: var(--brand-soft);
+  background: transparent;
+}
+
+/* Compact progress bar */
+.progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 0;
+}
+
+.progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.progress-track {
+  position: relative;
+  height: 3px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--brand);
+  transition: width 0.16s ease;
+}
+
+.progress-fill.indeterminate {
+  width: 38%;
+  animation: progress-slide 1.1s ease-in-out infinite;
+}
+
+@keyframes progress-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
 }
 
 .toolbar-popover {
@@ -365,9 +412,10 @@ body {
 }
 
 .preview-textarea {
+  min-height: 120px;
   height: 164px;
-  max-height: 220px;
-  resize: none;
+  max-height: 300px;
+  resize: vertical;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

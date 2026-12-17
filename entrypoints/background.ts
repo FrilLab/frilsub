@@ -5,9 +5,13 @@ import {
   validActivation,
 } from "../lib/activation";
 import {
+  areSameTranslationLanguage,
   getSessionTargetLanguage,
+  getTranslationPreferences,
   normalizeTranslationLanguageTag,
-  saveSessionTargetLanguage,
+  resolveDefaultTargetLanguage,
+  resolveSourceLanguage,
+  saveSourceTargetPreference,
 } from "../lib/ai/languages";
 import { detectAudioResource, isReplayableAudio } from "../lib/audio/detector";
 import {
@@ -70,7 +74,9 @@ import {
 } from "../lib/video/overlay";
 import { buildFloatingPanelPayload } from "../lib/video/panel-payload";
 import {
+  applyTranslatedCueDeltas,
   clearTabPanelState,
+  computeProgressPercent,
   createEmptyTabPanelState,
   createGenerationStartingState,
   findCachedTabTranslation,
@@ -78,6 +84,7 @@ import {
   getTabPanelState,
   isActiveJobRunning,
   isStaleJobUpdate,
+  mediaSessionIdentityForState,
   type PanelGenerationStatus,
   type PanelTranslationStatus,
   resolveRunnerUpdateTracks,
@@ -557,11 +564,32 @@ async function startTranslationForTab(
     return { ok: false, error: "subtitleUnavailable" };
   }
 
-  const effectiveSourceLang =
-    existing.sourceLanguage ||
-    existing.detectedSourceLanguage ||
-    effectiveSourceTrack.language ||
-    "";
+  const effectiveSourceLang = resolveSourceLanguage({
+    explicitSourceLanguage: existing.sourceLanguage,
+    trackLanguage: effectiveSourceTrack.language,
+    detectedSourceLanguage: existing.detectedSourceLanguage,
+  });
+
+  // Handle identical source and target languages gracefully without starting a job.
+  if (
+    effectiveSourceLang &&
+    areSameTranslationLanguage(effectiveSourceLang, existing.targetLanguage)
+  ) {
+    const sameLangState: TabPanelState = {
+      ...existing,
+      activeJob: null,
+      translationStatus: {
+        state: "error",
+        errorKey: "translationRouteSameLanguage",
+      },
+    };
+    const res = await persistAndPushPanelState(tabId, sameLangState);
+    return {
+      ok: false,
+      error: "translationRouteSameLanguage",
+      panelState: res.panelState,
+    };
+  }
 
   // 1. Check tab session cache & generated cache first (instant reuse, 0 ms STT).
   let cached = findCachedTabTranslation(
@@ -642,6 +670,17 @@ async function startTranslationForTab(
     return { ok: false, error: "translationFailed" };
   }
 
+  const selectedPlayer = existing.players.find(
+    (p) => p.id === existing.selectedPlayerId,
+  );
+  const priorityStartMs =
+    selectedPlayer &&
+    typeof selectedPlayer.currentTimeMs === "number" &&
+    Number.isFinite(selectedPlayer.currentTimeMs) &&
+    selectedPlayer.currentTimeMs > 0
+      ? selectedPlayer.currentTimeMs
+      : undefined;
+
   await chrome.runtime
     .sendMessage({
       type: "RUNNER_START_TRANSLATION",
@@ -654,6 +693,7 @@ async function startTranslationForTab(
       detectedSourceLanguage: existing.detectedSourceLanguage,
       targetLanguage: existing.targetLanguage,
       allowTranslationDownload: Boolean(options.allowTranslationDownload),
+      ...(priorityStartMs !== undefined ? { priorityStartMs } : {}),
     })
     .catch(() => undefined);
 
@@ -665,6 +705,25 @@ async function handleRunnerMessage(
 ): Promise<Record<string, unknown>> {
   if (message.type === "RUNNER_READY") {
     notifyRunnerReady();
+    return { ok: true };
+  }
+
+  if (message.type === "RUNNER_IDLE_CLOSE") {
+    if (runnerTabId !== null) {
+      const targetRunnerId = runnerTabId;
+      const runnerUrl = chrome.runtime.getURL("runner.html");
+      const tab = await chrome.tabs.get(targetRunnerId).catch(() => undefined);
+      if (tab?.url === runnerUrl && tab.windowId !== undefined) {
+        const siblings = await chrome.tabs
+          .query({ windowId: tab.windowId })
+          .catch(() => []);
+        // Never close if runner.html is the sole tab in a browser window.
+        if (siblings.length > 1) {
+          runnerTabId = null;
+          await chrome.tabs.remove(targetRunnerId).catch(() => undefined);
+        }
+      }
+    }
     return { ok: true };
   }
 
@@ -729,6 +788,7 @@ async function handleRunnerMessage(
           ...(message.progressText
             ? { progressText: message.progressText }
             : {}),
+          progress: { stage: "preparing", percent: null },
         };
       } else if (message.status === "downloading_stt") {
         nextGenStatus = {
@@ -736,37 +796,65 @@ async function handleRunnerMessage(
           ...(message.progressText
             ? { progressText: message.progressText }
             : {}),
+          progress: {
+            stage: "downloading",
+            percent: message.downloadPercent ?? null,
+            ...(message.downloadPercent !== undefined
+              ? { downloadPercent: message.downloadPercent }
+              : {}),
+          },
         };
       } else if (message.status === "generating") {
+        const genPct = computeProgressPercent({
+          completedDurationMs: message.completedDurationMs,
+          totalDurationMs: message.totalDurationMs,
+          completedUnits: message.completedUnits,
+          totalUnits: message.totalUnits,
+          failedUnits: message.failedUnits,
+          hasGaps: message.hasGaps,
+        });
         nextGenStatus = {
           state: "generating",
           ...(message.progressText
             ? { progressText: message.progressText }
             : {}),
+          progress: {
+            stage: "processing",
+            ...(message.completedUnits !== undefined
+              ? { completedUnits: message.completedUnits }
+              : {}),
+            ...(message.totalUnits !== undefined
+              ? { totalUnits: message.totalUnits }
+              : {}),
+            ...(message.completedDurationMs !== undefined
+              ? { completedDurationMs: message.completedDurationMs }
+              : {}),
+            ...(message.totalDurationMs !== undefined
+              ? { totalDurationMs: message.totalDurationMs }
+              : {}),
+            ...(message.failedUnits !== undefined
+              ? { failedUnits: message.failedUnits }
+              : {}),
+            percent: genPct,
+          },
         };
       } else if (message.status === "needs_stt_consent") {
-        nextGenStatus = { state: "needs_consent" };
+        nextGenStatus = {
+          state: "needs_consent",
+          progress: { stage: "download_required", percent: null },
+        };
       } else if (message.status === "error") {
         nextGenStatus = {
           state: "error",
           ...(message.errorKey ? { errorKey: message.errorKey } : {}),
+          progress: { stage: "failed", percent: null },
         };
       } else {
         nextGenStatus = { state: "idle" };
       }
     }
 
-    const {
-      recognizedTrack,
-      editedTrack,
-      effectiveOriginal,
-      selectedSourceKind,
-      selectedSourceId,
-      selectedFilename,
-      translatedTrack,
-      translationRouteKind,
-      translationFailedIds,
-    } = resolveRunnerUpdateTracks(existing, {
+    const resolvedTracks = resolveRunnerUpdateTracks(existing, {
       ...(message.recognizedTrack
         ? { recognizedTrack: message.recognizedTrack }
         : {}),
@@ -782,16 +870,70 @@ async function handleRunnerMessage(
       ...(message.filename ? { filename: message.filename } : {}),
     });
 
+    const {
+      recognizedTrack,
+      editedTrack,
+      effectiveOriginal,
+      selectedSourceKind,
+      selectedSourceId,
+      selectedFilename,
+      translationRouteKind,
+      translationFailedIds,
+    } = resolvedTracks;
+
+    const mergedDetectedSource =
+      message.detectedSourceLanguage ?? existing.detectedSourceLanguage;
+
+    // Merge incremental cue deltas onto translatedTrack without re-sending the entire track.
+    const translatedTrack =
+      message.translatedCueDeltas &&
+      message.translatedCueDeltas.length > 0 &&
+      message.translatedTrack === undefined
+        ? applyTranslatedCueDeltas({
+            existingTranslated: resolvedTracks.translatedTrack,
+            sourceTrack: effectiveOriginal,
+            deltas: message.translatedCueDeltas,
+            targetLanguage: existing.targetLanguage,
+            sourceLanguage:
+              existing.sourceLanguage ||
+              mergedDetectedSource ||
+              effectiveOriginal?.language ||
+              "",
+            routeKind:
+              message.translationRouteKind ?? translationRouteKind ?? "direct",
+          })
+        : resolvedTracks.translatedTrack;
+
     if (
       activeJob.kind === "translate" ||
       activeJob.kind === "generate-and-translate"
     ) {
-      if (message.status === "detecting_language") {
+      if (message.translationStage === "download_required") {
+        nextTrStatus = {
+          state: "needs_consent",
+          progress: { stage: "download_required", percent: null },
+        };
+      } else if (message.translationStage === "unsupported") {
+        nextTrStatus = {
+          state: "error",
+          errorKey:
+            message.translationErrorKey ?? "translationUnsupportedBrowser",
+          progress: { stage: "unsupported", percent: null },
+        };
+      } else if (message.translationStage === "failed") {
+        nextTrStatus = {
+          state: "error",
+          errorKey:
+            message.translationErrorKey ?? "translationRouteUnavailable",
+          progress: { stage: "failed", percent: null },
+        };
+      } else if (message.status === "detecting_language") {
         nextTrStatus = {
           state: "detecting",
           ...(message.progressText
             ? { progressText: message.progressText }
             : {}),
+          progress: { stage: "preparing", percent: null },
         };
       } else if (message.status === "downloading_translation") {
         nextTrStatus = {
@@ -799,23 +941,80 @@ async function handleRunnerMessage(
           ...(message.progressText
             ? { progressText: message.progressText }
             : {}),
+          progress: {
+            stage: "downloading",
+            percent: message.downloadPercent ?? null,
+            ...(message.downloadPercent !== undefined
+              ? { downloadPercent: message.downloadPercent }
+              : {}),
+          },
         };
       } else if (message.status === "translating") {
+        const trPct = computeProgressPercent({
+          completedUnits: message.completedUnits,
+          totalUnits: message.totalUnits,
+          completedDurationMs: message.completedDurationMs,
+          totalDurationMs: message.totalDurationMs,
+          failedUnits: message.failedUnits,
+          hasGaps: message.hasGaps,
+        });
         nextTrStatus = {
           state: "translating",
           ...(message.progressText
             ? { progressText: message.progressText }
             : {}),
+          progress: {
+            stage: "processing",
+            ...(message.completedUnits !== undefined
+              ? { completedUnits: message.completedUnits }
+              : {}),
+            ...(message.totalUnits !== undefined
+              ? { totalUnits: message.totalUnits }
+              : {}),
+            ...(message.completedDurationMs !== undefined
+              ? { completedDurationMs: message.completedDurationMs }
+              : {}),
+            ...(message.totalDurationMs !== undefined
+              ? { totalDurationMs: message.totalDurationMs }
+              : {}),
+            ...(message.failedUnits !== undefined
+              ? { failedUnits: message.failedUnits }
+              : {}),
+            percent: trPct,
+          },
         };
       } else if (message.status === "needs_translation_consent") {
-        nextTrStatus = { state: "needs_consent" };
+        nextTrStatus = {
+          state: "needs_consent",
+          progress: { stage: "download_required", percent: null },
+        };
       } else if (message.status === "error" && activeJob.kind === "translate") {
         nextTrStatus = {
           state: "error",
           ...(message.errorKey ? { errorKey: message.errorKey } : {}),
+          progress: { stage: "failed", percent: null },
         };
       } else if (translatedTrack) {
-        nextTrStatus = { state: "ready" };
+        const partial =
+          message.translationStage === "partially_completed" ||
+          (message.failedUnits ?? 0) > 0 ||
+          translationFailedIds.length > 0;
+        nextTrStatus = {
+          state: "ready",
+          progress: {
+            stage: partial ? "partially_completed" : "completed",
+            ...(message.completedUnits !== undefined
+              ? { completedUnits: message.completedUnits }
+              : {}),
+            ...(message.totalUnits !== undefined
+              ? { totalUnits: message.totalUnits }
+              : {}),
+            ...(message.failedUnits !== undefined
+              ? { failedUnits: message.failedUnits }
+              : {}),
+            percent: partial ? 99 : 100,
+          },
+        };
       } else if (
         message.status === "cancelled" ||
         message.status === "completed"
@@ -914,6 +1113,7 @@ async function handleRunnerMessage(
         selectedSourceId,
         effectiveOriginal,
         cacheEntry,
+        mediaSessionIdentityForState(existing),
       );
       if (selectedSourceKind === "generated") {
         await saveGeneratedTranslation(
@@ -937,6 +1137,25 @@ async function handleRunnerMessage(
     const terminal =
       message.status === "completed" || message.status === "cancelled";
 
+    // When speech/text language is newly detected and user didn't manually pin a
+    // target language, recalculate targetLanguage using per-source preferences.
+    let resolvedNextTarget = existing.targetLanguage;
+    if (
+      message.detectedSourceLanguage &&
+      !existing.targetLanguageManual &&
+      !translatedTrack
+    ) {
+      const prefs = await getTranslationPreferences();
+      resolvedNextTarget = resolveDefaultTargetLanguage({
+        resolvedSourceLanguage: resolveSourceLanguage({
+          explicitSourceLanguage: existing.sourceLanguage,
+          detectedSourceLanguage: message.detectedSourceLanguage,
+        }),
+        preferencesBySource: prefs.bySource,
+        globalPreferredTarget: prefs.globalTarget,
+      });
+    }
+
     const nextState: TabPanelState = {
       ...existing,
       selectedSourceKind,
@@ -951,6 +1170,7 @@ async function handleRunnerMessage(
       cachedTranslations: nextCached,
       detectedSourceLanguage:
         message.detectedSourceLanguage ?? existing.detectedSourceLanguage,
+      targetLanguage: resolvedNextTarget,
       view: nextView,
       // Explicitly preserve existing panelOpen & panelClosedEpoch — late updates
       // NEVER reopen a panel closed by the user.
@@ -1139,6 +1359,19 @@ async function handlePanelMessage(
       return { ok: true };
     }
 
+    if (message.type === "PANEL_PLAYHEAD_SEEK") {
+      if (runnerTabId !== null) {
+        void chrome.runtime
+          .sendMessage({
+            type: "RUNNER_PLAYHEAD_SEEK",
+            tabId,
+            timeMs: message.timeMs,
+          })
+          .catch(() => undefined);
+      }
+      return { ok: true };
+    }
+
     const existing = await getOrCreatePanelState(tabId, senderOrigin);
     if (existing.pageOrigin && existing.pageOrigin !== senderOrigin) {
       throw new Error("permissionDenied");
@@ -1218,24 +1451,51 @@ async function handlePanelMessage(
       const nextSource = message.sourceLanguage
         ? (normalizeTranslationLanguageTag(message.sourceLanguage) ?? "")
         : "";
-      const nextTarget =
-        normalizeTranslationLanguageTag(message.targetLanguage) ??
-        existing.targetLanguage;
-      await saveSessionTargetLanguage(nextTarget);
+      const effectiveOriginal =
+        existing.editedOriginalTrack ??
+        existing.originalTrack ??
+        existing.recognizedOriginalTrack;
+      const effectiveSource = resolveSourceLanguage({
+        explicitSourceLanguage: nextSource,
+        trackLanguage: effectiveOriginal?.language,
+        detectedSourceLanguage: existing.detectedSourceLanguage,
+      });
+
+      const sourceChanged = nextSource !== existing.sourceLanguage;
+      const targetExplicitlyChanged =
+        message.targetManual !== false &&
+        normalizeTranslationLanguageTag(message.targetLanguage) !==
+          normalizeTranslationLanguageTag(existing.targetLanguage);
+      const prefs = await getTranslationPreferences();
+
+      let nextTarget: string;
+      let nextTargetManual = Boolean(existing.targetLanguageManual);
+      if (targetExplicitlyChanged) {
+        nextTarget =
+          normalizeTranslationLanguageTag(message.targetLanguage) ??
+          existing.targetLanguage;
+        nextTargetManual = true;
+        await saveSourceTargetPreference(effectiveSource, nextTarget);
+      } else if (sourceChanged && !nextTargetManual) {
+        nextTarget = resolveDefaultTargetLanguage({
+          resolvedSourceLanguage: effectiveSource,
+          preferencesBySource: prefs.bySource,
+          globalPreferredTarget: prefs.globalTarget,
+        });
+      } else {
+        nextTarget =
+          normalizeTranslationLanguageTag(message.targetLanguage) ??
+          existing.targetLanguage;
+        if (message.targetManual === true) {
+          nextTargetManual = true;
+          await saveSourceTargetPreference(effectiveSource, nextTarget);
+        }
+      }
 
       if (existing.activeJob?.kind === "translate") {
         await cancelRunnerJob(tabId, existing.activeJob.jobId);
       }
 
-      const effectiveOriginal =
-        existing.editedOriginalTrack ??
-        existing.originalTrack ??
-        existing.recognizedOriginalTrack;
-      const effectiveSource =
-        nextSource ||
-        existing.detectedSourceLanguage ||
-        effectiveOriginal?.language ||
-        "";
       let cached = findCachedTabTranslation(
         existing,
         existing.selectedSourceId,
@@ -1267,6 +1527,7 @@ async function handlePanelMessage(
         ...existing,
         sourceLanguage: nextSource,
         targetLanguage: nextTarget,
+        targetLanguageManual: nextTargetManual,
         translatedTrack: cached ? cached.translatedTrack : null,
         translationRouteKind: cached ? cached.routeKind : null,
         translationFailedIds: cached ? [...cached.failedIds] : [],
@@ -1505,12 +1766,28 @@ async function handle(
               message.recognizedTrack.language,
             ) ?? "")
           : "");
-      const effectiveSrc = existing.sourceLanguage || detectedLang;
+      const effectiveSrc = resolveSourceLanguage({
+        explicitSourceLanguage: existing.sourceLanguage,
+        trackLanguage: message.recognizedTrack.language,
+        detectedSourceLanguage: detectedLang,
+      });
+      const prefs = await getTranslationPreferences();
+      const sourceSwitched = message.sourceId !== existing.selectedSourceId;
+      const resolvedTarget = resolveDefaultTargetLanguage({
+        explicitTargetLanguage:
+          !sourceSwitched && existing.targetLanguageManual
+            ? existing.targetLanguage
+            : null,
+        resolvedSourceLanguage: effectiveSrc,
+        preferencesBySource: prefs.bySource,
+        globalPreferredTarget: prefs.globalTarget,
+      });
+
       let cached = findCachedTabTranslation(
         existing,
         message.sourceId,
         activeTrack,
-        existing.targetLanguage,
+        resolvedTarget,
         effectiveSrc,
       );
       if (!cached && message.sourceKind === "generated") {
@@ -1520,7 +1797,7 @@ async function handle(
           cached = findMatchingCachedTranslation(
             record,
             activeTrack,
-            existing.targetLanguage,
+            resolvedTarget,
             effectiveSrc,
           );
         }
@@ -1539,6 +1816,10 @@ async function handle(
         translationRouteKind: cached ? cached.routeKind : null,
         translationFailedIds: cached ? [...cached.failedIds] : [],
         detectedSourceLanguage: detectedLang,
+        targetLanguage: resolvedTarget,
+        targetLanguageManual: sourceSwitched
+          ? false
+          : Boolean(existing.targetLanguageManual),
         view: "original",
         ...(message.playerId !== undefined
           ? { selectedPlayerId: message.playerId }
@@ -1654,24 +1935,47 @@ async function handle(
       const nextSource = message.sourceLanguage
         ? (normalizeTranslationLanguageTag(message.sourceLanguage) ?? "")
         : "";
-      const nextTarget =
-        normalizeTranslationLanguageTag(message.targetLanguage) ??
-        existing.targetLanguage;
-      await saveSessionTargetLanguage(nextTarget);
+      const activeTrack =
+        existing.editedOriginalTrack ??
+        existing.originalTrack ??
+        existing.recognizedOriginalTrack;
+      const effectiveSrc = resolveSourceLanguage({
+        explicitSourceLanguage: nextSource,
+        trackLanguage: activeTrack?.language,
+        detectedSourceLanguage: existing.detectedSourceLanguage,
+      });
+
+      const sourceChanged = nextSource !== existing.sourceLanguage;
+      const targetExplicitlyChanged =
+        message.targetManual !== false &&
+        normalizeTranslationLanguageTag(message.targetLanguage) !==
+          normalizeTranslationLanguageTag(existing.targetLanguage);
+      const prefs = await getTranslationPreferences();
+
+      let nextTarget: string;
+      let nextTargetManual = Boolean(existing.targetLanguageManual);
+      if (targetExplicitlyChanged || message.targetManual === true) {
+        nextTarget =
+          normalizeTranslationLanguageTag(message.targetLanguage) ??
+          existing.targetLanguage;
+        nextTargetManual = true;
+        await saveSourceTargetPreference(effectiveSrc, nextTarget);
+      } else if (sourceChanged && !nextTargetManual) {
+        nextTarget = resolveDefaultTargetLanguage({
+          resolvedSourceLanguage: effectiveSrc,
+          preferencesBySource: prefs.bySource,
+          globalPreferredTarget: prefs.globalTarget,
+        });
+      } else {
+        nextTarget =
+          normalizeTranslationLanguageTag(message.targetLanguage) ??
+          existing.targetLanguage;
+      }
 
       if (existing.activeJob?.kind === "translate") {
         await cancelRunnerJob(message.tabId, existing.activeJob.jobId);
       }
 
-      const activeTrack =
-        existing.editedOriginalTrack ??
-        existing.originalTrack ??
-        existing.recognizedOriginalTrack;
-      const effectiveSrc =
-        nextSource ||
-        existing.detectedSourceLanguage ||
-        activeTrack?.language ||
-        "";
       let cached = findCachedTabTranslation(
         existing,
         existing.selectedSourceId,
@@ -1703,6 +2007,7 @@ async function handle(
         ...existing,
         sourceLanguage: nextSource,
         targetLanguage: nextTarget,
+        targetLanguageManual: nextTargetManual,
         translatedTrack: cached ? cached.translatedTrack : null,
         translationRouteKind: cached ? cached.routeKind : null,
         translationFailedIds: cached ? [...cached.failedIds] : [],

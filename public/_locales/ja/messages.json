@@ -664,5 +664,20 @@
   },
   "translationUnsupportedBrowser": {
     "message": "このブラウザではローカル Chrome 翻訳はサポートされていません。"
+  },
+  "panelResizeHandle": {
+    "message": "字幕パネルのサイズを変更"
+  },
+  "fontSize": {
+    "message": "文字サイズ"
+  },
+  "decreaseFontSize": {
+    "message": "文字サイズを小さくする"
+  },
+  "increaseFontSize": {
+    "message": "文字サイズを大きくする"
+  },
+  "retry": {
+    "message": "再試行"
   }
 }

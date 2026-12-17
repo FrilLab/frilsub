@@ -1,7 +1,14 @@
 import { normalizeLanguageTag, primaryLanguageSubtag } from "./capability";
 
 export const DEFAULT_TARGET_LANGUAGE = "ko" as const;
+export const DEFAULT_KOREAN_TARGET_LANGUAGE = "en" as const;
 const TARGET_LANGUAGE_STORAGE_KEY = "preferredTargetLanguage";
+const PREFERENCES_BY_SOURCE_KEY = "translationPreferencesBySource";
+
+export interface TranslationLanguagePreferences {
+  readonly globalTarget: string;
+  readonly bySource: Readonly<Record<string, string>>;
+}
 
 /**
  * Curated Chrome Translator API language catalog, distinct from the Whisper
@@ -164,49 +171,181 @@ export function formatTranslationLanguageLabel(
   return canonical;
 }
 
-export async function getSessionTargetLanguage(): Promise<string> {
-  try {
-    if (typeof chrome !== "undefined" && chrome.storage?.local) {
-      const localData = await chrome.storage.local.get(
-        TARGET_LANGUAGE_STORAGE_KEY,
-      );
-      const localSaved = localData[TARGET_LANGUAGE_STORAGE_KEY];
-      if (typeof localSaved === "string") {
-        const normalized = normalizeTranslationLanguageTag(localSaved);
-        if (normalized) return normalized;
+/**
+ * Resolves the effective source language in strict priority order:
+ * 1. Explicit user-selected source language.
+ * 2. Reliable subtitle track language metadata.
+ * 3. Automatically detected subtitle or speech language.
+ * 4. Empty string ("") when unknown.
+ */
+export function resolveSourceLanguage(params: {
+  readonly explicitSourceLanguage?: string | null | undefined;
+  readonly trackLanguage?: string | null | undefined;
+  readonly detectedSourceLanguage?: string | null | undefined;
+}): string {
+  for (const candidate of [
+    params.explicitSourceLanguage,
+    params.trackLanguage,
+    params.detectedSourceLanguage,
+  ]) {
+    if (typeof candidate === "string" && candidate.trim()) {
+      const normalized = normalizeTranslationLanguageTag(candidate);
+      if (normalized) return normalized;
+    }
+  }
+  return "";
+}
+
+/**
+ * Resolves the effective target language in strict priority order:
+ * 1. Explicit user selection for the current track.
+ * 2. Previously saved translation preference for the resolved source language.
+ * 3. Global preferred target language, when different from the source.
+ * 4. Korean ("ko") as the default target for non-Korean sources.
+ * 5. English ("en") as the default target for Korean sources.
+ */
+export function resolveDefaultTargetLanguage(params: {
+  readonly explicitTargetLanguage?: string | null | undefined;
+  readonly resolvedSourceLanguage?: string | null | undefined;
+  readonly preferencesBySource?:
+    | Readonly<Record<string, string>>
+    | null
+    | undefined;
+  readonly globalPreferredTarget?: string | null | undefined;
+}): string {
+  const normSource = params.resolvedSourceLanguage
+    ? (normalizeTranslationLanguageTag(params.resolvedSourceLanguage) ?? "")
+    : "";
+
+  if (params.explicitTargetLanguage?.trim()) {
+    const normExplicit = normalizeTranslationLanguageTag(
+      params.explicitTargetLanguage,
+    );
+    if (normExplicit) return normExplicit;
+  }
+
+  if (normSource && params.preferencesBySource) {
+    const savedForSource = params.preferencesBySource[normSource];
+    if (savedForSource) {
+      const normSaved = normalizeTranslationLanguageTag(savedForSource);
+      if (normSaved && !areSameTranslationLanguage(normSource, normSaved)) {
+        return normSaved;
       }
     }
-    if (typeof chrome !== "undefined" && chrome.storage?.session) {
+  }
+
+  if (params.globalPreferredTarget?.trim()) {
+    const normGlobal = normalizeTranslationLanguageTag(
+      params.globalPreferredTarget,
+    );
+    if (
+      normGlobal &&
+      (!normSource || !areSameTranslationLanguage(normSource, normGlobal))
+    ) {
+      return normGlobal;
+    }
+  }
+
+  if (normSource && areSameTranslationLanguage(normSource, "ko")) {
+    return DEFAULT_KOREAN_TARGET_LANGUAGE;
+  }
+  return DEFAULT_TARGET_LANGUAGE;
+}
+
+function sanitizePreferencesBySource(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v !== "string") continue;
+    const normSrc = normalizeTranslationLanguageTag(k);
+    const normTgt = normalizeTranslationLanguageTag(v);
+    if (normSrc && normTgt && !areSameTranslationLanguage(normSrc, normTgt)) {
+      out[normSrc] = normTgt;
+    }
+  }
+  return out;
+}
+
+export async function getTranslationPreferences(): Promise<TranslationLanguagePreferences> {
+  let globalTarget = "";
+  let bySource: Record<string, string> = {};
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      const localData = await chrome.storage.local.get([
+        TARGET_LANGUAGE_STORAGE_KEY,
+        PREFERENCES_BY_SOURCE_KEY,
+      ]);
+      const localSaved = localData[TARGET_LANGUAGE_STORAGE_KEY];
+      if (typeof localSaved === "string") {
+        globalTarget = normalizeTranslationLanguageTag(localSaved) ?? "";
+      }
+      bySource = sanitizePreferencesBySource(
+        localData[PREFERENCES_BY_SOURCE_KEY],
+      );
+    }
+    if (
+      !globalTarget &&
+      typeof chrome !== "undefined" &&
+      chrome.storage?.session
+    ) {
       const data = await chrome.storage.session.get(
         TARGET_LANGUAGE_STORAGE_KEY,
       );
       const saved = data[TARGET_LANGUAGE_STORAGE_KEY];
       if (typeof saved === "string") {
-        const normalized = normalizeTranslationLanguageTag(saved);
-        if (normalized) return normalized;
+        globalTarget = normalizeTranslationLanguageTag(saved) ?? "";
       }
     }
   } catch {
-    // Fall back to default target language.
+    // Fall back to defaults.
   }
-  return DEFAULT_TARGET_LANGUAGE;
+  return {
+    globalTarget: globalTarget || DEFAULT_TARGET_LANGUAGE,
+    bySource,
+  };
 }
 
-export async function saveSessionTargetLanguage(tag: string): Promise<void> {
-  const normalized = normalizeTranslationLanguageTag(tag);
-  if (!normalized) return;
+export async function saveSourceTargetPreference(
+  sourceLanguage: string | null | undefined,
+  targetLanguage: string,
+): Promise<TranslationLanguagePreferences> {
+  const normTarget = normalizeTranslationLanguageTag(targetLanguage);
+  const current = await getTranslationPreferences();
+  if (!normTarget) return current;
+  const normSource = sourceLanguage
+    ? (normalizeTranslationLanguageTag(sourceLanguage) ?? "")
+    : "";
+  const nextBySource: Record<string, string> = { ...current.bySource };
+  if (normSource && !areSameTranslationLanguage(normSource, normTarget)) {
+    nextBySource[normSource] = normTarget;
+  }
+  const next: TranslationLanguagePreferences = {
+    globalTarget: normTarget,
+    bySource: nextBySource,
+  };
   try {
     if (typeof chrome !== "undefined" && chrome.storage?.local) {
       await chrome.storage.local.set({
-        [TARGET_LANGUAGE_STORAGE_KEY]: normalized,
+        [TARGET_LANGUAGE_STORAGE_KEY]: normTarget,
+        [PREFERENCES_BY_SOURCE_KEY]: nextBySource,
       });
     }
     if (typeof chrome !== "undefined" && chrome.storage?.session) {
       await chrome.storage.session.set({
-        [TARGET_LANGUAGE_STORAGE_KEY]: normalized,
+        [TARGET_LANGUAGE_STORAGE_KEY]: normTarget,
       });
     }
   } catch {
     // Ignore storage failures in non-extension test environments.
   }
+  return next;
+}
+
+export async function getSessionTargetLanguage(): Promise<string> {
+  const prefs = await getTranslationPreferences();
+  return prefs.globalTarget;
+}
+
+export async function saveSessionTargetLanguage(tag: string): Promise<void> {
+  await saveSourceTargetPreference(null, tag);
 }

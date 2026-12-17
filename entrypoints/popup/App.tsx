@@ -57,6 +57,7 @@ import { buildFloatingPanelPayload } from "../../lib/video/panel-payload";
 import {
   createEmptyTabPanelState,
   getFloatingPanelPosition,
+  hydrateTabPanelState,
   isActiveJobRunning,
   type SubtitleViewMode,
   type TabPanelState,
@@ -244,9 +245,18 @@ export default function App() {
       activeJob.kind === "translate" &&
       isActiveJobRunning(activeJob),
   );
-  const needsSttConsent = activeJob?.status === "needs_stt_consent";
+  const needsSttConsent =
+    activeJob?.status === "needs_stt_consent" ||
+    panelState?.generationStatus.state === "needs_consent";
   const needsTranslationConsent =
-    activeJob?.status === "needs_translation_consent";
+    activeJob?.status === "needs_translation_consent" ||
+    panelState?.translationStatus.state === "needs_consent";
+  const activeGenProgress = panelState?.generationStatus.progress;
+  const activeTrProgress = panelState?.translationStatus.progress;
+  const translationErrorKey =
+    panelState?.translationStatus.state === "error"
+      ? panelState.translationStatus.errorKey
+      : undefined;
 
   const selectedPlayer = useMemo(
     () =>
@@ -657,11 +667,11 @@ export default function App() {
         return;
       }
       if (changes[`panelState:${tabId}`]) {
-        const next = changes[`panelState:${tabId}`]?.newValue as
-          | TabPanelState
-          | undefined;
-        setPanelState(next ?? null);
-        hydrateDraftFromPanelState(next ?? null);
+        const next = hydrateTabPanelState(
+          changes[`panelState:${tabId}`]?.newValue as TabPanelState | undefined,
+        );
+        setPanelState(next);
+        hydrateDraftFromPanelState(next);
       }
       if (
         changes[`tab:${tabId}`] ||
@@ -964,8 +974,11 @@ export default function App() {
   const handleChangeLanguages = async (
     nextSource: string,
     nextTarget: string,
+    targetManual?: boolean,
   ) => {
-    setPreferredTarget(nextTarget);
+    if (targetManual !== false) {
+      setPreferredTarget(nextTarget);
+    }
     if (tabId === null) return;
     const res = (await chrome.runtime
       .sendMessage({
@@ -974,9 +987,13 @@ export default function App() {
         revision: tabRevisionRef.current,
         sourceLanguage: nextSource,
         targetLanguage: nextTarget,
+        ...(targetManual !== undefined ? { targetManual } : {}),
       })
       .catch(() => null)) as Reply<{ panelState: TabPanelState }> | null;
-    if (res?.ok && res.panelState) setPanelState(res.panelState);
+    if (res?.ok && res.panelState) {
+      setPanelState(res.panelState);
+      setPreferredTarget(res.panelState.targetLanguage);
+    }
   };
 
   const handleChangeView = async (nextView: SubtitleViewMode) => {
@@ -1403,21 +1420,42 @@ export default function App() {
           )}
 
           {isGenerating ? (
-            <div className="contextual-row" role="status">
-              <div className="flex min-w-0 items-center gap-2 text-xs text-muted">
-                <Spinner />
-                <span className="truncate">
-                  {activeJob?.progressText || message("generatingSubtitles")}
-                </span>
+            <div className="progress-block" role="status">
+              <div className="progress-meta">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Spinner />
+                  <span className="truncate">
+                    {activeJob?.progressText ||
+                      panelState?.generationStatus.progressText ||
+                      message("generatingSubtitles")}
+                  </span>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 shrink-0 px-2 text-xs"
+                  onClick={() => void handleCancelJob()}
+                >
+                  {message("cancelAi")}
+                </Button>
               </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-7 px-2 text-xs"
-                onClick={() => void handleCancelJob()}
+              <div
+                className="progress-track"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={activeGenProgress?.percent ?? undefined}
               >
-                {message("cancelAi")}
-              </Button>
+                <div
+                  className={`progress-fill ${activeGenProgress?.percent === null || activeGenProgress?.percent === undefined ? "indeterminate" : ""}`}
+                  style={
+                    activeGenProgress?.percent !== null &&
+                    activeGenProgress?.percent !== undefined
+                      ? { width: `${activeGenProgress.percent}%` }
+                      : undefined
+                  }
+                />
+              </div>
             </div>
           ) : needsSttConsent && pendingSttResource ? (
             <div className="consent-banner" role="status">
@@ -1496,6 +1534,7 @@ export default function App() {
                         void handleChangeLanguages(
                           e.target.value,
                           targetLanguage,
+                          false,
                         )
                       }
                     >
@@ -1517,6 +1556,7 @@ export default function App() {
                         void handleChangeLanguages(
                           sourceLanguage,
                           e.target.value,
+                          true,
                         )
                       }
                     >
@@ -1590,6 +1630,7 @@ export default function App() {
                         void handleChangeLanguages(
                           e.target.value,
                           targetLanguage,
+                          false,
                         )
                       }
                     >
@@ -1611,6 +1652,7 @@ export default function App() {
                         void handleChangeLanguages(
                           sourceLanguage,
                           e.target.value,
+                          true,
                         )
                       }
                     >
@@ -1667,10 +1709,10 @@ export default function App() {
             detectedSourceLanguage={detectedSourceLanguage}
             targetLanguage={targetLanguage}
             onChangeSourceLanguage={(lang) =>
-              void handleChangeLanguages(lang, targetLanguage)
+              void handleChangeLanguages(lang, targetLanguage, false)
             }
             onChangeTargetLanguage={(lang) =>
-              void handleChangeLanguages(sourceLanguage, lang)
+              void handleChangeLanguages(sourceLanguage, lang, true)
             }
             translating={isTranslating}
             canTranslate={Boolean(
@@ -1697,6 +1739,62 @@ export default function App() {
             selectedPlayerId={playerId}
             onSelectPlayer={(id) => void handleSelectPlayer(id)}
           />
+
+          {isTranslating && (
+            <div className="progress-block" role="status">
+              <div className="progress-meta">
+                <span className="truncate">
+                  {panelState?.translationStatus.progressText ||
+                    activeJob?.progressText ||
+                    message("translatingSubtitles")}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 shrink-0 px-2 text-xs"
+                  onClick={() => void handleCancelJob()}
+                >
+                  {message("cancelAi")}
+                </Button>
+              </div>
+              <div
+                className="progress-track"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={activeTrProgress?.percent ?? undefined}
+              >
+                <div
+                  className={`progress-fill ${activeTrProgress?.percent === null || activeTrProgress?.percent === undefined ? "indeterminate" : ""}`}
+                  style={
+                    activeTrProgress?.percent !== null &&
+                    activeTrProgress?.percent !== undefined
+                      ? { width: `${activeTrProgress.percent}%` }
+                      : undefined
+                  }
+                />
+              </div>
+            </div>
+          )}
+
+          {!isTranslating &&
+            !needsTranslationConsent &&
+            translationErrorKey &&
+            translationErrorKey !== "translationRouteSameLanguage" && (
+              <div className="progress-meta" role="status">
+                <span className="truncate">
+                  {message(translationErrorKey) || message("translationFailed")}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 shrink-0 px-2 text-xs"
+                  onClick={() => void handleStartTranslation(false)}
+                >
+                  {message("retry")}
+                </Button>
+              </div>
+            )}
 
           {needsTranslationConsent && (
             <div className="consent-banner" role="status">

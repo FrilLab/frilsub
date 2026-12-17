@@ -84,6 +84,8 @@ export interface SaveGeneratedTranscriptOptions {
   readonly completedChunkIndices?: readonly number[];
   readonly failedChunkIndices?: readonly number[];
   readonly preserveTranslations?: boolean;
+  /** Unfinished record this one continues; dropped unless the user edited it. */
+  readonly continuesId?: string;
 }
 
 function fnv1a64Hex(input: string): string {
@@ -257,6 +259,30 @@ export function findMatchingGeneratedCache(
     }
   }
   return null;
+}
+
+/**
+ * Finds the unfinished transcript on screen when the player has since switched
+ * quality: the bytes (and fingerprint) differ, the recording does not. The
+ * caller passes an id only while the same video is still selected.
+ */
+export function findResumableGeneratedRecord(
+  records: readonly GeneratedTranscriptRecord[],
+  recordId: string | undefined,
+  query: Omit<
+    Parameters<typeof findMatchingGeneratedCache>[1],
+    "audioFingerprint"
+  >,
+): GeneratedTranscriptRecord | null {
+  const record = records.find((item) => item.id === recordId);
+  const id = record?.cacheIdentity;
+  if (record?.status !== "partial" || !id) return null;
+  if (Math.abs(id.durationMs - query.durationMs) > 250) return null;
+  return findMatchingGeneratedCache([record], {
+    ...query,
+    audioFingerprint: id.audioFingerprint,
+    durationMs: id.durationMs,
+  });
 }
 
 /**
@@ -478,7 +504,15 @@ export async function saveGeneratedTranscript(
     };
     const next = [
       record,
-      ...existing.filter((item) => item.id !== record.id),
+      ...existing.filter(
+        (item) =>
+          item.id !== record.id &&
+          !(
+            item.id === options.continuesId &&
+            item.status === "partial" &&
+            !item.editedTrack
+          ),
+      ),
     ].slice(0, MAX_GENERATED_PER_TAB);
     const ok = await enforceGlobalBudgetAndWrite(tabId, next);
     return ok ? record : null;

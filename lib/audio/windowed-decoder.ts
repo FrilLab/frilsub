@@ -10,8 +10,11 @@ export const DEFAULT_WINDOW_DURATION_MS = 25_000;
 export const DEFAULT_LOOKAHEAD_MS = 90_000;
 export const DEFAULT_MAX_PENDING_WINDOWS = 2;
 export const DEFAULT_WINDOW_OVERLAP_MS = 500;
-/** Windowed decoding never holds the full recording, so it allows longer media. */
-export const MAX_WINDOWED_DURATION_MS = 3 * 60 * 60 * 1000;
+/**
+ * Windowed decoding never holds the full recording. This bound keeps a complete
+ * transcript within the per-track session storage limit.
+ */
+export const MAX_WINDOWED_DURATION_MS = 2 * 60 * 60 * 1000;
 
 export interface WindowDescriptor {
   readonly index: number;
@@ -49,7 +52,11 @@ export interface WindowedAudioSource {
   readonly meta: WindowedAudioSourceMeta;
   readonly windows: readonly WindowDescriptor[];
   decodeWindow(index: number): Promise<DecodedAudioWindow>;
-  readProbeSamples(maxSeconds?: number): Promise<Float32Array>;
+  /** Collects speech for language detection, searching from `startMs` onward. */
+  readProbeSamples(
+    maxSeconds?: number,
+    startMs?: number,
+  ): Promise<Float32Array>;
   releaseWindow(win: DecodedAudioWindow): void;
   releaseAll(): void;
 }
@@ -61,6 +68,7 @@ export async function readSpokenProbeSamples(
   sampleRate: number,
   maxSeconds: number,
   silenceThresholdRms: number,
+  startMs = 0,
 ): Promise<Float32Array> {
   const maxSamples = Math.max(1, Math.round(sampleRate * maxSeconds));
   const probe = new Float32Array(maxSamples);
@@ -68,7 +76,14 @@ export async function readSpokenProbeSamples(
 
   // Search the full recording in bounded windows. Long introductions or
   // leading silence must not hide the spoken language from acoustic detection.
-  for (const descriptor of windows) {
+  const first = Math.max(
+    0,
+    windows.findIndex((window) => window.sourceEndMs > startMs),
+  );
+  for (const descriptor of [
+    ...windows.slice(first),
+    ...windows.slice(0, first),
+  ]) {
     if (written >= maxSamples) break;
     const window = await decodeWindow(descriptor.index);
     try {
@@ -204,7 +219,10 @@ export function createPcmWindowedAudioSource(
         ownsSamples: false,
       };
     },
-    async readProbeSamples(maxSeconds = 30): Promise<Float32Array> {
+    async readProbeSamples(
+      maxSeconds = 30,
+      startMs = 0,
+    ): Promise<Float32Array> {
       return readSpokenProbeSamples(
         windows,
         (index) => this.decodeWindow(index),
@@ -212,6 +230,7 @@ export function createPcmWindowedAudioSource(
         sampleRate,
         Math.max(1, maxSeconds),
         silenceThresholdRms,
+        startMs,
       );
     },
     releaseWindow(_win: DecodedAudioWindow): void {

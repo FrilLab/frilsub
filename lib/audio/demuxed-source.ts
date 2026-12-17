@@ -249,7 +249,7 @@ export async function createDemuxedWindowedSource(
           ownsSamples: true,
         };
       },
-      readProbeSamples(maxSeconds = 30) {
+      readProbeSamples(maxSeconds = 30, startMs = 0) {
         return readSpokenProbeSamples(
           windows,
           (index) => source.decodeWindow(index),
@@ -257,6 +257,7 @@ export async function createDemuxedWindowedSource(
           sampleRate,
           Math.max(1, maxSeconds),
           silence,
+          startMs,
         );
       },
       releaseWindow(window) {

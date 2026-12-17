@@ -27,12 +27,12 @@ export interface FloatingPanelPosition {
 
 export const DEFAULT_PANEL_WIDTH = 420;
 export const MIN_PANEL_WIDTH = 280;
-export const MAX_PANEL_WIDTH = 760;
+export const MAX_PANEL_WIDTH = 1600;
 export const MIN_PANEL_HEIGHT = 94;
-export const MAX_PANEL_HEIGHT = 420;
+export const MAX_PANEL_HEIGHT = 900;
 export const DEFAULT_PANEL_FONT_SIZE = 16;
 export const MIN_PANEL_FONT_SIZE = 12;
-export const MAX_PANEL_FONT_SIZE = 42;
+export const MAX_PANEL_FONT_SIZE = 96;
 
 export type JobStage =
   | "idle"

@@ -117,7 +117,13 @@ export interface ProgressiveJobSnapshot {
   readonly isPartial: boolean;
 }
 
+/** Changes translation for a running job without repeating speech recognition. */
+export interface ProgressiveJobControls {
+  setTranslationTarget(targetLanguage: string, allowDownload: boolean): void;
+}
+
 export interface ProgressiveSubtitleJobOptions {
+  readonly onControls?: (controls: ProgressiveJobControls) => void;
   readonly jobId?: string;
   readonly mode: ProgressiveJobMode;
   /** `"auto"` (default) or explicit Whisper language code. */
@@ -258,6 +264,10 @@ export function selectProgressiveStrategy(params: {
   return "pipelined";
 }
 
+const BACKLOG_BATCH_SIZE = 6;
+/** Stops a job whose media has become unreachable, keeping finished cues. */
+const MAX_CONSECUTIVE_READ_FAILURES = 3;
+
 function isUnderHeapPressure(): boolean {
   const perf = globalThis.performance as Performance & {
     memory?: { usedJSHeapSize?: number; jsHeapSizeLimit?: number };
@@ -325,6 +335,35 @@ function buildProbeSamples(
  * source-time IDs, and translates finalized batches incrementally using a
  * bounded queue with backpressure or safe sequential fallback.
  */
+/**
+ * Whisper sometimes reports a word with no duration. Such a cue can be neither
+ * shown nor exported, so its text joins the neighbouring cue's real time range.
+ */
+export function foldZeroLengthSegments<
+  T extends { startMs: number | null; endMs: number | null; text: string },
+>(segments: readonly T[], language: string): T[] {
+  const gap = /^(?:ja|zh|th)\b/.test(language) ? "" : " ";
+  const folded: T[] = [];
+  let carried = "";
+  for (const segment of segments) {
+    const text = [carried, segment.text].filter(Boolean).join(gap);
+    if (segment.startMs !== null && segment.startMs === segment.endMs) {
+      carried = text;
+      continue;
+    }
+    folded.push({ ...segment, text });
+    carried = "";
+  }
+  const last = folded.at(-1);
+  if (carried && last) {
+    folded[folded.length - 1] = {
+      ...last,
+      text: [last.text, carried].join(gap),
+    };
+  }
+  return folded;
+}
+
 export async function runProgressiveSubtitleJob(
   audio: ExtractedAudioSource,
   options: ProgressiveSubtitleJobOptions,
@@ -467,6 +506,8 @@ export async function runProgressiveSubtitleJob(
     : "idle";
   let pendingTranslationPlan: TranslationRoutePlan | undefined;
   let translationErrorCode: string | undefined;
+  let translationPrepared = false;
+  let targetChosenByUser = false;
   let normalizedTarget = options.targetLanguage
     ? (normalizeTranslationLanguageTag(options.targetLanguage) ??
       options.targetLanguage)
@@ -526,6 +567,7 @@ export async function runProgressiveSubtitleJob(
   let timeToFirstTranslatedMs: number | null =
     translatedById.size > 0 ? 0 : null;
   let cancelled = false;
+  let mediaErrorCode: string | undefined;
 
   const trackId = `generated:${audio.id}:${Date.now()}`;
 
@@ -815,8 +857,12 @@ export async function runProgressiveSubtitleJob(
     fn?.();
   };
 
+  // Bumped when the target language changes so late results are discarded.
+  let translationEpoch = 0;
   const translateUnitBatch = async (batch: readonly FinalizedUnit[]) => {
-    if (!routeTranslator || batch.length === 0) return;
+    const translator = routeTranslator;
+    if (!translator || batch.length === 0) return;
+    const epoch = translationEpoch;
     const signal = options.signal ?? new AbortController().signal;
     for (const unit of batch) {
       if (signal.aborted) {
@@ -825,7 +871,8 @@ export async function runProgressiveSubtitleJob(
       }
       if (translatedById.has(unit.id)) continue;
       try {
-        const res = await routeTranslator.translateText(unit.text, signal);
+        const res = await translator.translateText(unit.text, signal);
+        if (epoch !== translationEpoch) return;
         translatedById.set(unit.id, res.text);
         pendingTranslatedDeltas.push({
           id: unit.id,
@@ -851,6 +898,7 @@ export async function runProgressiveSubtitleJob(
           unit.endMs ?? unit.startMs ?? translatedThroughMs,
         );
       } catch (error) {
+        if (epoch !== translationEpoch) return;
         const isAbort =
           signal.aborted ||
           (error instanceof DOMException && error.name === "AbortError");
@@ -924,6 +972,133 @@ export async function runProgressiveSubtitleJob(
     translationQueue.push([...batch]);
     notifyConsumer();
   };
+
+  /** Queues every recognized cue still lacking a translation, playhead first. */
+  const queueUntranslatedUnits = () => {
+    const playheadMs =
+      options.getPriorityStartMs?.() ?? options.priorityStartMs ?? 0;
+    const missing = finalizedUnits.filter((u) => !translatedById.has(u.id));
+    const ahead = missing.filter((u) => (u.endMs ?? 0) >= playheadMs);
+    const behind = missing.filter((u) => (u.endMs ?? 0) < playheadMs);
+    for (const units of [ahead, behind]) {
+      for (let i = 0; i < units.length; i += BACKLOG_BATCH_SIZE) {
+        translationQueue.push(units.slice(i, i + BACKLOG_BATCH_SIZE));
+      }
+    }
+    if (translationQueue.length === 0) return;
+    startTranslationConsumer();
+    notifyConsumer();
+  };
+
+  const prepareTranslation = async (
+    allowDownload: boolean | undefined,
+  ): Promise<void> => {
+    const epoch = translationEpoch;
+    // Prepare single reusable Chrome Translator session(s) once source language is known.
+    // Explicitly preserve translation readiness / download-required / unsupported states
+    // instead of silently discarding translation while STT runs.
+    if (translationEnabled && normalizedTarget) {
+      if (areSameTranslationLanguage(outputLanguage, normalizedTarget)) {
+        translationEnabled = false;
+        translationStage = "skipped_same_language";
+      } else {
+        const plan = await resolveTranslationRoute(
+          { sourceLanguage: outputLanguage, targetLanguage: normalizedTarget },
+          options.scope,
+        );
+        if (epoch !== translationEpoch) return;
+        options.onRouteResolved?.(plan);
+        if (plan.kind === "direct" || plan.kind === "pivot-en") {
+          if (plan.requiresDownload && allowDownload === false) {
+            // Surface explicit consent requirement while continuing to generate original cues.
+            translationEnabled = false;
+            translationStage = "download_required";
+            pendingTranslationPlan = plan;
+          } else {
+            if (plan.requiresDownload) {
+              translationStage = "downloading";
+            }
+            const prepTr = await prepareRouteTranslator(plan, {
+              ...(options.signal ? { signal: options.signal } : {}),
+              ...(options.scope ? { scope: options.scope } : {}),
+              ...(allowDownload !== undefined ? { allowDownload } : {}),
+              onStateChange: (st) => {
+                if (st.state === "downloading") {
+                  translationStage = "downloading";
+                }
+                options.onTranslationStateChange?.(st);
+              },
+            });
+            if (epoch !== translationEpoch) {
+              // A newer target superseded this preparation.
+              if (prepTr.ok) prepTr.translator.destroy();
+              return;
+            }
+            if (prepTr.ok) {
+              routeTranslator = prepTr.translator;
+              routeKind = prepTr.translator.routeKind;
+              translationStage = "processing";
+              queueUntranslatedUnits();
+            } else if (prepTr.cancelled || options.signal?.aborted) {
+              cancelled = true;
+              translationStage = "cancelled";
+            } else if (prepTr.status.state === "downloadable") {
+              translationEnabled = false;
+              translationStage = "download_required";
+              pendingTranslationPlan = plan;
+            } else {
+              translationEnabled = false;
+              translationStage =
+                prepTr.status.state === "unsupported"
+                  ? "unsupported"
+                  : "failed";
+              translationErrorCode =
+                prepTr.status.errorCode ?? prepTr.status.state;
+            }
+          }
+        } else {
+          translationEnabled = false;
+          translationStage =
+            plan.state === "unsupported" ? "unsupported" : "failed";
+          translationErrorCode = plan.errorCode ?? plan.state;
+        }
+      }
+    }
+  };
+
+  let pendingRetarget: Promise<void> | null = null;
+  options.onControls?.({
+    setTranslationTarget(targetLanguage, allowDownload) {
+      translationEpoch += 1;
+      routeTranslator?.destroy();
+      routeTranslator = null;
+      routeKind = undefined;
+      translationQueue.length = 0;
+      notifyProducer();
+      translatedById.clear();
+      intermediateEnglishById.clear();
+      pendingTranslatedDeltas = [];
+      failedTranslationCueIds.length = 0;
+      completedTranslatedDurationMs = 0;
+      translatedThroughMs = 0;
+      pendingTranslationPlan = undefined;
+      translationErrorCode = undefined;
+      translationEnabled = true;
+      translationStage = "preparing";
+      normalizedTarget =
+        normalizeTranslationLanguageTag(targetLanguage) ?? targetLanguage;
+      targetChosenByUser = true;
+      // Before detection finishes, the normal preparation step picks this up.
+      if (!outputLanguage || !translationPrepared) return;
+      const run = prepareTranslation(allowDownload)
+        .catch(() => {
+          translationEnabled = false;
+          translationStage = "failed";
+        })
+        .then(() => emitSnapshot("processing"));
+      pendingRetarget = run;
+    },
+  });
 
   // Overlap boundary state: holds segments near the end of chunk i until chunk i+1
   // resolves overlap deduplication.
@@ -1019,7 +1194,14 @@ export async function runProgressiveSubtitleJob(
       }
 
       const probe = windowedSource
-        ? await windowedSource.readProbeSamples(30)
+        ? await windowedSource.readProbeSamples(
+            30,
+            Math.max(
+              0,
+              (options.getPriorityStartMs?.() ?? options.priorityStartMs ?? 0) -
+                windowedSource.meta.timelineOffsetMs,
+            ),
+          )
         : buildProbeSamples(nonSilentChunks, audio.sampleRate);
       const probeSampleRate = windowedSource
         ? windowedSource.meta.sampleRate
@@ -1078,7 +1260,12 @@ export async function runProgressiveSubtitleJob(
       outputLanguage = languageDetection.language;
     }
 
-    if (translationEnabled && outputLanguage && options.resolveTargetLanguage) {
+    if (
+      translationEnabled &&
+      outputLanguage &&
+      options.resolveTargetLanguage &&
+      !targetChosenByUser
+    ) {
       const resolvedTarget =
         await options.resolveTargetLanguage(outputLanguage);
       if (options.signal?.aborted) {
@@ -1094,81 +1281,8 @@ export async function runProgressiveSubtitleJob(
         normalizeTranslationLanguageTag(resolvedTarget) ?? resolvedTarget;
     }
 
-    // Prepare single reusable Chrome Translator session(s) once source language is known.
-    // Explicitly preserve translation readiness / download-required / unsupported states
-    // instead of silently discarding translation while STT runs.
-    if (translationEnabled && normalizedTarget) {
-      if (areSameTranslationLanguage(outputLanguage, normalizedTarget)) {
-        translationEnabled = false;
-        translationStage = "skipped_same_language";
-      } else {
-        const plan = await resolveTranslationRoute(
-          { sourceLanguage: outputLanguage, targetLanguage: normalizedTarget },
-          options.scope,
-        );
-        options.onRouteResolved?.(plan);
-        if (plan.kind === "direct" || plan.kind === "pivot-en") {
-          if (
-            plan.requiresDownload &&
-            options.allowTranslationDownload === false
-          ) {
-            // Surface explicit consent requirement while continuing to generate original cues.
-            translationEnabled = false;
-            translationStage = "download_required";
-            pendingTranslationPlan = plan;
-          } else {
-            if (plan.requiresDownload) {
-              translationStage = "downloading";
-            }
-            const prepTr = await prepareRouteTranslator(plan, {
-              ...(options.signal ? { signal: options.signal } : {}),
-              ...(options.scope ? { scope: options.scope } : {}),
-              ...(options.allowTranslationDownload !== undefined
-                ? { allowDownload: options.allowTranslationDownload }
-                : {}),
-              onStateChange: (st) => {
-                if (st.state === "downloading") {
-                  translationStage = "downloading";
-                }
-                options.onTranslationStateChange?.(st);
-              },
-            });
-            if (prepTr.ok) {
-              routeTranslator = prepTr.translator;
-              routeKind = prepTr.translator.routeKind;
-              translationStage = "processing";
-              // Translate any pre-seeded initial cues that lack cached translation.
-              const untranslatedInitial = finalizedUnits.filter(
-                (u) => !translatedById.has(u.id),
-              );
-              if (untranslatedInitial.length > 0) {
-                await enqueueForTranslation(untranslatedInitial);
-              }
-            } else if (prepTr.cancelled || options.signal?.aborted) {
-              cancelled = true;
-              translationStage = "cancelled";
-            } else if (prepTr.status.state === "downloadable") {
-              translationEnabled = false;
-              translationStage = "download_required";
-              pendingTranslationPlan = plan;
-            } else {
-              translationEnabled = false;
-              translationStage =
-                prepTr.status.state === "unsupported"
-                  ? "unsupported"
-                  : "failed";
-              translationErrorCode =
-                prepTr.status.errorCode ?? prepTr.status.state;
-            }
-          }
-        } else {
-          translationEnabled = false;
-          translationStage =
-            plan.state === "unsupported" ? "unsupported" : "failed";
-          translationErrorCode = plan.errorCode ?? plan.state;
-        }
-      }
-    }
+    translationPrepared = true;
+    await prepareTranslation(options.allowTranslationDownload);
 
     emitSnapshot("processing");
 
@@ -1238,6 +1352,7 @@ export async function runProgressiveSubtitleJob(
     });
 
     let previousChunkOrderIdx: number | null = null;
+    let consecutiveReadFailures = 0;
     while (true) {
       if (options.signal?.aborted) {
         cancelled = true;
@@ -1271,7 +1386,30 @@ export async function runProgressiveSubtitleJob(
       let chunkIsSilence: boolean;
 
       if (windowedSource) {
-        decodedWin = await windowedSource.decodeWindow(i);
+        try {
+          decodedWin = await windowedSource.decodeWindow(i);
+          consecutiveReadFailures = 0;
+        } catch (error) {
+          if (options.signal?.aborted) {
+            cancelled = true;
+            break;
+          }
+          // One unreadable window must not discard the rest of the recording.
+          mediaErrorCode =
+            error instanceof Error ? error.message : "audioUnavailable";
+          consecutiveReadFailures += 1;
+          scheduler.markFailed(i);
+          failedSttChunkIndices.push(i);
+          completedChunks += 1;
+          emitSnapshot("processing");
+          if (
+            mediaErrorCode === "permissionDenied" ||
+            consecutiveReadFailures >= MAX_CONSECUTIVE_READ_FAILURES
+          ) {
+            break;
+          }
+          continue;
+        }
         chunkIndex = decodedWin.index;
         chunkSamples = decodedWin.samples;
         chunkSampleRate = decodedWin.sampleRate;
@@ -1390,7 +1528,10 @@ export async function runProgressiveSubtitleJob(
         }
 
         // Flush previous chunk's held boundary segments now that this chunk is ready.
-        const combinedToProcess = [...heldBoundary, ...chunkSegments];
+        const combinedToProcess = [
+          ...heldBoundary,
+          ...foldZeroLengthSegments(chunkSegments, outputLanguage),
+        ];
         heldBoundary = [];
 
         const nextSpokenStartMs = nextSpokenStartByIndex.get(i);
@@ -1492,6 +1633,7 @@ export async function runProgressiveSubtitleJob(
       }
     }
 
+    if (pendingRetarget) await pendingRetarget;
     sttDone = true;
     notifyConsumer();
     if (consumerPromise) {
@@ -1505,7 +1647,7 @@ export async function runProgressiveSubtitleJob(
     zeroChunkBuffers(chunks);
     windowedSource?.releaseAll();
     await safeDestroyStt(session);
-    routeTranslator?.destroy();
+    (routeTranslator as ReusableRouteTranslator | null)?.destroy();
   }
 
   const elapsedMs = Math.max(0, now() - startTime);
@@ -1524,7 +1666,7 @@ export async function runProgressiveSubtitleJob(
       return {
         ok: false,
         status: "failed",
-        errorCode: "stt_failed",
+        errorCode: mediaErrorCode ?? "stt_failed",
         message: "All spoken audio chunks failed to transcribe.",
         elapsedMs,
       };
@@ -1540,7 +1682,7 @@ export async function runProgressiveSubtitleJob(
 
   // Finalize truthful translationStage: never report completed translation if
   // download consent was required, route was unsupported/failed, or cues failed.
-  if (translationStage === "processing") {
+  if ((translationStage as ProgressiveTranslationStage) === "processing") {
     if (cancelled) {
       translationStage =
         translatedById.size > 0 ? "partially_completed" : "cancelled";

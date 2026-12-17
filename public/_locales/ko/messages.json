@@ -537,7 +537,7 @@
     "message": "세션 캐시에서 재사용됨 (재변환 없음)."
   },
   "cachePartialNotice": {
-    "message": "부분 자막이 캐시됨 ($1) — 남은 구간을 이어서 처리할 수 있습니다."
+    "message": "자막이 아직 일부만 생성되었습니다. 이어서 나머지를 생성할 수 있습니다."
   },
   "cacheTranslationReused": {
     "message": "캐시된 번역을 재사용했습니다."
@@ -648,7 +648,7 @@
     "message": "감지된 자막이 없습니다. 자막을 켠 상태로 동영상을 재생하세요."
   },
   "panelConsentNeeded": {
-    "message": "FrilSub 탭에서 로컬 모델 다운로드를 확인해 주세요."
+    "message": "로컬 모델 다운로드가 필요합니다. 번역을 눌러 확인하세요."
   },
   "runnerActiveSubtitle": {
     "message": "로컬에서 자막을 처리하고 있습니다. 동영상 탭으로 돌아가셔도 계속 진행됩니다."

@@ -10,6 +10,7 @@ import {
   MAX_AUDIO_INPUT_BYTES,
 } from "../stt-poc/audio";
 import { decodeMediaSegment } from "./demuxed-source";
+import { canonicalMediaPath } from "./detector";
 import {
   DEFAULT_WINDOW_DURATION_MS,
   type DecodedAudioWindow,
@@ -971,7 +972,10 @@ export function createSegmentedVodWindowedSource(
         ownsSamples: true,
       };
     },
-    async readProbeSamples(maxSeconds = 30): Promise<Float32Array> {
+    async readProbeSamples(
+      maxSeconds = 30,
+      startMs = 0,
+    ): Promise<Float32Array> {
       return readSpokenProbeSamples(
         windows,
         async (index) => {
@@ -995,6 +999,7 @@ export function createSegmentedVodWindowedSource(
         targetRate,
         Math.max(1, maxSeconds),
         silenceThresholdRms,
+        startMs,
       );
     },
     releaseWindow(win: DecodedAudioWindow): void {
@@ -1126,7 +1131,22 @@ export async function loadSegmentedVodWindowedSource(
   options: VodLoadOptions & {
     readonly decodeSegment?: typeof decodeMediaSegment;
   },
-): Promise<WindowedAudioSource> {
+): Promise<{ source: WindowedAudioSource; fingerprint: string }> {
   const { plan } = await loadVodPlan(manifestUrl, kind, options);
-  return createSegmentedVodWindowedSource(plan, { ...meta, kind }, options);
+  // Identify the stream by its segment layout, without signed query values.
+  const layout = plan.segments.map(({ url, durationMs, byteRange }) => [
+    canonicalMediaPath(url),
+    durationMs,
+    byteRange?.start,
+  ]);
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify([meta.pageOrigin, kind, layout])),
+  );
+  return {
+    source: createSegmentedVodWindowedSource(plan, { ...meta, kind }, options),
+    fingerprint: [...new Uint8Array(digest)]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join(""),
+  };
 }

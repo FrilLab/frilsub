@@ -139,6 +139,7 @@ function validId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 128;
 }
 
+/** Tab IDs and revisions are both non-negative safe integers. */
 function validRevision(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -273,6 +274,9 @@ export function isRunnerRuntimeMessage(
   const message = value as Record<string, unknown>;
   if (message.type === "RUNNER_READY" || message.type === "RUNNER_IDLE_CLOSE") {
     return true;
+  }
+  if (message.type === "RUNNER_CONSENT_ANSWERED") {
+    return validRevision(message.tabId);
   }
   if (message.type === "RUNNER_RESOLVE_TARGET_LANGUAGE") {
     return (

@@ -534,7 +534,7 @@ describe("generated subtitle translation consent, windowed decoding, and progres
       }),
     ).toEqual({ width: 584, height: 300 });
     expect(clampPanelFontSize(4)).toBe(12);
-    expect(clampPanelFontSize(99)).toBe(42);
+    expect(clampPanelFontSize(120)).toBe(96);
 
     await saveFloatingPanelPosition({
       xRatio: 0.25,

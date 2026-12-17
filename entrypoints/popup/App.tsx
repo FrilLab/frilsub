@@ -52,6 +52,7 @@ import { countCodePoints } from "../../lib/subtitles/detector";
 import { textFilename } from "../../lib/subtitles/parser";
 import {
   createUntimedSubtitleTrack,
+  formatVttTimestamp,
   serializeSubtitleTrack,
   subtitleExportFilename,
 } from "../../lib/subtitles/serializer";
@@ -1452,6 +1453,12 @@ export default function App() {
           (panelState?.translationFailedIds.length ?? 0) === 0)),
   );
   const hasActiveSubtitle = Boolean(draft || loading || isGenerating);
+  // A finished subtitle needs no generate row; an unfinished one can resume.
+  const partialRecord = generatedRecords.find(
+    (record) =>
+      record.id === selectedGeneratedId && record.status === "partial",
+  );
+  const showMediaActions = !hasActiveSubtitle || Boolean(partialRecord);
 
   // Independent session memo handlers (strictly isolated from detected/generated tracks).
   const memoDisplayText = memoView === "translated" ? memoTranslatedText : memo;
@@ -1834,16 +1841,18 @@ export default function App() {
                 </Button>
               </div>
             </div>
-          ) : canRunPrimaryAction ? (
+          ) : !showMediaActions ? null : canRunPrimaryAction ? (
             <div className="contextual-stack">
               <div className="contextual-row">
                 <p className="m-0 text-xs text-muted">
-                  {message(
-                    mediaAvailability.kind === "accessible" ||
-                      mediaAvailability.kind === "ambiguous"
-                      ? "mediaReadyToGenerate"
-                      : "emptyTitle",
-                  )}
+                  {partialRecord
+                    ? message("cachePartialNotice")
+                    : message(
+                        mediaAvailability.kind === "accessible" ||
+                          mediaAvailability.kind === "ambiguous"
+                          ? "mediaReadyToGenerate"
+                          : "emptyTitle",
+                      )}
                 </p>
                 <div className="flex shrink-0 items-center gap-1">
                   <Button
@@ -1864,7 +1873,9 @@ export default function App() {
                     onClick={() => void handlePrimaryAction()}
                   >
                     <Sparkles size={12} aria-hidden="true" />
-                    {message("generateSubtitles")}
+                    {message(
+                      partialRecord ? "resumeRemaining" : "generateSubtitles",
+                    )}
                   </Button>
                 </div>
               </div>

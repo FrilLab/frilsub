@@ -18,17 +18,24 @@ import { getDefaultLocalSttEngine } from "../../lib/stt/engine";
 import {
   findMatchingCachedTranslation,
   findMatchingGeneratedCache,
+  findResumableGeneratedRecord,
   type GeneratedCacheIdentity,
   type GeneratedTranscriptRecord,
 } from "../../lib/stt/history";
 import { WHISPER_AUTO_LANGUAGE } from "../../lib/stt/languages";
 import {
+  type ProgressiveJobControls,
   type ProgressiveJobSnapshot,
+  type ProgressiveSubtitleJobResult,
   runProgressiveWindowedSubtitleJob,
 } from "../../lib/stt/progressive-pipeline";
 import { WHISPER_BASE_Q8_REVISION } from "../../lib/stt/whisper-model";
 import type { AudioEntry } from "../../types/audio";
-import type { RunnerRuntimeMessage, SubtitleTrack } from "../../types/subtitle";
+import type {
+  CancelledGeneration,
+  RunnerRuntimeMessage,
+  SubtitleTrack,
+} from "../../types/subtitle";
 
 type StartGenerationCommand = {
   type: "RUNNER_START_GENERATION";
@@ -44,6 +51,7 @@ type StartGenerationCommand = {
   allowTranslationDownload: boolean;
   priorityStartMs?: number;
   existingGeneratedRecords: readonly GeneratedTranscriptRecord[];
+  resumeRecordId?: string;
 };
 
 type StartTranslationCommand = {
@@ -72,11 +80,20 @@ type PlayheadSeekCommand = {
   timeMs: number;
 };
 
+type SetTranslationCommand = {
+  type: "RUNNER_SET_TRANSLATION";
+  tabId: number;
+  jobId: string;
+  targetLanguage: string;
+  allowTranslationDownload: boolean;
+};
+
 type RunnerCommand =
   | StartGenerationCommand
   | StartTranslationCommand
   | CancelJobCommand
   | PlayheadSeekCommand
+  | SetTranslationCommand
   | { type: "RUNNER_PING" };
 
 interface ActiveRunnerTask {
@@ -87,6 +104,10 @@ interface ActiveRunnerTask {
   readonly controller: AbortController;
   label: string;
   statusText: string;
+  /** Present while speech recognition runs; changes translation in place. */
+  setTranslation?: ProgressiveJobControls["setTranslationTarget"] | undefined;
+  /** Resolves with the finished cues once a cancelled recognition run stops. */
+  partialResult?: Promise<CancelledGeneration | null>;
   pendingConsent?:
     | {
         kind: "stt" | "translation";
@@ -96,6 +117,15 @@ interface ActiveRunnerTask {
         onCancel: () => void;
       }
     | undefined;
+}
+
+function reportConsentAnswered(tabId: number) {
+  void chrome.runtime
+    .sendMessage({
+      type: "RUNNER_CONSENT_ANSWERED",
+      tabId,
+    } satisfies RunnerRuntimeMessage)
+    .catch(() => undefined);
 }
 
 const activeTasks = new Map<number, ActiveRunnerTask>();
@@ -186,7 +216,27 @@ function scheduleIdleCloseCheck() {
   }, 4_000);
 }
 
+let renderedCards = "";
+const statusElements = new Map<string, HTMLElement>();
+
 function renderRunnerUi() {
+  // Progress arrives several times a second. Rebuild only when the cards change
+  // so a button is never replaced in the middle of a click.
+  const cards = JSON.stringify(
+    [...activeTasks.values()].map((task) => [
+      task.jobId,
+      task.label,
+      task.pendingConsent?.promptText,
+    ]),
+  );
+  for (const task of activeTasks.values()) {
+    const status = statusElements.get(task.jobId);
+    if (status) status.textContent = task.statusText;
+  }
+  if (cards === renderedCards) return;
+  renderedCards = cards;
+  statusElements.clear();
+
   const subtitleEl = document.getElementById("runner-subtitle");
   const listEl = document.getElementById("runner-tasks");
   if (!subtitleEl || !listEl) return;
@@ -210,6 +260,7 @@ function renderRunnerUi() {
     const meta = document.createElement("p");
     meta.className = "task-meta";
     meta.textContent = task.statusText;
+    statusElements.set(task.jobId, meta);
 
     const actions = document.createElement("div");
     actions.className = "actions";
@@ -223,12 +274,16 @@ function renderRunnerUi() {
       confirmBtn.addEventListener("click", () => {
         // Direct user click supplies genuine Chrome user activation.
         consent.onConfirm();
+        reportConsentAnswered(task.tabId);
       });
 
       const cancelBtn = document.createElement("button");
       cancelBtn.type = "button";
       cancelBtn.textContent = msg("cancelAi");
-      cancelBtn.addEventListener("click", () => consent.onCancel());
+      cancelBtn.addEventListener("click", () => {
+        consent.onCancel();
+        reportConsentAnswered(task.tabId);
+      });
       actions.append(confirmBtn, cancelBtn);
     } else {
       const cancelBtn = document.createElement("button");
@@ -456,21 +511,14 @@ async function executeGenerationInsideTask(
       cmd.resource.kind === "hls-manifest" ||
       cmd.resource.kind === "dash-manifest"
     ) {
-      // Unencrypted on-demand HLS/DASH VOD pipeline: fetches & decodes strictly
-      // one bounded ~25s window at a time without downloading the full stream.
-      windowedSource = await loadSegmentedVodWindowedSource(
+      const opened = await loadSegmentedVodWindowedSource(
         cmd.resource.url,
         cmd.resource.kind,
         baseAudioMeta,
         { signal: controller.signal, authorizeUrl: hasHostAccess },
       );
-      if (!isCurrent()) {
-        finishCleanup();
-        return;
-      }
-      // Segmented media is fetched on demand. Skip transcript cache identity
-      // here rather than reading every segment up front or fingerprinting only
-      // a short prefix of the recording.
+      windowedSource = opened.source;
+      fingerprint = opened.fingerprint;
     } else {
       const opened = await openRecordedMediaSource(
         cmd.resource.url,
@@ -486,17 +534,24 @@ async function executeGenerationInsideTask(
     }
 
     const sourceMeta = windowedSource.meta;
-    const cachedMatch = fingerprint
-      ? findMatchingGeneratedCache(cmd.existingGeneratedRecords, {
-          sourceType: sourceMeta.sourceType,
-          pageOrigin: sourceMeta.pageOrigin,
-          audioFingerprint: fingerprint,
-          durationMs: sourceMeta.durationMs,
-          timelineOffsetMs: sourceMeta.timelineOffsetMs,
-          modelRevision: WHISPER_BASE_Q8_REVISION,
-          requestedLanguage: sttLang,
-        })
-      : null;
+    const cacheQuery = {
+      sourceType: sourceMeta.sourceType,
+      pageOrigin: sourceMeta.pageOrigin,
+      durationMs: sourceMeta.durationMs,
+      timelineOffsetMs: sourceMeta.timelineOffsetMs,
+      modelRevision: WHISPER_BASE_Q8_REVISION,
+      requestedLanguage: sttLang,
+    };
+    const cachedMatch =
+      findMatchingGeneratedCache(cmd.existingGeneratedRecords, {
+        ...cacheQuery,
+        audioFingerprint: fingerprint,
+      }) ??
+      findResumableGeneratedRecord(
+        cmd.existingGeneratedRecords,
+        cmd.resumeRecordId,
+        cacheQuery,
+      );
 
     const generatedFilename = `${sourceMeta.name}.vtt`;
 
@@ -602,6 +657,35 @@ async function executeGenerationInsideTask(
           )
         : undefined;
 
+    let targetLanguage = cmd.targetLanguage;
+    const offerTranslationDownload = (snap: ProgressiveJobSnapshot) => {
+      const needed = snap.translationStage === "download_required";
+      if (needed === (task.pendingConsent?.kind === "translation")) return;
+      if (!needed) {
+        task.pendingConsent = undefined;
+        return;
+      }
+      const dismiss = () => {
+        task.pendingConsent = undefined;
+        renderRunnerUi();
+      };
+      task.pendingConsent = {
+        kind: "translation",
+        promptText: msg(
+          snap.pendingTranslationPlan?.kind === "pivot-en"
+            ? "translationConsentPivotPrompt"
+            : "translationConsentPrompt",
+        ),
+        buttonText: msg("translationDownloadAndRun"),
+        onConfirm: () => {
+          dismiss();
+          // Runs inside the click, so Chrome allows the model download.
+          task.setTranslation?.(targetLanguage, true);
+        },
+        onCancel: dismiss,
+      };
+    };
+
     let lastSnapSentAt = 0;
     let lastReportedTrStage = "";
     const pushProgressiveSnap = (snap: ProgressiveJobSnapshot) => {
@@ -626,6 +710,7 @@ async function executeGenerationInsideTask(
       }
       lastSnapSentAt = nowMs;
       lastReportedTrStage = snap.translationStage;
+      if (stageChanged) offerTranslationDownload(snap);
 
       const genText = `${msg("generatingSubtitles")} · ${formatDuration(snap.completedAudioDurationMs)} / ${formatDuration(snap.totalDurationMs)}`;
       const progressText =
@@ -677,13 +762,46 @@ async function executeGenerationInsideTask(
       });
     };
 
+    const cacheIdentityFor = (
+      result: Extract<ProgressiveSubtitleJobResult, { ok: true }>,
+    ): GeneratedCacheIdentity | undefined =>
+      fingerprint
+        ? {
+            sourceType: sourceMeta.sourceType,
+            ...(sourceMeta.pageOrigin
+              ? { pageOrigin: sourceMeta.pageOrigin }
+              : {}),
+            sourceAudioId: sourceMeta.id,
+            audioFingerprint: fingerprint,
+            timelineOffsetMs: sourceMeta.timelineOffsetMs,
+            durationMs: sourceMeta.durationMs,
+            engineId: result.track.generated?.engineId ?? "whisper-base-q8",
+            modelRevision: WHISPER_BASE_Q8_REVISION,
+            requestedLanguage: result.requestedLanguage,
+            outputLanguage: result.outputLanguage,
+          }
+        : undefined;
+
+    let settlePartial: (value: CancelledGeneration | null) => void = () =>
+      undefined;
+    task.partialResult = new Promise((resolve) => {
+      settlePartial = resolve;
+    });
     const result = await runProgressiveWindowedSubtitleJob(windowedSource, {
       jobId: cmd.jobId,
       mode: cmd.withTranslation ? "generate-and-translate" : "generate-only",
       sourceLanguage: sttLang,
       targetLanguage: cmd.targetLanguage,
-      resolveTargetLanguage: (sourceLanguage) =>
-        resolveTargetLanguageForJob(cmd, sourceLanguage),
+      resolveTargetLanguage: async (sourceLanguage) => {
+        targetLanguage = await resolveTargetLanguageForJob(cmd, sourceLanguage);
+        return targetLanguage;
+      },
+      onControls: (controls) => {
+        task.setTranslation = (target, allowDownload) => {
+          targetLanguage = target;
+          controls.setTranslationTarget(target, allowDownload);
+        };
+      },
       allowTranslationDownload: cmd.allowTranslationDownload,
       ...(cmd.priorityStartMs !== undefined
         ? { priorityStartMs: cmd.priorityStartMs }
@@ -701,7 +819,27 @@ async function executeGenerationInsideTask(
       onSnapshot: pushProgressiveSnap,
     });
 
-    if (!isCurrent()) return;
+    if (!isCurrent()) {
+      const cancelledIdentity = result.ok
+        ? cacheIdentityFor(result)
+        : undefined;
+      settlePartial(
+        result.ok
+          ? {
+              recognizedTrack: result.track,
+              filename: generatedFilename,
+              ...(cancelledIdentity
+                ? { cacheIdentity: cancelledIdentity }
+                : {}),
+              generatedThroughMs: result.snapshot.generatedThroughMs,
+              completedChunkIndices: result.completedChunkIndices,
+              failedChunkIndices: result.failedSttChunkIndices,
+              ...(resumePartial ? { continuesId: resumePartial.id } : {}),
+            }
+          : null,
+      );
+      return;
+    }
 
     if (!result.ok) {
       const errorKey =
@@ -713,7 +851,7 @@ async function executeGenerationInsideTask(
               ? "sttUnavailable"
               : result.status === "cancelled"
                 ? undefined
-                : "sttFailed";
+                : mapKnownErrorKey(new Error(result.errorCode), "sttFailed");
       sendUpdate({
         tabId: cmd.tabId,
         tabRevision: cmd.tabRevision,
@@ -727,22 +865,7 @@ async function executeGenerationInsideTask(
       return;
     }
 
-    const cacheIdentity: GeneratedCacheIdentity | undefined = fingerprint
-      ? {
-          sourceType: sourceMeta.sourceType,
-          ...(sourceMeta.pageOrigin
-            ? { pageOrigin: sourceMeta.pageOrigin }
-            : {}),
-          sourceAudioId: sourceMeta.id,
-          audioFingerprint: fingerprint,
-          timelineOffsetMs: sourceMeta.timelineOffsetMs,
-          durationMs: sourceMeta.durationMs,
-          engineId: result.track.generated?.engineId ?? "whisper-base-q8",
-          modelRevision: WHISPER_BASE_Q8_REVISION,
-          requestedLanguage: result.requestedLanguage,
-          outputLanguage: result.outputLanguage,
-        }
-      : undefined;
+    const cacheIdentity = cacheIdentityFor(result);
 
     const finalTrErrorKey =
       result.translationStage === "unsupported"
@@ -783,12 +906,14 @@ async function executeGenerationInsideTask(
       failedUnits: result.failedSttChunkIndices.length,
       hasGaps: result.isPartial,
       ...(cacheIdentity ? { cacheIdentity } : {}),
+      ...(resumePartial ? { continuesId: resumePartial.id } : {}),
       completedChunkIndices: result.completedChunkIndices,
       failedChunkIndices: result.failedSttChunkIndices,
       isPartial: result.isPartial,
     });
     finishCleanup();
   } catch (error) {
+    task.partialResult = Promise.resolve(null);
     if (isCurrent()) {
       sendUpdate({
         tabId: cmd.tabId,
@@ -1150,6 +1275,16 @@ chrome.runtime.onMessage.addListener(
     }
     const cmd = message as RunnerCommand;
     if (cmd.type === "RUNNER_PING") {
+      void chrome.tabs
+        .getCurrent()
+        .then((tab) => sendResponse({ ok: true, tabId: tab?.id }));
+      return true;
+    }
+    if (cmd.type === "RUNNER_SET_TRANSLATION") {
+      const task = activeTasks.get(cmd.tabId);
+      if (task?.jobId === cmd.jobId) {
+        task.setTranslation?.(cmd.targetLanguage, cmd.allowTranslationDownload);
+      }
       sendResponse({ ok: true });
       return;
     }
@@ -1164,9 +1299,20 @@ chrome.runtime.onMessage.addListener(
       return;
     }
     if (cmd.type === "RUNNER_CANCEL_JOB") {
+      const task = activeTasks.get(cmd.tabId);
+      const cancels = task && (!cmd.jobId || cmd.jobId === task.jobId);
       cancelTask(cmd.tabId, cmd.jobId);
-      sendResponse({ ok: true });
-      return;
+      if (!cancels || !task.partialResult) {
+        sendResponse({ ok: true });
+        return;
+      }
+      void Promise.race([
+        task.partialResult,
+        new Promise<null>((resolve) =>
+          window.setTimeout(() => resolve(null), 4_000),
+        ),
+      ]).then((partial) => sendResponse({ ok: true, partial }));
+      return true;
     }
     if (cmd.type === "RUNNER_PLAYHEAD_SEEK") {
       livePlayheadByTab.set(cmd.tabId, cmd.timeMs);

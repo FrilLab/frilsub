@@ -114,6 +114,7 @@ import {
 } from "../lib/video/players";
 import type {
   CachedTranslationPayload,
+  CancelledGeneration,
   ExtensionMessage,
   PanelRuntimeMessage,
   RunnerRuntimeMessage,
@@ -156,18 +157,15 @@ function invalidate(tabId?: number) {
 }
 
 async function isRunnerResponsive(): Promise<boolean> {
-  if (runnerTabId === null) return false;
-  const tab = await chrome.tabs.get(runnerTabId).catch(() => null);
-  if (!tab) {
+  // Ask the page itself: a restarted service worker has forgotten its tab ID.
+  const pong = (await chrome.runtime
+    .sendMessage({ type: "RUNNER_PING" })
+    .catch(() => null)) as { ok?: boolean; tabId?: number } | null;
+  if (!pong?.ok || typeof pong.tabId !== "number") {
     runnerTabId = null;
     return false;
   }
-  const pong = (await chrome.runtime
-    .sendMessage({ type: "RUNNER_PING" })
-    .catch(() => null)) as { ok?: boolean } | null;
-  if (!pong?.ok) {
-    return false;
-  }
+  runnerTabId = pong.tabId;
   return true;
 }
 
@@ -208,18 +206,20 @@ function notifyRunnerReady() {
   }
 }
 
-async function cancelRunnerJob(tabId?: number, jobId?: string) {
-  if (runnerTabId === null) return;
+async function cancelRunnerJob(
+  tabId?: number,
+  jobId?: string,
+): Promise<CancelledGeneration | null> {
   if (tabId !== undefined) {
     focusRunnerOnConsentTabs.delete(tabId);
-    await chrome.runtime
+    const reply = (await chrome.runtime
       .sendMessage({
         type: "RUNNER_CANCEL_JOB",
         tabId,
         ...(jobId ? { jobId } : {}),
       })
-      .catch(() => undefined);
-    return;
+      .catch(() => null)) as { partial?: CancelledGeneration | null } | null;
+    return reply?.partial ?? null;
   }
   focusRunnerOnConsentTabs.clear();
   const data = await chrome.storage.session.get(null).catch(() => ({}));
@@ -231,6 +231,53 @@ async function cancelRunnerJob(tabId?: number, jobId?: string) {
         .catch(() => undefined);
     }
   }
+  return null;
+}
+
+/** Stops a job the user cancelled, keeping the subtitles already finished. */
+async function cancelJobKeepingProgress(
+  tabId: number,
+  jobId?: string,
+): Promise<TabPanelState | null> {
+  const partial = await cancelRunnerJob(tabId, jobId);
+  const existing = await getTabPanelState(tabId);
+  if (!existing) return null;
+  const record = partial
+    ? await saveGeneratedTranscript(
+        tabId,
+        partial.recognizedTrack,
+        partial.filename,
+        {
+          status: "partial",
+          coveredThroughMs: partial.generatedThroughMs,
+          completedChunkIndices: partial.completedChunkIndices,
+          failedChunkIndices: partial.failedChunkIndices,
+          ...(partial.cacheIdentity
+            ? { cacheIdentity: partial.cacheIdentity }
+            : {}),
+          ...(partial.continuesId ? { continuesId: partial.continuesId } : {}),
+        },
+      )
+    : null;
+  return {
+    ...existing,
+    ...(record && partial
+      ? {
+          selectedSourceKind: "generated" as const,
+          selectedSourceId: record.id,
+          selectedFilename: record.filename,
+          recognizedOriginalTrack: partial.recognizedTrack,
+          originalTrack:
+            existing.editedOriginalTrack ?? partial.recognizedTrack,
+        }
+      : {}),
+    view: existing.translatedTrack ? existing.view : "original",
+    activeJob: null,
+    generationStatus: { state: "idle" },
+    translationStatus: existing.translatedTrack
+      ? { state: "ready" }
+      : { state: "idle" },
+  };
 }
 
 function i18nMessage(key: string, fallback: string): string {
@@ -717,6 +764,52 @@ async function startTranslationForTab(
     return { ok: res.ok, fromCache: true, panelState: res.panelState };
   }
 
+  // A running generation job changes its own translation, keeping its speech
+  // recognition progress instead of being replaced.
+  const running = existing.activeJob;
+  if (running && isActiveJobRunning(running) && running.kind !== "translate") {
+    if (
+      running.kind === "generate-and-translate" &&
+      running.targetLanguage === existing.targetLanguage &&
+      (existing.translationStatus.state === "translating" ||
+        existing.translationStatus.state === "downloading")
+    ) {
+      return {
+        ok: true,
+        deduplicated: true,
+        jobId: running.jobId,
+        panelState: existing,
+      };
+    }
+    if (options.focusRunnerForConsent) focusRunnerOnConsentTabs.add(tabId);
+    else focusRunnerOnConsentTabs.delete(tabId);
+    const res = await persistAndPushPanelState(tabId, {
+      ...existing,
+      activeJob: {
+        ...running,
+        kind: "generate-and-translate",
+        targetLanguage: existing.targetLanguage,
+      },
+      translatedTrack: null,
+      translationRouteKind: null,
+      translationFailedIds: [],
+      translationStatus: {
+        state: "translating",
+        progress: { stage: "preparing", percent: null },
+      },
+    });
+    await chrome.runtime
+      .sendMessage({
+        type: "RUNNER_SET_TRANSLATION",
+        tabId,
+        jobId: running.jobId,
+        targetLanguage: existing.targetLanguage,
+        allowTranslationDownload: Boolean(options.allowTranslationDownload),
+      })
+      .catch(() => undefined);
+    return { ok: res.ok, jobId: running.jobId, panelState: res.panelState };
+  }
+
   // 2. Deduplicate identical in-flight translation requests across popup/panel/background.
   if (
     isActiveJobRunning(existing.activeJob) &&
@@ -917,6 +1010,10 @@ async function startGenerationForTab(
         ? { priorityStartMs: params.priorityStartMs }
         : {}),
       existingGeneratedRecords: existingGenerated,
+      ...(existing.selectedSourceKind === "generated" &&
+      existing.selectedSourceId
+        ? { resumeRecordId: existing.selectedSourceId }
+        : {}),
     })
     .catch(() => undefined);
 
@@ -1264,7 +1361,9 @@ async function matchSelectedPlayerManifest(
       !player.duration ||
       player.isLive ||
       player.drmProtected ||
-      (await getTabGeneratedTranscripts(tabId)).length > 0
+      (await getTabGeneratedTranscripts(tabId)).some(
+        (record) => record.status !== "partial",
+      )
     ) {
       return null;
     }
@@ -1659,8 +1758,27 @@ async function runPrimaryActionForTab(
       audioResources,
       meaningfulPlayers.length,
     );
-    if (eligibleGenerated.length > 0 && eligibleGenerated[0]) {
-      const record = eligibleGenerated[0];
+    const capability = resolveTabMediaCapability({
+      origin: authOrigin,
+      subtitles,
+      generatedTranscripts: generatedRecords,
+      audioResources,
+      players: meaningfulPlayers,
+      selectedPlayer,
+    });
+    const avail = capability.mediaAvailability;
+    const resourceId =
+      avail.kind === "accessible"
+        ? avail.resource.id
+        : avail.kind === "ambiguous"
+          ? avail.candidates.find((c) => c.id === matchedManifestId)?.id
+          : undefined;
+
+    // A partial transcript resumes generation when its media is still reachable.
+    const record = eligibleGenerated.find(
+      (entry) => entry.status !== "partial" || !resourceId,
+    );
+    if (record) {
       const activeTrack = record.editedTrack ?? record.recognizedTrack;
       const detectedLang = record.recognizedTrack.language
         ? (normalizeTranslationLanguageTag(record.recognizedTrack.language) ??
@@ -1702,22 +1820,6 @@ async function runPrimaryActionForTab(
       return trRes;
     }
 
-    const capability = resolveTabMediaCapability({
-      origin: authOrigin,
-      subtitles,
-      generatedTranscripts: generatedRecords,
-      audioResources,
-      players: meaningfulPlayers,
-      selectedPlayer,
-    });
-
-    const avail = capability.mediaAvailability;
-    const resourceId =
-      avail.kind === "accessible"
-        ? avail.resource.id
-        : avail.kind === "ambiguous"
-          ? avail.candidates.find((c) => c.id === matchedManifestId)?.id
-          : undefined;
     if (resourceId) {
       try {
         const genRes = await startGenerationForTab(tabId, {
@@ -1811,6 +1913,19 @@ async function handleRunnerMessage(
           await chrome.tabs.remove(targetRunnerId).catch(() => undefined);
         }
       }
+    }
+    return { ok: true };
+  }
+
+  if (message.type === "RUNNER_CONSENT_ANSWERED") {
+    const runner =
+      runnerTabId === null
+        ? undefined
+        : await chrome.tabs.get(runnerTabId).catch(() => undefined);
+    if (runner?.active) {
+      await chrome.tabs
+        .update(message.tabId, { active: true })
+        .catch(() => undefined);
     }
     return { ok: true };
   }
@@ -2129,6 +2244,16 @@ async function handleRunnerMessage(
           ...(message.errorKey ? { errorKey: message.errorKey } : {}),
           progress: { stage: "failed", percent: null },
         };
+      } else if (
+        message.status === "generating" &&
+        message.translationStage !== "idle" &&
+        message.translationStage !== "skipped_same_language"
+      ) {
+        // Translation follows recognition, so it has no end point of its own yet.
+        nextTrStatus = {
+          state: "translating",
+          progress: { stage: "processing", percent: null },
+        };
       } else if (translatedTrack) {
         const partial =
           message.translationStage === "partially_completed" ||
@@ -2194,6 +2319,7 @@ async function handleRunnerMessage(
             ? { cacheIdentity: message.cacheIdentity }
             : {}),
           status: message.isPartial ? "partial" : "complete",
+          ...(message.continuesId ? { continuesId: message.continuesId } : {}),
           ...(message.generatedThroughMs !== undefined
             ? { coveredThroughMs: message.generatedThroughMs }
             : {}),
@@ -2711,19 +2837,23 @@ async function handlePanelMessage(
         translationStatus: cached ? { state: "ready" } : { state: "idle" },
       };
       const res = await persistAndPushPanelState(tabId, next);
+      if (
+        res.ok &&
+        nextTarget !== existing.targetLanguage &&
+        existing.activeJob?.kind === "generate-and-translate" &&
+        isActiveJobRunning(existing.activeJob)
+      ) {
+        return startTranslationForTab(tabId, {
+          allowTranslationDownload: false,
+          focusRunnerForConsent: true,
+        });
+      }
       return { ok: res.ok, panelState: res.panelState };
     }
 
     if (message.type === "PANEL_CANCEL_JOB") {
-      await cancelRunnerJob(tabId);
-      const next: TabPanelState = {
-        ...existing,
-        activeJob: null,
-        generationStatus: { state: "idle" },
-        translationStatus: existing.translatedTrack
-          ? { state: "ready" }
-          : { state: "idle" },
-      };
+      const next = await cancelJobKeepingProgress(tabId);
+      if (!next) return { ok: true };
       const res = await persistAndPushPanelState(tabId, next);
       return { ok: res.ok, panelState: res.panelState };
     }
@@ -3035,6 +3165,17 @@ async function handle(
         translationStatus: cached ? { state: "ready" } : { state: "idle" },
       };
       const res = await persistAndPushPanelState(message.tabId, next);
+      if (
+        res.ok &&
+        nextTarget !== existing.targetLanguage &&
+        existing.activeJob?.kind === "generate-and-translate" &&
+        isActiveJobRunning(existing.activeJob)
+      ) {
+        return startTranslationForTab(message.tabId, {
+          allowTranslationDownload: false,
+          focusRunnerForConsent: false,
+        });
+      }
       return { ok: res.ok, panelState: res.panelState };
     });
   }
@@ -3196,17 +3337,8 @@ async function handle(
 
   if (message.type === "CANCEL_TAB_JOB") {
     return serial(async () => {
-      await cancelRunnerJob(message.tabId, message.jobId);
-      const existing = await getTabPanelState(message.tabId);
-      if (!existing) return { ok: true };
-      const next: TabPanelState = {
-        ...existing,
-        activeJob: null,
-        generationStatus: { state: "idle" },
-        translationStatus: existing.translatedTrack
-          ? { state: "ready" }
-          : { state: "idle" },
-      };
+      const next = await cancelJobKeepingProgress(message.tabId, message.jobId);
+      if (!next) return { ok: true };
       const res = await persistAndPushPanelState(message.tabId, next);
       return { ok: res.ok, panelState: res.panelState };
     });

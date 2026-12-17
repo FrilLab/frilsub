@@ -537,7 +537,7 @@
     "message": "Reused from session cache (no re-transcription)."
   },
   "cachePartialNotice": {
-    "message": "Cached partial transcript ($1) — resume to process remaining audio."
+    "message": "Unfinished subtitles. Resume to generate the rest."
   },
   "cacheTranslationReused": {
     "message": "Reused cached translation."
@@ -648,7 +648,7 @@
     "message": "No subtitles detected yet. Play the video with captions enabled."
   },
   "panelConsentNeeded": {
-    "message": "Confirm local model download in the FrilSub tab."
+    "message": "A local model download is needed. Click Translate to review it."
   },
   "runnerActiveSubtitle": {
     "message": "Processing local subtitles in the background. You can return to your video tab."

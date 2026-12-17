@@ -49,6 +49,13 @@ export function assessTabMediaAvailability(params: {
       resource.kind !== "unsupported-stream" &&
       resource.unsupportedReason === undefined,
   );
+  const vodManifests = accessible.filter(
+    (resource) =>
+      resource.kind === "hls-manifest" || resource.kind === "dash-manifest",
+  );
+  const directAccessible = accessible.filter(
+    (resource) => resource.kind === "standalone" || resource.kind === "muxed",
+  );
   const hasSegmented = audioResources.some(
     (resource) =>
       resource.kind === "unsupported-stream" ||
@@ -58,8 +65,20 @@ export function assessTabMediaAvailability(params: {
     (resource) => resource.unsupportedReason === "oversized",
   );
 
-  // Never guess or bind unrelated audio resources to an MSE `blob:` stream.
+  // For an MSE `blob:` player, NEVER bind unrelated direct audio files, but
+  // allow explicitly detected unencrypted VOD HLS/DASH manifests (verified at
+  // fetch time for encryption/live boundaries).
   if (selectedPlayer?.srcKind === "mse-blob") {
+    if (vodManifests.length === 1 && vodManifests[0]) {
+      return {
+        kind: "accessible",
+        resource: vodManifests[0],
+        matchConfidence: "exact_player",
+      };
+    }
+    if (vodManifests.length > 1) {
+      return { kind: "ambiguous", candidates: vodManifests };
+    }
     return { kind: "unsupported_segmented" };
   }
 
@@ -96,7 +115,7 @@ export function assessTabMediaAvailability(params: {
 
   // Unmatched accessible audio resources require explicit user selection rather
   // than guessing that an arbitrary resource belongs to the selected video.
-  if (accessible.length > 0) {
+  if (directAccessible.length > 0 || vodManifests.length > 0) {
     return { kind: "ambiguous", candidates: accessible };
   }
 

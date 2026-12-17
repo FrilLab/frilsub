@@ -66,7 +66,11 @@ export async function fetchAudioResource(
       contentLengthHeader,
       contentRange,
     );
-    if (detected?.kind === "unsupported-stream") {
+    if (
+      detected?.kind === "unsupported-stream" ||
+      detected?.kind === "hls-manifest" ||
+      detected?.kind === "dash-manifest"
+    ) {
       await response.body?.cancel();
       throw new Error("audioUnsupportedStream");
     }

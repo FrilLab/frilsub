@@ -27,9 +27,12 @@ const MUXED_MEDIA_EXT: Readonly<Record<string, AudioContainerFormat>> = {
   webm: "webm",
 };
 
-const UNSUPPORTED_STREAM_EXT: Readonly<Record<string, AudioContainerFormat>> = {
+const VOD_MANIFEST_EXT: Readonly<Record<string, AudioContainerFormat>> = {
   m3u8: "m3u8",
   mpd: "mpd",
+};
+
+const UNSUPPORTED_STREAM_EXT: Readonly<Record<string, AudioContainerFormat>> = {
   m4s: "mp4",
   cmfa: "mp4",
   cmfv: "mp4",
@@ -58,13 +61,16 @@ const MUXED_MEDIA_MIME: Readonly<Record<string, AudioContainerFormat>> = {
   "video/webm": "webm",
 };
 
+const VOD_MANIFEST_MIME: Readonly<Record<string, AudioContainerFormat>> = {
+  "application/vnd.apple.mpegurl": "m3u8",
+  "application/x-mpegurl": "m3u8",
+  "audio/mpegurl": "m3u8",
+  "audio/x-mpegurl": "m3u8",
+  "application/dash+xml": "mpd",
+};
+
 const UNSUPPORTED_STREAM_MIME: Readonly<Record<string, AudioContainerFormat>> =
   {
-    "application/vnd.apple.mpegurl": "m3u8",
-    "application/x-mpegurl": "m3u8",
-    "audio/mpegurl": "m3u8",
-    "audio/x-mpegurl": "m3u8",
-    "application/dash+xml": "mpd",
     "video/mp2t": "unknown",
     "audio/iso.segment": "mp4",
     "video/iso.segment": "mp4",
@@ -226,12 +232,14 @@ export function inferAudioFormatFromFilename(
   const byMime =
     lookup(STANDALONE_AUDIO_MIME, mime) ??
     lookup(MUXED_MEDIA_MIME, mime) ??
+    lookup(VOD_MANIFEST_MIME, mime) ??
     lookup(UNSUPPORTED_STREAM_MIME, mime);
   if (byMime) return byMime;
   const ext = filename.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? "";
   return (
     lookup(STANDALONE_AUDIO_EXT, ext) ??
     lookup(MUXED_MEDIA_EXT, ext) ??
+    lookup(VOD_MANIFEST_EXT, ext) ??
     lookup(UNSUPPORTED_STREAM_EXT, ext) ??
     "unknown"
   );
@@ -269,12 +277,12 @@ export function detectAudioResource(
   const mime = mimeType(contentType);
   if (
     mime &&
-    (mime.startsWith("text/") ||
-      mime.startsWith("image/") ||
+    (mime.startsWith("image/") ||
       mime.startsWith("font/") ||
       mime === "application/json" ||
       mime === "application/javascript" ||
-      mime === "application/xml")
+      (mime.startsWith("text/") && ext !== "m3u8" && ext !== "mpd") ||
+      (mime === "application/xml" && ext !== "mpd"))
   ) {
     return null;
   }
@@ -291,6 +299,21 @@ export function detectAudioResource(
     lastSegment && lastSegment.length <= 120
       ? lastSegment
       : url.hostname.slice(0, 80) || "audio";
+
+  const vodManifestFormat =
+    lookup(VOD_MANIFEST_MIME, mime) ??
+    (ext ? lookup(VOD_MANIFEST_EXT, ext) : undefined);
+  if (vodManifestFormat) {
+    return {
+      format: vodManifestFormat,
+      kind: vodManifestFormat === "m3u8" ? "hls-manifest" : "dash-manifest",
+      name,
+      urlHash,
+      canonicalPath,
+      contentLength,
+      timelineOffsetMs,
+    };
+  }
 
   const streamFormat =
     lookup(UNSUPPORTED_STREAM_MIME, mime) ??

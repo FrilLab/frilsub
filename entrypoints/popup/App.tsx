@@ -52,7 +52,6 @@ import { countCodePoints } from "../../lib/subtitles/detector";
 import { textFilename } from "../../lib/subtitles/parser";
 import {
   createUntimedSubtitleTrack,
-  formatVttTimestamp,
   serializeSubtitleTrack,
   subtitleExportFilename,
 } from "../../lib/subtitles/serializer";

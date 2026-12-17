@@ -11,6 +11,7 @@ import {
   type PanelEmptyHintKind,
 } from "./overlay";
 import type { FloatingPanelPosition, TabPanelState } from "./panel-state";
+import { filterMeaningfulVideoPlayers } from "./players";
 
 function i18n(key: string, fallback: string): string {
   try {
@@ -29,6 +30,10 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     translationTab: i18n("viewTranslated", "Translation"),
     languageSettings: i18n("languageSettings", "Language settings"),
     translate: i18n("translateSubtitles", "Translate"),
+    generateAndTranslate: i18n(
+      "generateAndTranslateSubtitles",
+      "Generate & translate",
+    ),
     translating: i18n("translatingSubtitles", "Translating…"),
     cancelJob: i18n("cancelAi", "Cancel"),
     close: i18n("closePanel", "Close subtitle panel"),
@@ -45,7 +50,7 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     ),
     hintCanGenerate: i18n(
       "panelHintCanGenerate",
-      "Open FrilSub to generate subtitles for this video.",
+      "No captions detected. Click Translate to generate locally.",
     ),
     hintUnsupportedStream: i18n(
       "panelHintUnsupportedStream",
@@ -92,16 +97,31 @@ export function buildFloatingPanelPayload(
   state: TabPanelState,
   position: FloatingPanelPosition,
   emptyHintKind: PanelEmptyHintKind = "no_subtitles",
+  options?: {
+    readonly canGenerateAudio?: boolean;
+  },
 ): FloatingPanelPayload {
   const selectedPlayer = state.players.find(
     (player) => player.id === state.selectedPlayerId,
   );
   const frameId = selectedPlayer?.frameId ?? 0;
   const frameOrigin = selectedPlayer?.frameOrigin ?? state.pageOrigin;
+  const framePlayers = filterMeaningfulVideoPlayers(
+    state.players.filter((player) => (player.frameId ?? 0) === frameId),
+  );
   const effectiveOriginal =
     state.editedOriginalTrack ??
     state.originalTrack ??
     state.recognizedOriginalTrack;
+  const hasOriginalTrack = Boolean(effectiveOriginal);
+  const canGenerateAudio =
+    options?.canGenerateAudio ??
+    (!hasOriginalTrack && emptyHintKind === "can_generate");
+  const primaryActionKind: "translate" | "generate" | "none" = hasOriginalTrack
+    ? "translate"
+    : canGenerateAudio
+      ? "generate"
+      : "none";
   const originalCues = effectiveOriginal
     ? (buildOverlayCues(effectiveOriginal) ?? [])
     : [];
@@ -133,22 +153,22 @@ export function buildFloatingPanelPayload(
     tabRevision: state.revision,
     panelClosedEpoch: state.panelClosedEpoch,
     playerId: state.selectedPlayerId,
-    players: state.players
-      .filter((player) => (player.frameId ?? 0) === frameId)
-      .map((p) => ({
-        id: p.id,
-        width: p.width,
-        height: p.height,
-        duration: p.duration,
-        frameId: p.frameId ?? 0,
-        frameOrigin: p.frameOrigin ?? state.pageOrigin,
-      })),
+    players: framePlayers.map((p) => ({
+      id: p.id,
+      width: p.width,
+      height: p.height,
+      duration: p.duration,
+      frameId: p.frameId ?? 0,
+      frameOrigin: p.frameOrigin ?? state.pageOrigin,
+    })),
     view: state.view,
     originalCues,
     translatedCues,
-    hasOriginalTrack: Boolean(effectiveOriginal),
+    hasOriginalTrack,
     hasOriginalTiming: originalCues.length > 0,
     hasTranslatedTrack: Boolean(state.translatedTrack),
+    canGenerateAudio,
+    primaryActionKind,
     emptyHintKind,
     trackLabel,
     sourceLanguage: state.sourceLanguage,

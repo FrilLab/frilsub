@@ -1,4 +1,5 @@
 import type { SubtitleTrack } from "../../types/subtitle";
+import { normalizeSubtitlePresentationText } from "../subtitles/parser";
 import { normalizeLanguageTag } from "./capability";
 import type { TranslatorSessionPool } from "./session-pool";
 import {
@@ -225,7 +226,7 @@ export async function translateSubtitleTrack(
     source.timing === "timed"
       ? source.cues.map((cue) => ({
           id: cue.id,
-          text: cue.text,
+          text: normalizeSubtitlePresentationText(cue.text) || cue.text,
           startMs: cue.startMs,
           endMs: cue.endMs,
           durationMs:
@@ -236,7 +237,9 @@ export async function translateSubtitleTrack(
       : [
           {
             id: "text",
-            text: source.plainText,
+            text:
+              normalizeSubtitlePresentationText(source.plainText) ||
+              source.plainText,
             startMs: null,
             endMs: null,
             durationMs: 0,
@@ -342,11 +345,17 @@ export async function translateSubtitleTrack(
             batchSucceeded = true;
             for (let k = 0; k < groupCues.length; k += 1) {
               const cue = groupCues[k];
-              const text = parsedMain[k];
-              if (!cue || !text) continue;
+              const rawText = parsedMain[k];
+              if (!cue || !rawText) continue;
+              const text =
+                normalizeSubtitlePresentationText(rawText) || rawText;
               translated.set(cue.id, text);
               if (parsedPivot?.[k]) {
-                intermediateEnglish.set(cue.id, parsedPivot[k] as string);
+                const pivotRaw = parsedPivot[k] as string;
+                intermediateEnglish.set(
+                  cue.id,
+                  normalizeSubtitlePresentationText(pivotRaw) || pivotRaw,
+                );
               }
               translatedDurationMs += cue.durationMs;
               pendingDeltas.push({ id: cue.id, text });
@@ -371,12 +380,18 @@ export async function translateSubtitleTrack(
               cue.text,
               options.signal,
             );
-            translated.set(cue.id, output.text);
+            const cleanText =
+              normalizeSubtitlePresentationText(output.text) || output.text;
+            translated.set(cue.id, cleanText);
             if (output.intermediateEnglish !== undefined) {
-              intermediateEnglish.set(cue.id, output.intermediateEnglish);
+              intermediateEnglish.set(
+                cue.id,
+                normalizeSubtitlePresentationText(output.intermediateEnglish) ||
+                  output.intermediateEnglish,
+              );
             }
             translatedDurationMs += cue.durationMs;
-            pendingDeltas.push({ id: cue.id, text: output.text });
+            pendingDeltas.push({ id: cue.id, text: cleanText });
           } catch {
             if (options.signal.aborted) break;
             failedIds.push(cue.id);

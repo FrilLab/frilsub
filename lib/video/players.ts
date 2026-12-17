@@ -108,6 +108,72 @@ export function selectPreferredVideoPlayer(
   return best;
 }
 
+/**
+ * Filters out hidden/zero-sized decorative `<video>` placeholders and collapses
+ * duplicate player entries so manual player selection only appears when
+ * multiple legitimate video candidates actually exist.
+ */
+export function filterMeaningfulVideoPlayers(
+  players: readonly VideoPlayer[],
+): VideoPlayer[] {
+  if (players.length === 0) return [];
+  const byId = new Map<string, VideoPlayer>();
+  for (const player of players) {
+    if (player.id && !byId.has(player.id)) {
+      byId.set(player.id, player);
+    }
+  }
+  const uniqueById = Array.from(byId.values());
+  if (uniqueById.length <= 1) return uniqueById;
+
+  const isIrrelevant = (player: VideoPlayer): boolean => {
+    const tiny = player.width <= 1 || player.height <= 1;
+    if (tiny && player.paused) return true;
+    const hidden = player.visible === false;
+    const noMedia =
+      player.srcKind === "none" &&
+      (player.duration === null || player.duration <= 0);
+    if (
+      hidden &&
+      player.paused &&
+      (noMedia || player.width <= 0 || player.height <= 0)
+    ) {
+      return true;
+    }
+    if (
+      hidden &&
+      player.paused &&
+      (player.visibleArea ?? 0) <= 0 &&
+      player.duration === null
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const meaningful = uniqueById.filter((player) => !isIrrelevant(player));
+  const candidates = meaningful.length > 0 ? meaningful : uniqueById;
+  if (candidates.length <= 1) return candidates;
+
+  const ranked = [...candidates].sort((a, b) => {
+    const best = selectPreferredVideoPlayer([a, b]);
+    return best === a ? -1 : best === b ? 1 : 0;
+  });
+  const seenSignature = new Set<string>();
+  const deduped: VideoPlayer[] = [];
+  for (const player of ranked) {
+    const sig = player.srcHash
+      ? `${player.frameId ?? 0}|${player.srcHash}|${player.width}x${player.height}|${player.duration ?? ""}`
+      : null;
+    if (sig) {
+      if (seenSignature.has(sig)) continue;
+      seenSignature.add(sig);
+    }
+    deduped.push(player);
+  }
+  return deduped;
+}
+
 // Serialized by Chrome; keep this function 100% self-contained in the isolated world.
 export function discoverPageMediaInDocument(
   expectedOrigin: string,
@@ -292,7 +358,19 @@ export function discoverPageMediaInDocument(
         for (let cIdx = 0; cIdx < limit; cIdx += 1) {
           const cue = cueList[cIdx] as TextTrackCue & { text?: string };
           if (!cue || typeof cue.text !== "string") continue;
-          const clean = cue.text.replace(/<[^>]+>/g, "").trim();
+          const clean = cue.text
+            .replace(/<[^>]+>/g, "")
+            .split("\n")
+            .reduce<string[]>((acc, line) => {
+              const hadMarker = /^[ \t]*>{2,}/.test(line);
+              const stripped = hadMarker
+                ? line.replace(/^[ \t]*>{2,}[ \t]*/, "")
+                : line;
+              if (!(hadMarker && !stripped.trim())) acc.push(stripped);
+              return acc;
+            }, [])
+            .join("\n")
+            .trim();
           if (!clean) continue;
           const startMs = Math.max(0, Math.round(cue.startTime * 1000));
           const endMs = Math.max(startMs + 1, Math.round(cue.endTime * 1000));

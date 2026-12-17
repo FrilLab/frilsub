@@ -253,7 +253,11 @@ export function isPanelRuntimeMessage(
         (pos.height === undefined ||
           (typeof pos.height === "number" && Number.isFinite(pos.height))) &&
         (pos.fontSize === undefined ||
-          (typeof pos.fontSize === "number" && Number.isFinite(pos.fontSize)))
+          (typeof pos.fontSize === "number" &&
+            Number.isFinite(pos.fontSize))) &&
+        (pos.fontSizeOffset === undefined ||
+          (typeof pos.fontSizeOffset === "number" &&
+            Number.isFinite(pos.fontSizeOffset)))
       );
     }
     default:

@@ -1,5 +1,6 @@
 import type { SubtitleTrack } from "../../types/subtitle";
 import { hasHostAccess, webOrigin } from "../permissions";
+import { normalizeSubtitlePresentationText } from "../subtitles/parser";
 import type {
   FloatingPanelPosition,
   PanelGenerationStatus,
@@ -32,6 +33,7 @@ export interface FloatingPanelLabels {
   readonly translationTab: string;
   readonly languageSettings: string;
   readonly translate: string;
+  readonly generateAndTranslate: string;
   readonly translating: string;
   readonly cancelJob: string;
   readonly close: string;
@@ -69,6 +71,8 @@ export interface FloatingPanelPayload {
   readonly hasOriginalTrack: boolean;
   readonly hasOriginalTiming: boolean;
   readonly hasTranslatedTrack: boolean;
+  readonly canGenerateAudio?: boolean;
+  readonly primaryActionKind?: "translate" | "generate" | "none";
   readonly emptyHintKind: PanelEmptyHintKind;
   readonly trackLabel: string;
   readonly sourceLanguage: string;
@@ -145,7 +149,14 @@ export function buildOverlayCues(
       cue.endMs <= cue.startMs
     )
       return null;
-    const text = other ? `${cue.text}\n${other.text}` : cue.text;
+    const cleanPrimary = normalizeSubtitlePresentationText(cue.text);
+    const cleanOther = other
+      ? normalizeSubtitlePresentationText(other.text)
+      : undefined;
+    const text =
+      cleanOther !== undefined
+        ? [cleanPrimary, cleanOther].filter(Boolean).join("\n")
+        : cleanPrimary;
     total += text.length;
     if (total > 2 * 1024 * 1024) return null;
     if (text.trim())
@@ -290,6 +301,42 @@ export function mountFloatingSubtitlePanel(
   const MIN_FONT = 12;
   const MAX_FONT = 28;
   const DEFAULT_FONT = 16;
+  const MIN_FONT_OFFSET = -6;
+  const MAX_FONT_OFFSET = 10;
+  const POPOVER_W = 244;
+
+  const computeFontSize = (
+    w: number,
+    h: number | undefined,
+    offset: number,
+  ): number => {
+    const clampedW = Math.min(MAX_W, Math.max(MIN_W, w));
+    const widthBase =
+      clampedW >= DEFAULT_W
+        ? DEFAULT_FONT + ((clampedW - DEFAULT_W) / (MAX_W - DEFAULT_W)) * 8
+        : DEFAULT_FONT + ((clampedW - DEFAULT_W) / (DEFAULT_W - MIN_W)) * 3;
+    let base = widthBase;
+    if (typeof h === "number" && Number.isFinite(h) && h > 0) {
+      const clampedH = Math.min(MAX_H, Math.max(MIN_H, h));
+      const heightBase = Math.min(
+        24,
+        Math.max(13, DEFAULT_FONT + ((clampedH - 120) / 260) * 7),
+      );
+      base = widthBase * 0.72 + heightBase * 0.28;
+      if (clampedH < 120) {
+        const maxFit = Math.max(MIN_FONT, Math.floor((clampedH - 36) * 0.36));
+        base = Math.min(base, maxFit);
+      }
+    }
+    const clampedOffset = Math.min(
+      MAX_FONT_OFFSET,
+      Math.max(MIN_FONT_OFFSET, Math.round(offset)),
+    );
+    return Math.min(
+      MAX_FONT,
+      Math.max(MIN_FONT, Math.round(base) + clampedOffset),
+    );
+  };
 
   let payload: FloatingPanelPayload = initialPayload;
   let popoverOpen = false;
@@ -313,14 +360,27 @@ export function mountFloatingSubtitlePanel(
     payload.position.height > 0
       ? Math.min(MAX_H, Math.max(MIN_H, Math.round(payload.position.height)))
       : undefined;
-  let panelFontSize =
-    typeof payload.position.fontSize === "number" &&
-    Number.isFinite(payload.position.fontSize)
+  let fontSizeOffset =
+    typeof payload.position.fontSizeOffset === "number" &&
+    Number.isFinite(payload.position.fontSizeOffset)
       ? Math.min(
-          MAX_FONT,
-          Math.max(MIN_FONT, Math.round(payload.position.fontSize)),
+          MAX_FONT_OFFSET,
+          Math.max(
+            MIN_FONT_OFFSET,
+            Math.round(payload.position.fontSizeOffset),
+          ),
         )
-      : DEFAULT_FONT;
+      : typeof payload.position.fontSize === "number" &&
+          Number.isFinite(payload.position.fontSize)
+        ? Math.min(
+            MAX_FONT_OFFSET,
+            Math.max(
+              MIN_FONT_OFFSET,
+              Math.round(payload.position.fontSize - DEFAULT_FONT),
+            ),
+          )
+        : 0;
+  let panelFontSize = computeFontSize(panelWidth, panelHeight, fontSizeOffset);
   let destroyed = false;
 
   // Performance caches: avoid redundant DOM mutations & full-array scans per frame.
@@ -635,12 +695,33 @@ export function mountFloatingSubtitlePanel(
       }
     }
     .popover {
+      pointer-events: auto;
+      position: fixed;
       display: none;
+      width: 244px;
+      max-width: calc(100vw - 16px);
       padding: 8px 10px;
-      border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(23, 23, 23, 0.96);
+      color: #f5f5f5;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
       gap: 6px;
       flex-direction: column;
       font-size: 12px;
+      line-height: 1.35;
+      user-select: none;
+      z-index: 2;
+    }
+    @media (prefers-color-scheme: light) {
+      .popover {
+        background: rgba(255, 255, 255, 0.98);
+        color: #171717;
+        border-color: rgba(23, 23, 23, 0.14);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+      }
     }
     .popover.open {
       display: flex;
@@ -650,11 +731,13 @@ export function mountFloatingSubtitlePanel(
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      min-height: 24px;
     }
     .field label {
       font-size: 11px;
       color: #a3a3a3;
       white-space: nowrap;
+      flex: 0 0 auto;
     }
     @media (prefers-color-scheme: light) {
       .field label {
@@ -662,8 +745,10 @@ export function mountFloatingSubtitlePanel(
       }
     }
     .field select {
-      flex: 1;
-      min-width: 140px;
+      width: 142px;
+      max-width: 142px;
+      min-width: 0;
+      flex: 0 0 auto;
       font: inherit;
       font-size: 12px;
       padding: 3px 6px;
@@ -671,6 +756,8 @@ export function mountFloatingSubtitlePanel(
       border: 1px solid rgba(128, 128, 128, 0.35);
       background: #262626;
       color: #f5f5f5;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     @media (prefers-color-scheme: light) {
       .field select {
@@ -787,6 +874,7 @@ export function mountFloatingSubtitlePanel(
 
   const popover = document.createElement("div");
   popover.className = "popover";
+  popover.setAttribute("role", "dialog");
 
   const srcField = document.createElement("div");
   srcField.className = "field";
@@ -854,8 +942,8 @@ export function mountFloatingSubtitlePanel(
   resizeHandle.append(createSvg(["M21 15 15 21", "M21 9 9 21"], 11));
   body.append(subtitleTextEl, statusEl, resizeHandle);
 
-  panel.append(bar, progressTrack, popover, body);
-  shadow.append(panel);
+  panel.append(bar, progressTrack, body);
+  shadow.append(panel, popover);
 
   const stopBubble = (event: Event) => {
     event.stopPropagation();
@@ -871,6 +959,7 @@ export function mountFloatingSubtitlePanel(
     "keyup",
   ]) {
     panel.addEventListener(evt, stopBubble);
+    popover.addEventListener(evt, stopBubble);
   }
 
   const activeCuesForView = (): readonly OverlayCue[] =>
@@ -934,6 +1023,49 @@ export function mountFloatingSubtitlePanel(
     return { vw, vh };
   };
 
+  const positionPopover = () => {
+    if (!popoverOpen) return;
+    const { vw, vh } = getViewportDims();
+    const popW = Math.min(
+      POPOVER_W,
+      Math.max(180, Math.floor(vw - MARGIN * 2)),
+    );
+    popover.style.width = `${popW}px`;
+    const panelRect = panel.getBoundingClientRect();
+    const btnRect = languageBtn.getBoundingClientRect();
+    const popRect = popover.getBoundingClientRect();
+    const popH = popRect.height || 124;
+
+    const maxLeft = Math.max(MARGIN, vw - popW - MARGIN);
+    const preferredLeft =
+      btnRect.right > 0 ? btnRect.right - popW : panelRect.right - popW;
+    const left = Math.round(Math.min(maxLeft, Math.max(MARGIN, preferredLeft)));
+
+    const maxTop = Math.max(MARGIN, vh - popH - MARGIN);
+    let top: number;
+    const spaceAbove = panelRect.top - popH - 6;
+    const spaceBelow = vh - (panelRect.bottom + 6 + popH) - MARGIN;
+    if (spaceAbove >= MARGIN && (panelRect.top > vh * 0.45 || spaceBelow < 0)) {
+      top = spaceAbove;
+    } else if (spaceBelow >= 0) {
+      top = panelRect.bottom + 6;
+    } else {
+      top = btnRect.bottom + 6;
+    }
+    popover.style.left = `${left}px`;
+    popover.style.top = `${Math.round(Math.min(maxTop, Math.max(MARGIN, top)))}px`;
+  };
+
+  const closePopover = (restoreFocus = false) => {
+    if (!popoverOpen) return;
+    popoverOpen = false;
+    popover.classList.remove("open");
+    languageBtn.setAttribute("aria-expanded", "false");
+    if (restoreFocus) {
+      languageBtn.focus();
+    }
+  };
+
   const applyDimensions = () => {
     const { vw, vh } = getViewportDims();
     const maxAllowedW = Math.max(
@@ -945,18 +1077,23 @@ export function mountFloatingSubtitlePanel(
     if (panelHeight !== undefined) {
       const maxAllowedH = Math.max(
         MIN_H,
-        Math.min(MAX_H, Math.floor(vh * 0.6)),
+        Math.min(MAX_H, Math.floor(vh * 0.65)),
       );
       panelHeight = Math.min(maxAllowedH, Math.max(MIN_H, panelHeight));
       panel.style.height = `${panelHeight}px`;
     } else {
       panel.style.height = "";
     }
-    panelFontSize = Math.min(MAX_FONT, Math.max(MIN_FONT, panelFontSize));
+    panelFontSize = computeFontSize(panelWidth, panelHeight, fontSizeOffset);
     subtitleTextEl.style.fontSize = `${panelFontSize}px`;
+    subtitleTextEl.style.lineHeight = panelFontSize >= 22 ? "1.35" : "1.45";
+    body.style.padding =
+      panelWidth >= 560 ? "12px 20px 14px" : "10px 16px 12px";
     fontValEl.textContent = `${panelFontSize}px`;
-    fontDecBtn.disabled = panelFontSize <= MIN_FONT;
-    fontIncBtn.disabled = panelFontSize >= MAX_FONT;
+    fontDecBtn.disabled =
+      fontSizeOffset <= MIN_FONT_OFFSET || panelFontSize <= MIN_FONT;
+    fontIncBtn.disabled =
+      fontSizeOffset >= MAX_FONT_OFFSET || panelFontSize >= MAX_FONT;
   };
 
   const applyPosition = () => {
@@ -971,6 +1108,7 @@ export function mountFloatingSubtitlePanel(
     const top = Math.round(MARGIN + posYRatio * Math.max(0, maxTop - MARGIN));
     panel.style.left = `${Math.min(maxLeft, Math.max(MARGIN, left))}px`;
     panel.style.top = `${Math.min(maxTop, Math.max(MARGIN, top))}px`;
+    if (popoverOpen) positionPopover();
   };
 
   const persistPosition = () => {
@@ -983,6 +1121,7 @@ export function mountFloatingSubtitlePanel(
           width: panelWidth,
           ...(panelHeight !== undefined ? { height: panelHeight } : {}),
           fontSize: panelFontSize,
+          fontSizeOffset,
         },
       })
       .catch(() => undefined);
@@ -1008,6 +1147,7 @@ export function mountFloatingSubtitlePanel(
     posYRatio = maxTop > MARGIN ? (nextTop - MARGIN) / (maxTop - MARGIN) : 0.86;
     panel.style.left = `${Math.round(nextLeft)}px`;
     panel.style.top = `${Math.round(nextTop)}px`;
+    if (popoverOpen) positionPopover();
     if (persist) persistPosition();
   };
 
@@ -1076,6 +1216,8 @@ export function mountFloatingSubtitlePanel(
   let resizeStartY = 0;
   let resizeInitW = DEFAULT_W;
   let resizeInitH = MIN_H;
+  let resizeInitLeft = MARGIN;
+  let resizeInitTop = MARGIN;
   resizeHandle.addEventListener("pointerdown", (event: PointerEvent) => {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -1085,6 +1227,8 @@ export function mountFloatingSubtitlePanel(
     resizeStartY = event.clientY;
     resizeInitW = rect.width || panelWidth;
     resizeInitH = rect.height || panelHeight || MIN_H;
+    resizeInitLeft = rect.left;
+    resizeInitTop = rect.top;
     try {
       resizeHandle.setPointerCapture(event.pointerId);
     } catch {
@@ -1093,11 +1237,47 @@ export function mountFloatingSubtitlePanel(
   });
   resizeHandle.addEventListener("pointermove", (event: PointerEvent) => {
     if (!resizing) return;
+    const { vw, vh } = getViewportDims();
     const dx = event.clientX - resizeStartX;
     const dy = event.clientY - resizeStartY;
-    panelWidth = Math.round(resizeInitW + dx);
-    panelHeight = Math.round(resizeInitH + dy);
-    applyPosition();
+    const maxWFromAnchor = Math.max(
+      MIN_W,
+      Math.min(MAX_W, Math.floor(vw - MARGIN - resizeInitLeft)),
+    );
+    const maxHFromAnchor = Math.max(
+      MIN_H,
+      Math.min(
+        MAX_H,
+        Math.floor(vh * 0.65),
+        Math.floor(vh - MARGIN - resizeInitTop),
+      ),
+    );
+    panelWidth = Math.min(
+      maxWFromAnchor,
+      Math.max(MIN_W, Math.round(resizeInitW + dx)),
+    );
+    panelHeight = Math.min(
+      maxHFromAnchor,
+      Math.max(MIN_H, Math.round(resizeInitH + dy)),
+    );
+    applyDimensions();
+    const maxLeft = Math.max(MARGIN, vw - panelWidth - MARGIN);
+    const maxTop = Math.max(MARGIN, vh - panelHeight - MARGIN);
+    const clampedLeft = Math.min(
+      maxLeft,
+      Math.max(MARGIN, Math.round(resizeInitLeft)),
+    );
+    const clampedTop = Math.min(
+      maxTop,
+      Math.max(MARGIN, Math.round(resizeInitTop)),
+    );
+    panel.style.left = `${clampedLeft}px`;
+    panel.style.top = `${clampedTop}px`;
+    posXRatio =
+      maxLeft > MARGIN ? (clampedLeft - MARGIN) / (maxLeft - MARGIN) : 0.5;
+    posYRatio =
+      maxTop > MARGIN ? (clampedTop - MARGIN) / (maxTop - MARGIN) : 0.86;
+    if (popoverOpen) positionPopover();
   });
   const endResize = (event: PointerEvent) => {
     if (!resizing) return;
@@ -1140,18 +1320,19 @@ export function mountFloatingSubtitlePanel(
       event.preventDefault();
       panelWidth = DEFAULT_W;
       panelHeight = undefined;
+      fontSizeOffset = 0;
       applyPosition();
       persistPosition();
     }
   });
 
   fontDecBtn.addEventListener("click", () => {
-    panelFontSize = Math.max(MIN_FONT, panelFontSize - 2);
+    fontSizeOffset = Math.max(MIN_FONT_OFFSET, fontSizeOffset - 2);
     applyPosition();
     persistPosition();
   });
   fontIncBtn.addEventListener("click", () => {
-    panelFontSize = Math.min(MAX_FONT, panelFontSize + 2);
+    fontSizeOffset = Math.min(MAX_FONT_OFFSET, fontSizeOffset + 2);
     applyPosition();
     persistPosition();
   });
@@ -1243,6 +1424,7 @@ export function mountFloatingSubtitlePanel(
       (boundVideo !== null && fsEl === boundVideo) || webkitFs;
 
     if (isNativeVideoFullscreen) {
+      closePopover();
       panel.classList.add("hidden");
       nativeTrackActive = true;
       syncNativeTrack();
@@ -1277,45 +1459,43 @@ export function mountFloatingSubtitlePanel(
       subtitleTextEl.style.display = activeText ? "block" : "none";
     }
 
+    const isProcessing =
+      payload.generationStatus.state === "extracting" ||
+      payload.generationStatus.state === "downloading" ||
+      payload.generationStatus.state === "generating" ||
+      payload.translationStatus.state === "detecting" ||
+      payload.translationStatus.state === "downloading" ||
+      payload.translationStatus.state === "translating";
+
+    // Reserve inline messages strictly for actionable consent requirements,
+    // genuine errors, and non-processing unavailable/empty states. Routine
+    // numerical progress is conveyed solely by the thin progress bar + tooltip.
     let statusText = "";
     if (inlineNotice) {
       statusText = inlineNotice;
     } else if (payload.errorMessage) {
       statusText = payload.errorMessage;
     } else if (
-      payload.generationStatus.state === "extracting" ||
-      payload.generationStatus.state === "downloading" ||
-      payload.generationStatus.state === "generating"
-    ) {
-      statusText =
-        payload.generationStatus.progressText ||
-        payload.labels.generatingSubtitles;
-    } else if (
-      payload.translationStatus.state === "detecting" ||
-      payload.translationStatus.state === "downloading" ||
-      payload.translationStatus.state === "translating"
-    ) {
-      statusText =
-        payload.translationStatus.progressText || payload.labels.translating;
-    } else if (
       payload.translationStatus.state === "needs_consent" ||
       payload.generationStatus.state === "needs_consent"
     ) {
       statusText = payload.labels.consentNeededInTab;
-    } else if (!payload.hasOriginalTrack) {
-      if (payload.emptyHintKind === "detection_off") {
-        statusText = payload.labels.hintDetectionOff;
-      } else if (payload.emptyHintKind === "can_generate") {
-        statusText = payload.labels.hintCanGenerate;
-      } else if (payload.emptyHintKind === "unsupported_stream") {
-        statusText = payload.labels.hintUnsupportedStream;
-      } else {
-        statusText = payload.labels.hintNoSubtitles;
+    } else if (!isProcessing) {
+      if (!payload.hasOriginalTrack) {
+        if (payload.emptyHintKind === "detection_off") {
+          statusText = payload.labels.hintDetectionOff;
+        } else if (payload.emptyHintKind === "can_generate") {
+          statusText = payload.labels.hintCanGenerate;
+        } else if (payload.emptyHintKind === "unsupported_stream") {
+          statusText = payload.labels.hintUnsupportedStream;
+        } else {
+          statusText = payload.labels.hintNoSubtitles;
+        }
+      } else if (!payload.hasOriginalTiming) {
+        statusText = payload.labels.untimedSubtitlesHint;
+      } else if (payload.view === "translated" && !payload.hasTranslatedTrack) {
+        statusText = payload.labels.notTranslatedYet;
       }
-    } else if (!payload.hasOriginalTiming) {
-      statusText = payload.labels.untimedSubtitlesHint;
-    } else if (payload.view === "translated" && !payload.hasTranslatedTrack) {
-      statusText = payload.labels.notTranslatedYet;
     }
 
     if (statusText !== lastRenderedStatus) {
@@ -1390,6 +1570,11 @@ export function mountFloatingSubtitlePanel(
     if (boundVideoSrc && nextSrc && nextSrc !== boundVideoSrc) {
       boundVideoSrc = nextSrc;
       clearSubtitlesForVideoReplacement();
+    } else if (!boundVideoSrc && nextSrc) {
+      boundVideoSrc = nextSrc;
+      void chrome.runtime
+        .sendMessage({ type: "PANEL_VIDEO_REPLACED" })
+        .catch(() => undefined);
     } else if (nextSrc) {
       boundVideoSrc = nextSrc;
     }
@@ -1418,6 +1603,7 @@ export function mountFloatingSubtitlePanel(
     boundVideo.removeEventListener("pause", onVideoSyncEvent);
     boundVideo.removeEventListener("ratechange", onVideoSyncEvent);
     boundVideo.removeEventListener("loadedmetadata", onVideoSyncEvent);
+    boundVideo.removeEventListener("loadeddata", onVideoSourceReplaced);
     boundVideo.removeEventListener("loadstart", onVideoSourceReplaced);
     boundVideo.removeEventListener("emptied", onVideoSourceReplaced);
     boundVideo.removeEventListener(
@@ -1472,6 +1658,7 @@ export function mountFloatingSubtitlePanel(
     boundVideo.addEventListener("pause", onVideoSyncEvent);
     boundVideo.addEventListener("ratechange", onVideoSyncEvent);
     boundVideo.addEventListener("loadedmetadata", onVideoSyncEvent);
+    boundVideo.addEventListener("loadeddata", onVideoSourceReplaced);
     boundVideo.addEventListener("loadstart", onVideoSourceReplaced);
     boundVideo.addEventListener("emptied", onVideoSourceReplaced);
     boundVideo.addEventListener(
@@ -1528,6 +1715,12 @@ export function mountFloatingSubtitlePanel(
     const showProgressBar = activeGenRunning || activeTrRunning;
     progressTrack.classList.toggle("active", showProgressBar);
     if (showProgressBar) {
+      const progressLabel = activeGenRunning
+        ? payload.generationStatus.progressText || labels.generatingSubtitles
+        : payload.translationStatus.progressText || labels.translating;
+      progressTrack.title = progressLabel;
+      progressTrack.setAttribute("aria-label", progressLabel);
+      progressTrack.setAttribute("aria-valuetext", progressLabel);
       const pct = activeProg?.percent;
       if (typeof pct === "number" && Number.isFinite(pct)) {
         progressFill.classList.remove("indeterminate");
@@ -1538,6 +1731,13 @@ export function mountFloatingSubtitlePanel(
         progressFill.style.width = "";
         progressTrack.removeAttribute("aria-valuenow");
       }
+    } else {
+      progressFill.classList.remove("indeterminate");
+      progressFill.style.width = "0%";
+      progressTrack.removeAttribute("title");
+      progressTrack.removeAttribute("aria-label");
+      progressTrack.removeAttribute("aria-valuetext");
+      progressTrack.removeAttribute("aria-valuenow");
     }
     originalTab.textContent = labels.originalTab;
     originalTab.setAttribute(
@@ -1553,19 +1753,21 @@ export function mountFloatingSubtitlePanel(
     languageBtn.title = labels.languageSettings;
     languageBtn.setAttribute("aria-label", labels.languageSettings);
     languageBtn.setAttribute("aria-expanded", String(popoverOpen));
+    popover.setAttribute("aria-label", labels.languageSettings);
     popover.classList.toggle("open", popoverOpen);
 
-    const isTranslating =
-      payload.translationStatus.state === "detecting" ||
-      payload.translationStatus.state === "downloading" ||
-      payload.translationStatus.state === "translating";
-    translateBtn.title = isTranslating ? labels.cancelJob : labels.translate;
-    translateBtn.setAttribute(
-      "aria-label",
-      isTranslating ? labels.cancelJob : labels.translate,
-    );
-    translateBtn.disabled = !isTranslating && !payload.hasOriginalTrack;
-    translateBtn.setAttribute("data-active", String(isTranslating));
+    const isBusy = activeGenRunning || activeTrRunning;
+    const canTriggerPrimary =
+      payload.hasOriginalTrack || Boolean(payload.canGenerateAudio);
+    const primaryLabel = isBusy
+      ? labels.cancelJob
+      : payload.hasOriginalTrack
+        ? labels.translate
+        : labels.generateAndTranslate;
+    translateBtn.title = primaryLabel;
+    translateBtn.setAttribute("aria-label", primaryLabel);
+    translateBtn.disabled = !isBusy && !canTriggerPrimary;
+    translateBtn.setAttribute("data-active", String(isBusy));
 
     closeBtn.title = labels.close;
     closeBtn.setAttribute("aria-label", labels.close);
@@ -1643,7 +1845,34 @@ export function mountFloatingSubtitlePanel(
   languageBtn.addEventListener("click", () => {
     popoverOpen = !popoverOpen;
     syncControls();
-    applyPosition();
+    if (popoverOpen) positionPopover();
+  });
+
+  const onDocumentPointerDown = (event: PointerEvent) => {
+    if (!popoverOpen) return;
+    const path =
+      typeof event.composedPath === "function" ? event.composedPath() : [];
+    if (!path.includes(popover) && !path.includes(languageBtn)) {
+      closePopover();
+    }
+  };
+  const onDocumentKeyDown = (event: KeyboardEvent) => {
+    if (popoverOpen && event.key === "Escape") {
+      event.preventDefault();
+      closePopover(true);
+    }
+  };
+  popover.addEventListener("keydown", (event: KeyboardEvent) => {
+    if (popoverOpen && event.key === "Escape") {
+      event.preventDefault();
+      closePopover(true);
+    }
+  });
+  panel.addEventListener("keydown", (event: KeyboardEvent) => {
+    if (popoverOpen && event.key === "Escape") {
+      event.preventDefault();
+      closePopover(true);
+    }
   });
 
   srcSelect.addEventListener("change", () => {
@@ -1698,17 +1927,20 @@ export function mountFloatingSubtitlePanel(
   });
 
   translateBtn.addEventListener("click", () => {
-    const isTranslating =
+    const isBusy =
+      payload.generationStatus.state === "extracting" ||
+      payload.generationStatus.state === "downloading" ||
+      payload.generationStatus.state === "generating" ||
       payload.translationStatus.state === "detecting" ||
       payload.translationStatus.state === "downloading" ||
       payload.translationStatus.state === "translating";
-    if (isTranslating) {
+    if (isBusy) {
       void chrome.runtime
         .sendMessage({ type: "PANEL_CANCEL_JOB" })
         .catch(() => undefined);
       return;
     }
-    if (!payload.hasOriginalTrack) return;
+    if (!payload.hasOriginalTrack && !payload.canGenerateAudio) return;
     inlineNotice = null;
     void chrome.runtime
       .sendMessage({ type: "PANEL_REQUEST_TRANSLATE" })
@@ -1729,6 +1961,8 @@ export function mountFloatingSubtitlePanel(
     mutationObserver.disconnect();
     window.removeEventListener("resize", applyPosition);
     window.removeEventListener("pagehide", onPageHide);
+    document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+    document.removeEventListener("keydown", onDocumentKeyDown, true);
     document.removeEventListener(
       "fullscreenchange",
       syncFullscreenPresentation,
@@ -1813,7 +2047,7 @@ export function mountFloatingSubtitlePanel(
   });
 
   const resizeObserver = new ResizeObserver(() => {
-    if (!destroyed) applyPosition();
+    if (!destroyed && !resizing) applyPosition();
   });
 
   try {
@@ -1830,6 +2064,8 @@ export function mountFloatingSubtitlePanel(
     resizeObserver.observe(panel);
     window.addEventListener("resize", applyPosition);
     window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("pointerdown", onDocumentPointerDown, true);
+    document.addEventListener("keydown", onDocumentKeyDown, true);
     document.addEventListener("fullscreenchange", syncFullscreenPresentation);
     document.addEventListener(
       "webkitfullscreenchange",

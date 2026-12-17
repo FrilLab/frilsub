@@ -309,6 +309,7 @@ export type PanelRuntimeMessage =
         width?: number;
         height?: number;
         fontSize?: number;
+        fontSizeOffset?: number;
       };
     };
 

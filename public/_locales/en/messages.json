@@ -645,7 +645,7 @@
     "message": "Turn ON detection in FrilSub to find subtitles."
   },
   "panelHintCanGenerate": {
-    "message": "Open FrilSub to generate subtitles for this video."
+    "message": "No captions detected. Click Translate to generate locally."
   },
   "panelHintUnsupportedStream": {
     "message": "No captions detected; this stream is unsupported for local generation."

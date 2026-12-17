@@ -10,21 +10,31 @@ import { Separator } from "../../components/ui/separator";
 import { Spinner } from "../../components/ui/spinner";
 import { Switch } from "../../components/ui/switch";
 import { CAPTURE_ACCESS } from "../../lib/activation";
+import { checkLanguageDetectorCapability } from "../../lib/ai/capability";
 import {
+  areSameTranslationLanguage,
   DEFAULT_TARGET_LANGUAGE,
   formatTranslationLanguageLabel,
   getSessionTargetLanguage,
+  getTranslationPreferences,
   normalizeTranslationLanguageTag,
+  resolveDefaultTargetLanguage,
+  saveSourceTargetPreference,
   TRANSLATION_CATALOG_LANGUAGES,
 } from "../../lib/ai/languages";
+import { detectSubtitleLanguage } from "../../lib/ai/subtitle-language";
+import { translateSubtitleTrack } from "../../lib/ai/translation-job";
 import {
   prepareRouteTranslator,
   resolveTranslationRoute,
 } from "../../lib/ai/translation-route";
 import {
   editedTextExport,
+  getSessionMemo,
   MAX_DRAFT_LENGTH,
+  MAX_MEMO_LENGTH,
   type SubtitleDraft,
+  saveSessionMemo,
 } from "../../lib/editor";
 import type { GeneratedTranscriptRecord } from "../../lib/stt/history";
 import {
@@ -63,6 +73,7 @@ import {
   type TabPanelState,
 } from "../../lib/video/panel-state";
 import {
+  filterMeaningfulVideoPlayers,
   findPageMedia,
   seekVideoPlayer,
   selectPreferredVideoPlayer,
@@ -207,12 +218,28 @@ export default function App() {
   const [preGenLangOpen, setPreGenLangOpen] = useState(false);
   const [consentBusy, setConsentBusy] = useState(false);
 
+  // Independent session memo state (never overwritten by detection or subtitle updates).
+  const [memo, setMemo] = useState("");
+  const [memoView, setMemoView] = useState<SubtitleViewMode>("original");
+  const [memoSourceLanguage, setMemoSourceLanguage] = useState("");
+  const [memoDetectedLanguage, setMemoDetectedLanguage] = useState("");
+  const [memoTranslatedText, setMemoTranslatedText] = useState("");
+  const [memoTranslating, setMemoTranslating] = useState(false);
+  const [memoNeedsConsent, setMemoNeedsConsent] = useState(false);
+  const [memoPendingRouteKind, setMemoPendingRouteKind] = useState<
+    "direct" | "pivot-en" | null
+  >(null);
+  const memoAbortRef = useRef<AbortController | null>(null);
+  const memoRevisionRef = useRef(0);
+
   const selectionRequestId = useRef(0);
   const accessRevision = useRef(0);
   const tabRevisionRef = useRef(0);
   const refreshRequestId = useRef(0);
   const autoSelectedTabRevRef = useRef<number>(-1);
-  const pageDiscoveryRunRevRef = useRef<number>(-1);
+  const lastDiscoveryRevRef = useRef<number>(-1);
+  const lastDiscoveryAtRef = useRef<number>(0);
+  const discoveryInFlightRef = useRef<boolean>(false);
   const lastToastedErrorJobRef = useRef<string | null>(null);
 
   const active = !!(state?.enabled && state.allowed && state.granted);
@@ -229,7 +256,10 @@ export default function App() {
   const sourceLanguage = panelState?.sourceLanguage ?? "";
   const detectedSourceLanguage = panelState?.detectedSourceLanguage ?? "";
   const targetLanguage = panelState?.targetLanguage || preferredTarget;
-  const players: readonly VideoPlayer[] = panelState?.players ?? [];
+  const players: readonly VideoPlayer[] = useMemo(
+    () => filterMeaningfulVideoPlayers(panelState?.players ?? []),
+    [panelState?.players],
+  );
   const playerId = panelState?.selectedPlayerId ?? null;
   const panelOpen = panelState?.panelOpen ?? false;
   const activeJob = panelState?.activeJob ?? null;
@@ -353,7 +383,7 @@ export default function App() {
     }
   }, [activeJob]);
 
-  // Load remembered target language preference
+  // Load remembered target language preference & independent session memo
   useEffect(() => {
     let mounted = true;
     void getSessionTargetLanguage()
@@ -361,8 +391,16 @@ export default function App() {
         if (mounted) setPreferredTarget(savedTarget);
       })
       .catch(() => undefined);
+    void getSessionMemo()
+      .then((savedMemo) => {
+        if (mounted) setMemo(savedMemo);
+      })
+      .catch(() => {
+        if (mounted) toast.error(message("memoLoadFailed"));
+      });
     return () => {
       mounted = false;
+      memoAbortRef.current?.abort();
     };
   }, []);
 
@@ -506,34 +544,42 @@ export default function App() {
   // Unified page media & subtitle discovery (runs passively when scripting is already granted)
   const runPageDiscovery = useCallback(
     async (id: number, origin: string, rev: number) => {
-      const hasScripting = await chrome.permissions
-        .contains({ permissions: ["scripting"] })
-        .catch(() => false);
-      if (!hasScripting) return;
-      const discovered = await findPageMedia(id, origin).catch(() => null);
-      if (!discovered) return;
-      const registered = (await chrome.runtime
-        .sendMessage({
-          type: "REGISTER_DISCOVERED_PAGE_MEDIA",
-          tabId: id,
-          revision: rev,
-          documentId: discovered.documentId,
-          players: discovered.players,
-          trackElements: discovered.trackElements,
-          nativeTracks: discovered.nativeTracks,
-          directVideoMedia: discovered.directVideoMedia,
-          resourceUrls: discovered.resourceUrls,
-        })
-        .catch(() => null)) as Reply<DetectionState> | null;
-      if (registered?.ok) {
-        setState(registered);
-        setItems(registered.subtitles);
-        setAudioItems(registered.audioResources ?? []);
-        setGeneratedRecords(registered.generatedTranscripts ?? []);
-        if (registered.panelState) {
-          setPanelState(registered.panelState);
-          hydrateDraftFromPanelState(registered.panelState);
+      if (discoveryInFlightRef.current) return;
+      discoveryInFlightRef.current = true;
+      lastDiscoveryRevRef.current = rev;
+      lastDiscoveryAtRef.current = Date.now();
+      try {
+        const hasScripting = await chrome.permissions
+          .contains({ permissions: ["scripting"] })
+          .catch(() => false);
+        if (!hasScripting) return;
+        const discovered = await findPageMedia(id, origin).catch(() => null);
+        if (!discovered) return;
+        const registered = (await chrome.runtime
+          .sendMessage({
+            type: "REGISTER_DISCOVERED_PAGE_MEDIA",
+            tabId: id,
+            revision: rev,
+            documentId: discovered.documentId,
+            players: discovered.players,
+            trackElements: discovered.trackElements,
+            nativeTracks: discovered.nativeTracks,
+            directVideoMedia: discovered.directVideoMedia,
+            resourceUrls: discovered.resourceUrls,
+          })
+          .catch(() => null)) as Reply<DetectionState> | null;
+        if (registered?.ok) {
+          setState(registered);
+          setItems(registered.subtitles);
+          setAudioItems(registered.audioResources ?? []);
+          setGeneratedRecords(registered.generatedTranscripts ?? []);
+          if (registered.panelState) {
+            setPanelState(registered.panelState);
+            hydrateDraftFromPanelState(registered.panelState);
+          }
         }
+      } finally {
+        discoveryInFlightRef.current = false;
       }
     },
     [hydrateDraftFromPanelState],
@@ -602,8 +648,20 @@ export default function App() {
       setPanelState(reconciledPanel);
       hydrateDraftFromPanelState(reconciledPanel);
 
-      if (response.origin && pageDiscoveryRunRevRef.current !== nextRev) {
-        pageDiscoveryRunRevRef.current = nextRev;
+      const discoveredPlayers = filterMeaningfulVideoPlayers(
+        reconciledPanel?.players ?? [],
+      );
+      const needsDynamicDiscoveryRefresh =
+        lastDiscoveryRevRef.current !== nextRev ||
+        (Date.now() - lastDiscoveryAtRef.current >= 1_500 &&
+          (discoveredPlayers.length === 0 ||
+            discoveredPlayers.some(
+              (p) => p.srcKind === "none" || p.duration === null,
+            ) ||
+            (response.subtitles.length === 0 &&
+              (response.audioResources?.length ?? 0) === 0)));
+
+      if (response.origin && needsDynamicDiscoveryRefresh) {
         void runPageDiscovery(id, response.origin, nextRev);
       }
     },
@@ -685,7 +743,8 @@ export default function App() {
       if (area !== "session") return;
       if (changes.detectionSettings) {
         accessRevision.current += 1;
-        pageDiscoveryRunRevRef.current = -1;
+        lastDiscoveryRevRef.current = -1;
+        lastDiscoveryAtRef.current = 0;
         autoSelectedTabRevRef.current = -1;
         update();
         return;
@@ -711,14 +770,16 @@ export default function App() {
     ) => {
       if (id !== tabId || (change.status !== "loading" && !change.url)) return;
       accessRevision.current += 1;
-      pageDiscoveryRunRevRef.current = -1;
+      lastDiscoveryRevRef.current = -1;
+      lastDiscoveryAtRef.current = 0;
       autoSelectedTabRevRef.current = -1;
       setSelectedMediaId("");
       update();
     };
     const onRemoved = () => {
       accessRevision.current += 1;
-      pageDiscoveryRunRevRef.current = -1;
+      lastDiscoveryRevRef.current = -1;
+      lastDiscoveryAtRef.current = 0;
       autoSelectedTabRevRef.current = -1;
       update();
     };
@@ -759,7 +820,8 @@ export default function App() {
         })) as Reply<DetectionState>;
         if (!finished.ok || !finished.enabled || !finished.allowed)
           throw new Error("permissionDenied");
-        pageDiscoveryRunRevRef.current = -1;
+        lastDiscoveryRevRef.current = -1;
+        lastDiscoveryAtRef.current = 0;
         autoSelectedTabRevRef.current = -1;
       } else {
         const response = (await chrome.runtime.sendMessage({
@@ -780,25 +842,6 @@ export default function App() {
     } finally {
       setPermissionPending(false);
     }
-  };
-
-  const computeHintKind = (): PanelEmptyHintKind => {
-    if (!active) return "detection_off";
-    if (
-      mediaAvailability.kind === "accessible" ||
-      mediaAvailability.kind === "ambiguous"
-    ) {
-      return "can_generate";
-    }
-    if (
-      mediaAvailability.kind === "unsupported_segmented" ||
-      mediaAvailability.kind === "unsupported_drm" ||
-      mediaAvailability.kind === "unsupported_live" ||
-      mediaAvailability.kind === "unsupported_oversized"
-    ) {
-      return "unsupported_stream";
-    }
-    return "no_subtitles";
   };
 
   const toggleFloatingPanel = async () => {
@@ -824,9 +867,12 @@ export default function App() {
       if (!granted) throw new Error("permissionDenied");
 
       const discovered = await findPageMedia(tabId, state.origin);
-      const foundPlayers = discovered ? [...discovered.players] : [];
+      const foundPlayers = filterMeaningfulVideoPlayers(
+        discovered ? discovered.players : [],
+      );
+      let latestState: DetectionState | null = null;
       if (discovered) {
-        await chrome.runtime
+        const reg = (await chrome.runtime
           .sendMessage({
             type: "REGISTER_DISCOVERED_PAGE_MEDIA",
             tabId,
@@ -838,7 +884,14 @@ export default function App() {
             directVideoMedia: discovered.directVideoMedia,
             resourceUrls: discovered.resourceUrls,
           })
-          .catch(() => undefined);
+          .catch(() => null)) as Reply<DetectionState> | null;
+        if (reg?.ok) {
+          latestState = reg;
+          setState(reg);
+          setItems(reg.subtitles);
+          setAudioItems(reg.audioResources ?? []);
+          setGeneratedRecords(reg.generatedTranscripts ?? []);
+        }
       }
 
       const chosen =
@@ -848,6 +901,7 @@ export default function App() {
 
       const position = await getFloatingPanelPosition();
       const baseState: TabPanelState =
+        latestState?.panelState ??
         panelState ??
         createEmptyTabPanelState(
           tabId,
@@ -862,10 +916,44 @@ export default function App() {
         players: foundPlayers,
         panelOpen: true,
       };
+      const latestSubtitles = latestState?.subtitles ?? items;
+      const latestAudio = latestState?.audioResources ?? audioItems;
+      const latestGenerated =
+        latestState?.generatedTranscripts ?? generatedRecords;
+      const latestCap = resolveTabMediaCapability({
+        origin: state.origin,
+        subtitles: latestSubtitles,
+        generatedTranscripts: latestGenerated,
+        audioResources: latestAudio,
+        players: foundPlayers,
+        selectedPlayer: chosen,
+      });
+      const mountHintKind: PanelEmptyHintKind = !active
+        ? "detection_off"
+        : latestCap.mediaAvailability.kind === "accessible" ||
+            latestCap.mediaAvailability.kind === "ambiguous"
+          ? "can_generate"
+          : latestCap.mediaAvailability.kind === "unsupported_segmented" ||
+              latestCap.mediaAvailability.kind === "unsupported_drm" ||
+              latestCap.mediaAvailability.kind === "unsupported_live" ||
+              latestCap.mediaAvailability.kind === "unsupported_oversized"
+            ? "unsupported_stream"
+            : "no_subtitles";
+      const canGenerateAudio = Boolean(
+        active &&
+          !mountState.originalTrack &&
+          !mountState.recognizedOriginalTrack &&
+          (latestSubtitles.length > 0 ||
+            latestGenerated.length > 0 ||
+            latestCap.mediaAvailability.kind === "accessible" ||
+            latestCap.mediaAvailability.kind === "ambiguous"),
+      );
 
       const mounted = await openOrUpdateFloatingPanel(
         tabId,
-        buildFloatingPanelPayload(mountState, position, computeHintKind()),
+        buildFloatingPanelPayload(mountState, position, mountHintKind, {
+          canGenerateAudio,
+        }),
       );
       if (!mounted) throw new Error("subtitleUnavailable");
 
@@ -1326,6 +1414,192 @@ export default function App() {
   );
   const hasActiveSubtitle = Boolean(draft || loading || isGenerating);
 
+  // Independent session memo handlers (strictly isolated from detected/generated tracks).
+  const memoDisplayText = memoView === "translated" ? memoTranslatedText : memo;
+
+  const invalidateMemoTranslation = () => {
+    memoRevisionRef.current += 1;
+    memoAbortRef.current?.abort();
+    memoAbortRef.current = null;
+    setMemoTranslating(false);
+    setMemoTranslatedText("");
+    setMemoNeedsConsent(false);
+    setMemoPendingRouteKind(null);
+  };
+
+  const changeMemo = (text: string) => {
+    const clamped = text.slice(0, MAX_MEMO_LENGTH);
+    setMemo(clamped);
+    invalidateMemoTranslation();
+    if (memoView !== "original") setMemoView("original");
+    void saveSessionMemo(clamped).catch(() => {
+      toast.error(message("memoSaveFailed"));
+    });
+  };
+
+  const handleChangeMemoSourceLanguage = async (nextSource: string) => {
+    setMemoSourceLanguage(nextSource);
+    invalidateMemoTranslation();
+    const resolvedSrc = nextSource || memoDetectedLanguage;
+    if (resolvedSrc) {
+      const prefs = await getTranslationPreferences().catch(() => ({
+        bySource: {},
+        globalTarget: preferredTarget,
+      }));
+      const nextTarget = resolveDefaultTargetLanguage({
+        resolvedSourceLanguage: resolvedSrc,
+        preferencesBySource: prefs.bySource,
+        globalPreferredTarget: prefs.globalTarget,
+      });
+      setPreferredTarget(nextTarget);
+    }
+    if (tabId !== null && state?.origin) {
+      void handleChangeLanguages(nextSource, targetLanguage, false);
+    }
+  };
+
+  const handleChangeMemoTargetLanguage = async (nextTarget: string) => {
+    setPreferredTarget(nextTarget);
+    invalidateMemoTranslation();
+    const resolvedSrc = memoSourceLanguage || memoDetectedLanguage;
+    await saveSourceTargetPreference(resolvedSrc, nextTarget).catch(
+      () => undefined,
+    );
+    if (tabId !== null && state?.origin) {
+      void handleChangeLanguages(memoSourceLanguage, nextTarget, true);
+    }
+  };
+
+  const handleTranslateMemo = async (allowDownload = false) => {
+    const snapshotText = memo;
+    if (!snapshotText.trim() || memoTranslating) return;
+    memoAbortRef.current?.abort();
+    const controller = new AbortController();
+    memoAbortRef.current = controller;
+    const requestRev = ++memoRevisionRef.current;
+    const isStale = () =>
+      controller.signal.aborted || requestRev !== memoRevisionRef.current;
+    setMemoTranslating(true);
+    setMemoNeedsConsent(false);
+    setMemoPendingRouteKind(null);
+    try {
+      let resolvedSource = memoSourceLanguage
+        ? (normalizeTranslationLanguageTag(memoSourceLanguage) ?? "")
+        : "";
+      if (!resolvedSource) {
+        const ldStatus = await checkLanguageDetectorCapability();
+        if (isStale()) return;
+        if (ldStatus.state === "downloadable" && !allowDownload) {
+          setMemoNeedsConsent(true);
+          setMemoPendingRouteKind("direct");
+          return;
+        }
+        if (
+          ldStatus.state === "unsupported" ||
+          ldStatus.state === "unavailable"
+        ) {
+          toast.error(message("languageUnavailable"));
+          return;
+        }
+        const detected = await detectSubtitleLanguage(snapshotText, {
+          signal: controller.signal,
+        });
+        if (isStale()) return;
+        if (detected) {
+          resolvedSource =
+            normalizeTranslationLanguageTag(detected) ?? detected;
+          setMemoDetectedLanguage(resolvedSource);
+        } else {
+          toast.error(message("languageUndetermined"));
+          return;
+        }
+      }
+
+      const effectiveTarget = targetLanguage;
+      if (areSameTranslationLanguage(resolvedSource, effectiveTarget)) {
+        toast.error(message("translationRouteSameLanguage"));
+        return;
+      }
+
+      const plan = await resolveTranslationRoute({
+        sourceLanguage: resolvedSource,
+        targetLanguage: effectiveTarget,
+      });
+      if (isStale()) return;
+      if (plan.kind === "unsupported") {
+        toast.error(message("translationUnsupportedBrowser"));
+        return;
+      }
+      if (plan.kind === "same-language") {
+        toast.error(message("translationRouteSameLanguage"));
+        return;
+      }
+      if (plan.kind === "unavailable") {
+        toast.error(message("translationRouteUnavailable"));
+        return;
+      }
+      if (plan.kind === "failure") {
+        toast.error(message("translationFailed"));
+        return;
+      }
+      if (plan.state === "downloadable" && !allowDownload) {
+        setMemoNeedsConsent(true);
+        setMemoPendingRouteKind(plan.kind);
+        return;
+      }
+
+      const untimedMemoTrack = createUntimedSubtitleTrack({
+        id: "memo",
+        text: snapshotText,
+        origin: "manual",
+        language: resolvedSource,
+      });
+      const result = await translateSubtitleTrack(
+        untimedMemoTrack,
+        { sourceLanguage: resolvedSource, targetLanguage: effectiveTarget },
+        {
+          signal: controller.signal,
+          routePlan: plan,
+          allowDownload,
+        },
+      );
+      if (isStale()) return;
+      setMemoTranslatedText(result.track.plainText);
+      setMemoView("translated");
+    } catch (error) {
+      if (!isStale()) {
+        toast.error(localizedError(error));
+      }
+    } finally {
+      if (memoAbortRef.current === controller) {
+        memoAbortRef.current = null;
+        setMemoTranslating(false);
+      }
+    }
+  };
+
+  const copyMemo = async () => {
+    if (!memoDisplayText) return;
+    try {
+      await navigator.clipboard.writeText(memoDisplayText);
+      toast.success(message("copySuccess"));
+    } catch {
+      toast.error(message("copyFailed"));
+    }
+  };
+
+  const exportMemo = (format: SubtitleExportFormat) => {
+    if (format !== "txt" || !memoDisplayText.trim()) return;
+    const filename =
+      memoView === "translated"
+        ? `frilsub-memo-${targetLanguage}.txt`
+        : "frilsub-memo.txt";
+    downloadBlob(
+      new Blob([memoDisplayText], { type: "text/plain;charset=utf-8" }),
+      filename,
+    );
+  };
+
   // Strict ambiguous handling: NEVER auto-select the first candidate.
   const selectedAmbiguousResource =
     mediaAvailability.kind === "ambiguous"
@@ -1728,8 +2002,8 @@ export default function App() {
         </section>
       )}
 
-      {/* 3 & 4. Subtitle toolbar + content (ONLY when a subtitle source is active) */}
-      {hasActiveSubtitle && (
+      {/* 3 & 4. Subtitle toolbar + content OR independent session memo editor */}
+      {hasActiveSubtitle ? (
         <>
           <Separator />
           <SubtitleToolbar
@@ -1892,10 +2166,112 @@ export default function App() {
             />
           )}
         </>
+      ) : (
+        <>
+          <Separator />
+          <SubtitleToolbar
+            view={memoView}
+            onChangeView={setMemoView}
+            hasTranslation={Boolean(memoTranslatedText)}
+            sourceLanguage={memoSourceLanguage}
+            detectedSourceLanguage={memoDetectedLanguage}
+            targetLanguage={targetLanguage}
+            onChangeSourceLanguage={(lang) =>
+              void handleChangeMemoSourceLanguage(lang)
+            }
+            onChangeTargetLanguage={(lang) =>
+              void handleChangeMemoTargetLanguage(lang)
+            }
+            translating={memoTranslating}
+            canTranslate={Boolean(memo.trim())}
+            onTranslate={() => void handleTranslateMemo(false)}
+            onCancelTranslate={invalidateMemoTranslation}
+            canCopy={Boolean(memoDisplayText)}
+            onCopy={() => void copyMemo()}
+            canExport={Boolean(memoDisplayText.trim())}
+            canExportTimed={false}
+            onExport={exportMemo}
+            hasTimedCues={false}
+            editorMode="text"
+            onToggleEditorMode={() => undefined}
+            isEdited={false}
+            onRevertEdits={() => undefined}
+            players={players}
+            selectedPlayerId={playerId}
+            onSelectPlayer={(id) => void handleSelectPlayer(id)}
+          />
+
+          {memoTranslating && (
+            <div className="progress-block" role="status">
+              <div className="progress-meta">
+                <span className="truncate">
+                  {message("translatingSubtitles")}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 shrink-0 px-2 text-xs"
+                  onClick={invalidateMemoTranslation}
+                >
+                  {message("cancelAi")}
+                </Button>
+              </div>
+              <div className="progress-track" role="progressbar">
+                <div className="progress-fill indeterminate" />
+              </div>
+            </div>
+          )}
+
+          {memoNeedsConsent && (
+            <div className="consent-banner" role="status">
+              <p className="m-0 text-xs">
+                {message(
+                  memoPendingRouteKind === "pivot-en"
+                    ? "translationConsentPivotPrompt"
+                    : "translationConsentPrompt",
+                )}
+              </p>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  className="h-7 px-2.5 text-xs"
+                  disabled={memoTranslating}
+                  onClick={() => void handleTranslateMemo(true)}
+                >
+                  {message("translationDownloadAndRun")}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7"
+                  aria-label={message("cancelAi")}
+                  onClick={() => setMemoNeedsConsent(false)}
+                >
+                  <X size={13} aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          )}
+
+          <SubtitlePreview
+            text={memoDisplayText}
+            readOnly={memoView !== "original"}
+            loading={false}
+            maxLength={MAX_MEMO_LENGTH}
+            placeholder={
+              memoView === "translated" && !memoTranslatedText
+                ? message("translationEmptyHint")
+                : message("editorPlaceholder")
+            }
+            onChange={changeMemo}
+          />
+        </>
       )}
 
       {/* 5. Footer */}
-      {(sortedItems.length > 0 || hasActiveSubtitle) && (
+      {(sortedItems.length > 0 ||
+        hasActiveSubtitle ||
+        memoDisplayText.length > 0) && (
         <footer className="popup-footer">
           <span>
             {sortedItems.length > 0
@@ -1906,10 +2282,14 @@ export default function App() {
               : ""}
           </span>
           <span>
-            {hasActiveSubtitle && !loading
+            {!loading
               ? message(
                   "characterCount",
-                  new Intl.NumberFormat().format(countCodePoints(displayText)),
+                  new Intl.NumberFormat().format(
+                    countCodePoints(
+                      hasActiveSubtitle ? displayText : memoDisplayText,
+                    ),
+                  ),
                 )
               : ""}
           </span>

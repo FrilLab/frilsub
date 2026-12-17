@@ -645,7 +645,7 @@
     "message": "字幕を検出するには FrilSub で検出をオンにしてください。"
   },
   "panelHintCanGenerate": {
-    "message": "この動画の字幕を生成するには FrilSub を開いてください。"
+    "message": "字幕が検出されていません。翻訳をクリックしてローカルで生成できます。"
   },
   "panelHintUnsupportedStream": {
     "message": "字幕が検出されず、このストリームはローカル生成に非対応です。"

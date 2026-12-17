@@ -645,7 +645,7 @@
     "message": "자막을 찾으려면 FrilSub에서 감지를 켜세요."
   },
   "panelHintCanGenerate": {
-    "message": "이 동영상의 자막을 생성하려면 FrilSub를 여세요."
+    "message": "감지된 자막이 없습니다. 번역을 눌러 로컬에서 생성할 수 있습니다."
   },
   "panelHintUnsupportedStream": {
     "message": "감지된 자막이 없으며 이 스트림은 로컬 자막 생성을 지원하지 않습니다."

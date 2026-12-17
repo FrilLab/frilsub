@@ -20,6 +20,8 @@ export interface FloatingPanelPosition {
   readonly width?: number;
   readonly height?: number;
   readonly fontSize?: number;
+  /** Manual user adjustment (px) applied on top of responsive panel typography. */
+  readonly fontSizeOffset?: number;
 }
 
 export const DEFAULT_PANEL_WIDTH = 420;
@@ -30,6 +32,9 @@ export const MAX_PANEL_HEIGHT = 420;
 export const DEFAULT_PANEL_FONT_SIZE = 16;
 export const MIN_PANEL_FONT_SIZE = 12;
 export const MAX_PANEL_FONT_SIZE = 28;
+export const DEFAULT_PANEL_FONT_OFFSET = 0;
+export const MIN_PANEL_FONT_OFFSET = -6;
+export const MAX_PANEL_FONT_OFFSET = 10;
 
 export type JobStage =
   | "idle"
@@ -895,6 +900,72 @@ export function clampPanelFontSize(fontSize: number | undefined): number {
   );
 }
 
+export function clampPanelFontOffset(offset: number | undefined): number {
+  if (typeof offset !== "number" || !Number.isFinite(offset)) {
+    return DEFAULT_PANEL_FONT_OFFSET;
+  }
+  return Math.min(
+    MAX_PANEL_FONT_OFFSET,
+    Math.max(MIN_PANEL_FONT_OFFSET, Math.round(offset)),
+  );
+}
+
+/**
+ * Computes responsive subtitle typography from floating panel dimensions plus
+ * an optional manual `A-` / `A+` offset. Depends strictly on panel geometry and
+ * user offset — never on individual subtitle cue length — so font size scales
+ * proportionally on panel resize without jumping between cues.
+ */
+export function computeResponsiveFontSize(params: {
+  readonly width: number;
+  readonly height?: number | undefined;
+  readonly fontSizeOffset?: number | undefined;
+}): number {
+  const w = Math.min(
+    MAX_PANEL_WIDTH,
+    Math.max(
+      MIN_PANEL_WIDTH,
+      Number.isFinite(params.width) ? params.width : DEFAULT_PANEL_WIDTH,
+    ),
+  );
+  const widthBase =
+    w >= DEFAULT_PANEL_WIDTH
+      ? DEFAULT_PANEL_FONT_SIZE +
+        ((w - DEFAULT_PANEL_WIDTH) / (MAX_PANEL_WIDTH - DEFAULT_PANEL_WIDTH)) *
+          8
+      : DEFAULT_PANEL_FONT_SIZE +
+        ((w - DEFAULT_PANEL_WIDTH) / (DEFAULT_PANEL_WIDTH - MIN_PANEL_WIDTH)) *
+          3;
+
+  let base = widthBase;
+  if (
+    typeof params.height === "number" &&
+    Number.isFinite(params.height) &&
+    params.height > 0
+  ) {
+    const h = Math.min(
+      MAX_PANEL_HEIGHT,
+      Math.max(MIN_PANEL_HEIGHT, params.height),
+    );
+    const heightBase = Math.min(
+      24,
+      Math.max(13, DEFAULT_PANEL_FONT_SIZE + ((h - 120) / 260) * 7),
+    );
+    base = widthBase * 0.72 + heightBase * 0.28;
+    // Prevent clipping in unusually short panels while leaving normal heights unconstrained.
+    const maxFitForHeight = Math.max(
+      MIN_PANEL_FONT_SIZE,
+      Math.floor((h - 36) * 0.36),
+    );
+    if (h < 120) {
+      base = Math.min(base, maxFitForHeight);
+    }
+  }
+
+  const offset = clampPanelFontOffset(params.fontSizeOffset);
+  return clampPanelFontSize(Math.round(base) + offset);
+}
+
 export function clampPanelPosition(
   pos: Partial<FloatingPanelPosition> | null | undefined,
 ): FloatingPanelPosition {
@@ -911,12 +982,17 @@ export function clampPanelPosition(
     height: pos?.height,
   });
   const fontSize = clampPanelFontSize(pos?.fontSize);
+  const fontSizeOffset =
+    pos?.fontSizeOffset !== undefined
+      ? clampPanelFontOffset(pos.fontSizeOffset)
+      : undefined;
   return {
     xRatio,
     yRatio,
     width: dims.width,
     ...(dims.height !== undefined ? { height: dims.height } : {}),
     fontSize,
+    ...(fontSizeOffset !== undefined ? { fontSizeOffset } : {}),
   };
 }
 

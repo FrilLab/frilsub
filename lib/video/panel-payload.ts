@@ -11,7 +11,10 @@ import {
   type PanelEmptyHintKind,
 } from "./overlay";
 import type { FloatingPanelPosition, TabPanelState } from "./panel-state";
-import { filterMeaningfulVideoPlayers } from "./players";
+import {
+  filterMeaningfulVideoPlayers,
+  requiresManualPlayerSelection,
+} from "./players";
 
 function i18n(key: string, fallback: string): string {
   try {
@@ -28,7 +31,6 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     resizeHandle: i18n("panelResizeHandle", "Resize subtitle panel"),
     originalTab: i18n("viewOriginal", "Original"),
     translationTab: i18n("viewTranslated", "Translation"),
-    languageSettings: i18n("languageSettings", "Language settings"),
     translate: i18n("translateSubtitles", "Translate"),
     generateAndTranslate: i18n(
       "generateAndTranslateSubtitles",
@@ -40,9 +42,6 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     sourceLanguage: i18n("sourceLanguage", "Source"),
     targetLanguage: i18n("targetLanguage", "Target"),
     autoLanguage: i18n("languageAuto", "Auto"),
-    fontSize: i18n("fontSize", "Text size"),
-    decreaseFontSize: i18n("decreaseFontSize", "Decrease text size"),
-    increaseFontSize: i18n("increaseFontSize", "Increase text size"),
     videoPlayer: i18n("videoPlayer", "Video"),
     hintDetectionOff: i18n(
       "panelHintDetectionOff",
@@ -161,6 +160,7 @@ export function buildFloatingPanelPayload(
       frameId: p.frameId ?? 0,
       frameOrigin: p.frameOrigin ?? state.pageOrigin,
     })),
+    showPlayerSelector: requiresManualPlayerSelection(framePlayers),
     view: state.view,
     originalCues,
     translatedCues,

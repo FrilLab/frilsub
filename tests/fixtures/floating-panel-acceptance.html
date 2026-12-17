@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>FrilSub floating panel acceptance</title>
+    <style>
+      body { margin: 24px; font: 14px system-ui, sans-serif; color: #222; }
+      .videos { display: flex; align-items: start; gap: 12px; flex-wrap: wrap; }
+      video { display: block; background: #111; max-width: 100%; }
+      #primary { width: 640px; }
+      #duplicate { width: 320px; }
+      #independent { width: 320px; }
+      .hidden { display: none; }
+      button { margin: 12px 0; }
+    </style>
+  </head>
+  <body>
+    <h1>Floating panel browser acceptance</h1>
+    <p>The first two players share one media URL at different display sizes.</p>
+    <button id="toggle-independent" type="button">Show independent player</button>
+    <div class="videos">
+      <video id="primary" controls autoplay muted playsinline src="test-video.webm">
+        <track kind="subtitles" srclang="en" label="English" src="panel-acceptance.vtt" default>
+      </video>
+      <video id="duplicate" controls muted playsinline src="test-video.webm"></video>
+      <video id="independent" class="hidden" controls muted playsinline src="test-video.webm?independent=1"></video>
+    </div>
+    <script>
+      const independent = document.querySelector("#independent");
+      document.querySelector("#toggle-independent").addEventListener("click", () => {
+        independent.classList.toggle("hidden");
+        if (independent.classList.contains("hidden")) {
+          independent.pause();
+        } else {
+          void independent.play();
+        }
+      });
+    </script>
+  </body>
+</html>

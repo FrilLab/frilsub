@@ -19,22 +19,20 @@ export interface FloatingPanelPosition {
   readonly yRatio: number;
   readonly width?: number;
   readonly height?: number;
+  /** @deprecated Legacy saved value; automatic typography ignores it. */
   readonly fontSize?: number;
-  /** Manual user adjustment (px) applied on top of responsive panel typography. */
+  /** @deprecated Legacy saved value; automatic typography ignores it. */
   readonly fontSizeOffset?: number;
 }
 
 export const DEFAULT_PANEL_WIDTH = 420;
 export const MIN_PANEL_WIDTH = 280;
 export const MAX_PANEL_WIDTH = 760;
-export const MIN_PANEL_HEIGHT = 92;
+export const MIN_PANEL_HEIGHT = 94;
 export const MAX_PANEL_HEIGHT = 420;
 export const DEFAULT_PANEL_FONT_SIZE = 16;
 export const MIN_PANEL_FONT_SIZE = 12;
-export const MAX_PANEL_FONT_SIZE = 28;
-export const DEFAULT_PANEL_FONT_OFFSET = 0;
-export const MIN_PANEL_FONT_OFFSET = -6;
-export const MAX_PANEL_FONT_OFFSET = 10;
+export const MAX_PANEL_FONT_SIZE = 42;
 
 export type JobStage =
   | "idle"
@@ -198,6 +196,8 @@ export interface TabPanelState {
   /** True when the user explicitly chose `targetLanguage` for the current track. */
   readonly targetLanguageManual?: boolean;
   readonly selectedPlayerId: string | null;
+  /** True only after the user explicitly chooses a player. */
+  readonly selectedPlayerManual?: boolean;
   readonly players: readonly VideoPlayer[];
   readonly panelOpen: boolean;
   /** Monotonic counter incremented on explicit user close to block stale async reopens. */
@@ -212,7 +212,6 @@ export const DEFAULT_FLOATING_PANEL_POSITION: FloatingPanelPosition = {
   xRatio: 0.5,
   yRatio: 0.86,
   width: DEFAULT_PANEL_WIDTH,
-  fontSize: DEFAULT_PANEL_FONT_SIZE,
 };
 
 const PANEL_POSITION_KEY = "floatingPanelPosition";
@@ -260,6 +259,7 @@ export function createEmptyTabPanelState(
     targetLanguage,
     targetLanguageManual: false,
     selectedPlayerId: null,
+    selectedPlayerManual: false,
     players: [],
     panelOpen: false,
     panelClosedEpoch: 0,
@@ -545,6 +545,7 @@ export function computeTabPanelStateSignature(state: TabPanelState): string {
     targetLanguage: state.targetLanguage,
     targetLanguageManual: Boolean(state.targetLanguageManual),
     selectedPlayerId: state.selectedPlayerId,
+    selectedPlayerManual: Boolean(state.selectedPlayerManual),
     players: state.players,
     panelOpen: state.panelOpen,
     panelClosedEpoch: state.panelClosedEpoch,
@@ -572,10 +573,19 @@ export function translationCacheKey(
 
 export function mediaSessionIdentityForState(
   state: Partial<
-    Pick<TabPanelState, "documentId" | "selectedPlayerId" | "pageOrigin">
+    Pick<
+      TabPanelState,
+      "documentId" | "selectedPlayerId" | "pageOrigin" | "players"
+    >
   >,
 ): string {
-  return `${state.pageOrigin ?? ""}:${state.documentId ?? ""}:${state.selectedPlayerId ?? ""}`;
+  const selectedPlayer = state.players?.find(
+    (player) => player.id === state.selectedPlayerId,
+  );
+  const playerIdentity = selectedPlayer?.srcHash
+    ? `media:${selectedPlayer.frameId ?? 0}:${selectedPlayer.srcKind ?? "unknown"}:${selectedPlayer.srcHash}`
+    : (state.selectedPlayerId ?? "");
+  return `${state.pageOrigin ?? ""}:${state.documentId ?? ""}:${playerIdentity}`;
 }
 
 export function findCachedTabTranslation(
@@ -608,7 +618,16 @@ export function findCachedTabTranslation(
     normReq,
     sessionId,
   );
-  let entry = state.cachedTranslations[exactKey];
+  const legacySessionId = `${state.pageOrigin ?? ""}:${state.documentId ?? ""}:${state.selectedPlayerId ?? ""}`;
+  const legacyKey = translationCacheKey(
+    sourceId,
+    revision,
+    targetLanguage,
+    normReq,
+    legacySessionId,
+  );
+  let entry =
+    state.cachedTranslations[exactKey] ?? state.cachedTranslations[legacyKey];
   if (!entry) {
     // Fallback lookup across entries matching sourceId + revision + target + source
     // (supports cache hits when sourceLanguage was previously inferred or callers omit session metadata).
@@ -900,26 +919,14 @@ export function clampPanelFontSize(fontSize: number | undefined): number {
   );
 }
 
-export function clampPanelFontOffset(offset: number | undefined): number {
-  if (typeof offset !== "number" || !Number.isFinite(offset)) {
-    return DEFAULT_PANEL_FONT_OFFSET;
-  }
-  return Math.min(
-    MAX_PANEL_FONT_OFFSET,
-    Math.max(MIN_PANEL_FONT_OFFSET, Math.round(offset)),
-  );
-}
-
 /**
- * Computes responsive subtitle typography from floating panel dimensions plus
- * an optional manual `A-` / `A+` offset. Depends strictly on panel geometry and
- * user offset — never on individual subtitle cue length — so font size scales
- * proportionally on panel resize without jumping between cues.
+ * Computes subtitle typography from panel geometry only. Width controls
+ * proportional scaling; a height fit estimate keeps two subtitle lines inside
+ * short panels. Cue text is excluded so typography does not jump between cues.
  */
 export function computeResponsiveFontSize(params: {
   readonly width: number;
   readonly height?: number | undefined;
-  readonly fontSizeOffset?: number | undefined;
 }): number {
   const w = Math.min(
     MAX_PANEL_WIDTH,
@@ -928,16 +935,7 @@ export function computeResponsiveFontSize(params: {
       Number.isFinite(params.width) ? params.width : DEFAULT_PANEL_WIDTH,
     ),
   );
-  const widthBase =
-    w >= DEFAULT_PANEL_WIDTH
-      ? DEFAULT_PANEL_FONT_SIZE +
-        ((w - DEFAULT_PANEL_WIDTH) / (MAX_PANEL_WIDTH - DEFAULT_PANEL_WIDTH)) *
-          8
-      : DEFAULT_PANEL_FONT_SIZE +
-        ((w - DEFAULT_PANEL_WIDTH) / (DEFAULT_PANEL_WIDTH - MIN_PANEL_WIDTH)) *
-          3;
-
-  let base = widthBase;
+  let base = DEFAULT_PANEL_FONT_SIZE * (w / DEFAULT_PANEL_WIDTH);
   if (
     typeof params.height === "number" &&
     Number.isFinite(params.height) &&
@@ -947,23 +945,13 @@ export function computeResponsiveFontSize(params: {
       MAX_PANEL_HEIGHT,
       Math.max(MIN_PANEL_HEIGHT, params.height),
     );
-    const heightBase = Math.min(
-      24,
-      Math.max(13, DEFAULT_PANEL_FONT_SIZE + ((h - 120) / 260) * 7),
-    );
-    base = widthBase * 0.72 + heightBase * 0.28;
-    // Prevent clipping in unusually short panels while leaving normal heights unconstrained.
-    const maxFitForHeight = Math.max(
-      MIN_PANEL_FONT_SIZE,
-      Math.floor((h - 36) * 0.36),
-    );
-    if (h < 120) {
-      base = Math.min(base, maxFitForHeight);
-    }
+    const toolbarHeight = w < 400 ? 60 : 33;
+    const availableBodyHeight = Math.max(0, h - toolbarHeight - 26);
+    const maxFitForHeight = availableBodyHeight / (2 * 1.45);
+    if (base > maxFitForHeight) base = Math.floor(maxFitForHeight);
   }
 
-  const offset = clampPanelFontOffset(params.fontSizeOffset);
-  return clampPanelFontSize(Math.round(base) + offset);
+  return clampPanelFontSize(Math.round(base));
 }
 
 export function clampPanelPosition(
@@ -981,18 +969,11 @@ export function clampPanelPosition(
     width: pos?.width,
     height: pos?.height,
   });
-  const fontSize = clampPanelFontSize(pos?.fontSize);
-  const fontSizeOffset =
-    pos?.fontSizeOffset !== undefined
-      ? clampPanelFontOffset(pos.fontSizeOffset)
-      : undefined;
   return {
     xRatio,
     yRatio,
     width: dims.width,
     ...(dims.height !== undefined ? { height: dims.height } : {}),
-    fontSize,
-    ...(fontSizeOffset !== undefined ? { fontSizeOffset } : {}),
   };
 }
 

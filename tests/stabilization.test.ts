@@ -494,7 +494,7 @@ describe("generated subtitle translation consent, windowed decoding, and progres
     expect(scheduler.nextWindowIndex()).toBe(1);
   });
 
-  it("clamps and persists floating panel position, width, height, and font size", async () => {
+  it("clamps and persists floating panel geometry while restoring automatic typography", async () => {
     stubChromeStorage();
     expect(
       clampPanelDimensions({
@@ -505,7 +505,7 @@ describe("generated subtitle translation consent, windowed decoding, and progres
       }),
     ).toEqual({ width: 584, height: 300 });
     expect(clampPanelFontSize(4)).toBe(12);
-    expect(clampPanelFontSize(99)).toBe(28);
+    expect(clampPanelFontSize(99)).toBe(42);
 
     await saveFloatingPanelPosition({
       xRatio: 0.25,
@@ -520,13 +520,12 @@ describe("generated subtitle translation consent, windowed decoding, and progres
       yRatio: 0.75,
       width: 500,
       height: 180,
-      fontSize: 20,
     });
+    expect(loaded).not.toHaveProperty("fontSize");
     expect(clampPanelPosition({ xRatio: -1, yRatio: 5 })).toMatchObject({
       xRatio: 0,
       yRatio: 1,
       width: 420,
-      fontSize: 16,
     });
   });
 });

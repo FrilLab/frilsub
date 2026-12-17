@@ -20,19 +20,21 @@ import {
 import { buildOverlayCues } from "../lib/video/overlay";
 import { buildFloatingPanelPayload } from "../lib/video/panel-payload";
 import {
-  clampPanelFontOffset,
   clampPanelPosition,
   clearTabPanelState,
   computeResponsiveFontSize,
   createEmptyTabPanelState,
   DEFAULT_FLOATING_PANEL_POSITION,
   getFloatingPanelPosition,
+  mediaSessionIdentityForState,
   resetTabPanelStateWriteCache,
   saveFloatingPanelPosition,
   saveTabPanelState,
 } from "../lib/video/panel-state";
 import {
   filterMeaningfulVideoPlayers,
+  hasSameVerifiedMediaIdentity,
+  requiresManualPlayerSelection,
   type VideoPlayer,
 } from "../lib/video/players";
 
@@ -196,52 +198,48 @@ describe("subtitle speaker-marker normalization", () => {
 });
 
 describe("responsive floating panel typography and positioning", () => {
-  it("scales subtitle font size proportionally with panel dimensions and respects manual A-/A+ offset", async () => {
+  it("scales subtitle font size from panel geometry and restores automatic sizing for legacy saved values", async () => {
     stubChromeStorage();
     const narrow = computeResponsiveFontSize({ width: 280 });
     const medium = computeResponsiveFontSize({ width: 420 });
     const wide = computeResponsiveFontSize({ width: 640 });
     const extraWide = computeResponsiveFontSize({ width: 760 });
-    expect(narrow).toBe(13);
+    expect(narrow).toBe(12);
     expect(medium).toBe(16);
+    expect(computeResponsiveFontSize({ width: 390 })).toBeGreaterThan(narrow);
+    expect(computeResponsiveFontSize({ width: 390, height: 121 })).toBe(12);
     expect(wide).toBeGreaterThan(medium);
     expect(extraWide).toBeGreaterThan(wide);
-    expect(extraWide).toBeLessThanOrEqual(28);
+    expect(extraWide).toBeGreaterThan(28);
 
-    // Manual A-/A+ offset adjusts proportionally on top of responsive size
-    expect(
-      computeResponsiveFontSize({ width: 640, fontSizeOffset: 4 }),
-    ).toBeGreaterThan(wide);
-    expect(
-      computeResponsiveFontSize({ width: 640, fontSizeOffset: -4 }),
-    ).toBeLessThan(wide);
-
-    // Tight panel height avoids clipping large text while taller panels allow larger typography
+    // Short panels are constrained by available text area; taller panels allow width scaling.
     const shortWide = computeResponsiveFontSize({ width: 720, height: 92 });
     const tallWide = computeResponsiveFontSize({ width: 720, height: 280 });
-    expect(tallWide).toBeGreaterThanOrEqual(shortWide);
+    expect(tallWide).toBeGreaterThan(shortWide);
 
-    expect(clampPanelFontOffset(-99)).toBe(-6);
-    expect(clampPanelFontOffset(99)).toBe(10);
-
-    // Persists fontSizeOffset alongside width/height/position and validates runtime messages
+    // Old saved font values are accepted as legacy input and discarded on save.
     await saveFloatingPanelPosition({
       xRatio: 0.4,
       yRatio: 0.8,
       width: 600,
       height: 200,
       fontSize: 22,
-      fontSizeOffset: 2,
+      fontSizeOffset: 10,
     });
     const loaded = await getFloatingPanelPosition();
-    expect(loaded.fontSizeOffset).toBe(2);
+    expect(loaded).not.toHaveProperty("fontSize");
+    expect(loaded).not.toHaveProperty("fontSizeOffset");
     expect(loaded.width).toBe(600);
     expect(loaded.height).toBe(200);
 
-    expect(
-      clampPanelPosition({ xRatio: 0.5, yRatio: 0.5, fontSizeOffset: 4 })
-        .fontSizeOffset,
-    ).toBe(4);
+    const clampedLegacy = clampPanelPosition({
+      xRatio: 0.5,
+      yRatio: 0.5,
+      fontSize: 42,
+      fontSizeOffset: 10,
+    });
+    expect(clampedLegacy).not.toHaveProperty("fontSize");
+    expect(clampedLegacy).not.toHaveProperty("fontSizeOffset");
     expect(
       isPanelRuntimeMessage({
         type: "PANEL_SET_POSITION",
@@ -291,6 +289,8 @@ describe("meaningful player filtering and automatic audio fallback payload", () 
     const duplicateMain: VideoPlayer = {
       ...realMain,
       id: "doc:3",
+      width: 640,
+      height: 360,
       paused: true,
     };
     const secondLegitVideo: VideoPlayer = {
@@ -313,6 +313,36 @@ describe("meaningful player filtering and automatic audio fallback payload", () 
       duplicateMain,
     ]);
     expect(singleFiltered.map((p) => p.id)).toEqual(["doc:1"]);
+    expect(singleFiltered[0]?.width).toBe(1280);
+
+    const resolutionUpdated = filterMeaningfulVideoPlayers([
+      { ...realMain, width: 640, height: 360 },
+    ]);
+    expect(resolutionUpdated[0]?.id).toBe(realMain.id);
+    expect(resolutionUpdated[0]?.srcHash).toBe(realMain.srcHash);
+    expect(
+      hasSameVerifiedMediaIdentity(realMain, {
+        ...realMain,
+        id: "replacement-node",
+        width: 640,
+        height: 360,
+      }),
+    ).toBe(true);
+    expect(
+      mediaSessionIdentityForState({
+        pageOrigin: "https://video.example",
+        documentId: "doc-a",
+        selectedPlayerId: "doc:1",
+        players: [realMain],
+      }),
+    ).toBe(
+      mediaSessionIdentityForState({
+        pageOrigin: "https://video.example",
+        documentId: "doc-a",
+        selectedPlayerId: "replacement-node",
+        players: [{ ...realMain, id: "replacement-node" }],
+      }),
+    );
 
     const multiFiltered = filterMeaningfulVideoPlayers([
       realMain,
@@ -320,6 +350,47 @@ describe("meaningful player filtering and automatic audio fallback payload", () 
       secondLegitVideo,
     ]);
     expect(multiFiltered.map((p) => p.id)).toEqual(["doc:1", "doc:4"]);
+    expect(hasSameVerifiedMediaIdentity(realMain, secondLegitVideo)).toBe(
+      false,
+    );
+    expect(requiresManualPlayerSelection(multiFiltered)).toBe(false);
+    expect(
+      requiresManualPlayerSelection(
+        multiFiltered.map((player) => ({ ...player, paused: false })),
+      ),
+    ).toBe(true);
+
+    const sameMseSource = filterMeaningfulVideoPlayers([
+      {
+        ...realMain,
+        id: "mse:1",
+        srcKind: "mse-blob",
+        srcHash: "same-blob-hash",
+      },
+      {
+        ...duplicateMain,
+        id: "mse:2",
+        srcKind: "mse-blob",
+        srcHash: "same-blob-hash",
+      },
+    ]);
+    expect(sameMseSource).toHaveLength(1);
+    expect(
+      filterMeaningfulVideoPlayers([
+        {
+          ...realMain,
+          id: "mse:1",
+          srcKind: "mse-blob",
+          srcHash: "mse-a",
+        },
+        {
+          ...duplicateMain,
+          id: "mse:2",
+          srcKind: "mse-blob",
+          srcHash: "mse-b",
+        },
+      ]),
+    ).toHaveLength(2);
 
     const state = {
       ...createEmptyTabPanelState(1, 1, "https://video.example", "ko"),
@@ -333,10 +404,22 @@ describe("meaningful player filtering and automatic audio fallback payload", () 
     );
     // Only 1 meaningful player remains -> panel hides manual video selector
     expect(payload.players).toHaveLength(1);
+    expect(payload.showPlayerSelector).toBe(false);
     // Accessible media enables primary floating panel action even without original captions
     expect(payload.hasOriginalTrack).toBe(false);
     expect(payload.canGenerateAudio).toBe(true);
     expect(payload.primaryActionKind).toBe("generate");
+
+    const manualSelectionPayload = buildFloatingPanelPayload(
+      {
+        ...state,
+        players: multiFiltered.map((player) => ({ ...player, paused: false })),
+      },
+      DEFAULT_FLOATING_PANEL_POSITION,
+      "can_generate",
+    );
+    expect(manualSelectionPayload.players).toHaveLength(2);
+    expect(manualSelectionPayload.showPlayerSelector).toBe(true);
 
     // Unsupported stream or detection OFF keeps primary action disabled truthfully
     const unsupportedPayload = buildFloatingPanelPayload(

@@ -119,16 +119,35 @@ function decodeEntities(text: string): string {
   );
 }
 
+/**
+ * Strips redundant leading closed-caption speaker-change markers (such as
+ * `>> ` or `>>> `) from each line while preserving mid-line `>` characters,
+ * punctuation, line breaks, and accessibility cues like `[Music]`.
+ */
+export function normalizeSubtitlePresentationText(text: string): string {
+  const lines = text.split("\n");
+  const normalized: string[] = [];
+  for (const line of lines) {
+    const hadMarker = /^[ \t]*>{2,}/.test(line);
+    const stripped = hadMarker ? line.replace(/^[ \t]*>{2,}[ \t]*/, "") : line;
+    if (hadMarker && !stripped.trim()) continue;
+    normalized.push(stripped);
+  }
+  return normalized.join("\n").trim();
+}
+
 function cleanCue(value: string): string {
-  return decodeEntities(
-    value
-      .replace(/<br\s*\/?>/gi, "\n")
-      .replace(
-        /<\/?(?:b|i|u|c|v|lang|ruby|rt|font)(?:\.[\w-]+)*(?:\s+[^<>]*?)?>/gi,
-        "",
-      )
-      .replace(/<(?:\d+:)?\d{2}:\d{2}\.\d{3}>/g, ""),
-  ).trim();
+  return normalizeSubtitlePresentationText(
+    decodeEntities(
+      value
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(
+          /<\/?(?:b|i|u|c|v|lang|ruby|rt|font)(?:\.[\w-]+)*(?:\s+[^<>]*?)?>/gi,
+          "",
+        )
+        .replace(/<(?:\d+:)?\d{2}:\d{2}\.\d{3}>/g, ""),
+    ),
+  );
 }
 
 function parseClockTimestamp(raw: string, allowComma: boolean): number | null {
@@ -347,7 +366,7 @@ function extractJson3Cues(raw: string): ExtractedDocument {
   }
   const cues: ExtractedCue[] = [];
   for (const entry of rawCues) {
-    const trimmed = entry.rawText.trim();
+    const trimmed = normalizeSubtitlePresentationText(entry.rawText);
     if (!trimmed) continue;
     cues.push({
       sourceIndex: cues.length,
@@ -455,7 +474,7 @@ function extractXmlCues(
       if (stack.pop() !== qualified)
         return { format, supportsTiming: false, cues: [], malformedBlocks: 0 };
       if (cueDepth && stack.length < cueDepth) {
-        const trimmed = cue.trim();
+        const trimmed = normalizeSubtitlePresentationText(cue);
         if (trimmed) cues.push({ sourceIndex: cues.length, text: trimmed });
         cueDepth = 0;
         cue = "";
@@ -546,7 +565,7 @@ function extractAssCues(raw: string, format: "ass" | "ssa"): ExtractedDocument {
         text = text.slice(comma + 1);
       }
       if (valid) {
-        const cleaned = cleanAssCue(text).trim();
+        const cleaned = normalizeSubtitlePresentationText(cleanAssCue(text));
         if (cleaned) cues.push({ sourceIndex: cues.length, text: cleaned });
       }
     }
@@ -587,10 +606,9 @@ function extractMpsubCues(raw: string): ExtractedDocument {
       /^\s*\d+(?:\.\d+)?[ \t]+\d+(?:\.\d+)?\s*$/.test(line),
     );
     if (timing >= 0 && timing <= 1) {
-      const text = lines
-        .slice(timing + 1)
-        .join("\n")
-        .trim();
+      const text = normalizeSubtitlePresentationText(
+        lines.slice(timing + 1).join("\n"),
+      );
       if (text) cues.push({ sourceIndex: cues.length, text });
     }
   }

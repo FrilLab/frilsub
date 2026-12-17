@@ -13,7 +13,10 @@ import {
   TRANSLATION_CATALOG_LANGUAGES,
 } from "../lib/ai/languages";
 import type { SubtitleViewMode } from "../lib/video/panel-state";
-import type { VideoPlayer } from "../lib/video/players";
+import {
+  filterMeaningfulVideoPlayers,
+  type VideoPlayer,
+} from "../lib/video/players";
 import type { SubtitleExportFormat } from "../types/subtitle";
 import { Button } from "./ui/button";
 
@@ -105,6 +108,7 @@ export function SubtitleToolbar({
     targetLanguage && !TRANSLATION_CATALOG_LANGUAGES.includes(targetLanguage)
       ? [targetLanguage]
       : [];
+  const meaningfulPlayers = filterMeaningfulVideoPlayers(players);
   const autoSourceLabel = detectedSourceLanguage
     ? `${message("languageAuto")} (${formatTranslationLanguageLabel(detectedSourceLanguage)})`
     : message("languageAuto");
@@ -262,14 +266,14 @@ export function SubtitleToolbar({
               ))}
             </select>
           </label>
-          {players.length > 1 && (
+          {meaningfulPlayers.length > 1 && (
             <label className="popover-field">
               <span>{message("videoPlayer")}</span>
               <select
                 value={selectedPlayerId ?? ""}
                 onChange={(event) => onSelectPlayer(event.target.value)}
               >
-                {players.map((player, index) => (
+                {meaningfulPlayers.map((player, index) => (
                   <option key={player.id} value={player.id}>
                     {`${index + 1}. ${player.width}×${player.height}${player.duration !== null ? ` (${Math.round(player.duration)}s)` : ""}`}
                   </option>

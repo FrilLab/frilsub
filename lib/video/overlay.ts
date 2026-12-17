@@ -1754,7 +1754,7 @@ export function mountFloatingSubtitlePanel(
   const onPageHide = () => stop(false);
 
   const update = (nextPayload: FloatingPanelPayload): boolean => {
-    if (destroyed || location.origin !== nextPayload.origin) return false;
+    if (destroyed || location.origin !== nextPayload.frameOrigin) return false;
     if (nextPayload.panelClosedEpoch < payload.panelClosedEpoch) {
       return false;
     }

@@ -13,6 +13,8 @@ const STANDALONE_AUDIO_EXT: Readonly<Record<string, AudioContainerFormat>> = {
   wav: "wav",
   aac: "aac",
   m4a: "m4a",
+  m4b: "m4a",
+  mka: "mkv",
   ogg: "ogg",
   oga: "ogg",
   opus: "opus",
@@ -23,6 +25,9 @@ const STANDALONE_AUDIO_EXT: Readonly<Record<string, AudioContainerFormat>> = {
 const MUXED_MEDIA_EXT: Readonly<Record<string, AudioContainerFormat>> = {
   mp4: "mp4",
   m4v: "mp4",
+  mov: "mov",
+  mkv: "mkv",
+  ogv: "ogg",
   webm: "webm",
 };
 
@@ -48,6 +53,8 @@ const STANDALONE_AUDIO_MIME: Readonly<Record<string, AudioContainerFormat>> = {
   "audio/aac": "aac",
   "audio/mp4": "m4a",
   "audio/x-m4a": "m4a",
+  "audio/x-m4b": "m4a",
+  "audio/x-matroska": "mkv",
   "audio/ogg": "ogg",
   "audio/opus": "opus",
   "audio/flac": "flac",
@@ -57,6 +64,11 @@ const STANDALONE_AUDIO_MIME: Readonly<Record<string, AudioContainerFormat>> = {
 
 const MUXED_MEDIA_MIME: Readonly<Record<string, AudioContainerFormat>> = {
   "video/mp4": "mp4",
+  "video/x-m4v": "mp4",
+  "video/quicktime": "mov",
+  "video/x-matroska": "mkv",
+  "video/ogg": "ogg",
+  "application/ogg": "ogg",
   "video/webm": "webm",
 };
 
@@ -384,7 +396,7 @@ export function detectAudioResource(
 }
 
 /**
- * Describes a `<video>` element's own HTTP(S) source. The element already plays
+ * Describes a media element's own HTTP(S) source. The element already plays
  * it as one file, so a URL without a known extension is still usable media.
  */
 export function describeVideoElementMedia(

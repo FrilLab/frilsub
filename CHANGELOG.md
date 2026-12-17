@@ -7,6 +7,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 ### Added
 
 - Generate subtitles on the device from recorded MP4, WebM, HLS and DASH video, read in parts instead of as whole files.
+- Generate subtitles for `<audio>` players, players inside open Shadow DOM, and MOV, MKV, OGV, MKA and M4B files.
 - Translate while generating, change the target language mid-job, and cancel and resume without losing finished cues.
 - Bundle third-party licence notices.
 

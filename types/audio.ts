@@ -15,6 +15,8 @@ export type AudioContainerFormat =
   | "flac"
   | "webm"
   | "mp4"
+  | "mov"
+  | "mkv"
   | "m3u8"
   | "mpd"
   | "unknown";

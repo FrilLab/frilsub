@@ -63,7 +63,9 @@ export interface DiscoveredPageMedia {
 }
 
 interface PlayerRegistry {
-  ids: WeakMap<HTMLVideoElement, string>;
+  ids: WeakMap<HTMLMediaElement, string>;
+  /** Finds an element again, including inside an open shadow root. */
+  elements: Map<string, WeakRef<HTMLMediaElement>>;
   nextId: number;
   documentId: string;
 }
@@ -226,7 +228,8 @@ export function discoverPageMediaInDocument(
     __frilsubPlayers?: PlayerRegistry;
   };
   scope.__frilsubPlayers ??= {
-    ids: new WeakMap<HTMLVideoElement, string>(),
+    ids: new WeakMap<HTMLMediaElement, string>(),
+    elements: new Map<string, WeakRef<HTMLMediaElement>>(),
     nextId: 0,
     documentId: Array.from(crypto.getRandomValues(new Uint32Array(4))).join(
       "-",
@@ -256,17 +259,19 @@ export function discoverPageMediaInDocument(
   const nativeTracks: DiscoveredNativeSubtitleTrack[] = [];
   const directVideoMedia: DiscoveredDirectVideoMedia[] = [];
 
-  // Collect <video> elements across light DOM and open Shadow DOM roots.
-  const collectVideos = (root: Document | ShadowRoot): HTMLVideoElement[] => {
-    const found: HTMLVideoElement[] = [];
-    const seen = new Set<HTMLVideoElement>();
+  // Collect <video> and <audio> across light DOM and open Shadow DOM roots.
+  const collectPlayers = (root: Document | ShadowRoot): HTMLMediaElement[] => {
+    const found: HTMLMediaElement[] = [];
+    const seen = new Set<HTMLMediaElement>();
     const queue: Array<Document | ShadowRoot> = [root];
     let visitedRoots = 0;
     while (queue.length > 0 && found.length < 100 && visitedRoots < 60) {
       const current = queue.shift();
       if (!current) break;
       visitedRoots += 1;
-      for (const el of Array.from(current.querySelectorAll("video"))) {
+      for (const el of Array.from(
+        current.querySelectorAll<HTMLMediaElement>("video, audio"),
+      )) {
         if (!seen.has(el)) {
           seen.add(el);
           found.push(el);
@@ -281,12 +286,13 @@ export function discoverPageMediaInDocument(
     }
     return found;
   };
-  const videos = collectVideos(document);
+  const videos = collectPlayers(document);
   for (const video of videos) {
     let id = registry.ids.get(video);
     if (!id) {
       id = `${registry.documentId}:${++registry.nextId}`;
       registry.ids.set(video, id);
+      registry.elements.set(id, new WeakRef(video));
     }
     const rect = video.getBoundingClientRect();
     const style = window.getComputedStyle(video);
@@ -331,7 +337,7 @@ export function discoverPageMediaInDocument(
 
     const isLive = video.duration === Number.POSITIVE_INFINITY;
     const drmProtected = Boolean(
-      (video as HTMLVideoElement & { mediaKeys?: unknown }).mediaKeys,
+      (video as HTMLMediaElement & { mediaKeys?: unknown }).mediaKeys,
     );
 
     players.push({
@@ -344,8 +350,12 @@ export function discoverPageMediaInDocument(
         Number.isFinite(video.currentTime) && video.currentTime >= 0
           ? Math.round(video.currentTime * 1000)
           : 0,
-      width: video.videoWidth || Math.round(rect.width),
-      height: video.videoHeight || Math.round(rect.height),
+      width:
+        (video instanceof HTMLVideoElement && video.videoWidth) ||
+        Math.round(rect.width),
+      height:
+        (video instanceof HTMLVideoElement && video.videoHeight) ||
+        Math.round(rect.height),
       paused: video.paused,
       visible,
       visibleArea,
@@ -601,9 +611,7 @@ export function seekDiscoveredVideo(
   const scope = globalThis as typeof globalThis & {
     __frilsubPlayers?: PlayerRegistry;
   };
-  const video = Array.from(document.querySelectorAll("video")).find(
-    (element) => scope.__frilsubPlayers?.ids.get(element) === playerId,
-  );
+  const video = scope.__frilsubPlayers?.elements.get(playerId)?.deref();
   if (!video || !Number.isFinite(video.duration) || video.duration <= 0) {
     return false;
   }

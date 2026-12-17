@@ -1177,8 +1177,13 @@ async function registerDiscoveredMediaForTab(
       })),
       ...discovered.resourceUrls.flatMap((url) => {
         const candidate = detectAudioResource(url);
+        // A script may play a file through an element outside the document.
+        const playerless =
+          discovered.players.length === 0 &&
+          (candidate?.kind === "standalone" || candidate?.kind === "muxed");
         return candidate?.kind === "hls-manifest" ||
-          candidate?.kind === "dash-manifest"
+          candidate?.kind === "dash-manifest" ||
+          playerless
           ? [{ url, candidate }]
           : [];
       }),

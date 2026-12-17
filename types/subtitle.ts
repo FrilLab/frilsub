@@ -195,6 +195,11 @@ export type ExtensionMessage =
       playerId?: string | null;
     }
   | {
+      type: "START_TAB_PRIMARY_ACTION";
+      tabId: number;
+      revision: number;
+    }
+  | {
       type: "START_TAB_TRANSLATION";
       tabId: number;
       revision: number;

@@ -1224,8 +1224,22 @@ async function handlePanelPrimaryAction(
   });
 
   if (init.done) return init.reply;
-  const { authOrigin, requestRevision } = init;
+  return runPrimaryActionForTab(tabId, init.authOrigin, init.requestRevision, {
+    focusRunnerForConsent: true,
+  });
+}
 
+/**
+ * Single shared "get subtitles for this video" path for the popup and the
+ * floating panel: existing captions first, then a cached generated transcript,
+ * then local generation from the selected video's authorized audio.
+ */
+async function runPrimaryActionForTab(
+  tabId: number,
+  authOrigin: string,
+  requestRevision: number,
+  options: { readonly focusRunnerForConsent: boolean },
+): Promise<Record<string, unknown>> {
   // Refresh page media discovery outside the global serial queue so
   // executeScript does not block other tabs or cancellations.
   await discoverAndRegisterPageMediaOutsideSerial(
@@ -1338,7 +1352,7 @@ async function handlePanelPrimaryAction(
       });
       const trRes = await startTranslationForTab(tabId, {
         allowTranslationDownload: false,
-        focusRunnerForConsent: true,
+        focusRunnerForConsent: options.focusRunnerForConsent,
       });
       if (!trRes.ok && typeof trRes.error === "string") {
         return {
@@ -1498,7 +1512,7 @@ async function handlePanelPrimaryAction(
         });
         const trRes = await startTranslationForTab(tabId, {
           allowTranslationDownload: false,
-          focusRunnerForConsent: true,
+          focusRunnerForConsent: options.focusRunnerForConsent,
         });
         if (!trRes.ok && typeof trRes.error === "string") {
           return {
@@ -1622,7 +1636,7 @@ async function handlePanelPrimaryAction(
       });
       const trRes = await startTranslationForTab(tabId, {
         allowTranslationDownload: false,
-        focusRunnerForConsent: true,
+        focusRunnerForConsent: options.focusRunnerForConsent,
       });
       if (!trRes.ok && typeof trRes.error === "string") {
         return { ...trRes, error: i18nMessage(trRes.error, trRes.error) };
@@ -1649,7 +1663,7 @@ async function handlePanelPrimaryAction(
           withTranslation: true,
           allowSttModelDownload: false,
           allowTranslationDownload: false,
-          focusRunnerForConsent: true,
+          focusRunnerForConsent: options.focusRunnerForConsent,
           priorityStartMs: selectedPlayer?.currentTimeMs,
           playerId: selectedPlayer?.id ?? latestState.selectedPlayerId,
         });
@@ -3097,6 +3111,18 @@ async function handle(
         priorityStartMs: message.priorityStartMs,
         playerId: message.playerId,
       });
+    });
+  }
+
+  if (message.type === "START_TAB_PRIMARY_ACTION") {
+    const origin = await serial(() => authorizedOrigin(message.tabId));
+    if (!origin) return { ok: false, error: "permissionDenied" };
+    if (message.revision !== revisionFor(message.tabId)) {
+      return { ok: false, error: "staleRevision" };
+    }
+    // Consent stays in the popup, where the click supplies user activation.
+    return runPrimaryActionForTab(message.tabId, origin, message.revision, {
+      focusRunnerForConsent: false,
     });
   }
 

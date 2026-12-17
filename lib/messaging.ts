@@ -84,6 +84,7 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
         message.targetLanguage.length <= 32 &&
         typeof message.withTranslation === "boolean"
       );
+    case "START_TAB_PRIMARY_ACTION":
     case "START_TAB_TRANSLATION":
       return validRevision(message.revision);
     case "CANCEL_TAB_JOB":

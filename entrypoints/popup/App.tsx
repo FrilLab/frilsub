@@ -217,6 +217,7 @@ export default function App() {
   const [selectedMediaId, setSelectedMediaId] = useState<string>("");
   const [preGenLangOpen, setPreGenLangOpen] = useState(false);
   const [consentBusy, setConsentBusy] = useState(false);
+  const [primaryPending, setPrimaryPending] = useState(false);
 
   // Independent session memo state (never overwritten by detection or subtitle updates).
   const [memo, setMemo] = useState("");
@@ -315,6 +316,10 @@ export default function App() {
     ],
   );
   const mediaAvailability = mediaCapability.mediaAvailability;
+  // Without a discovered player nothing is known about the page's media yet, so
+  // offer the action instead of claiming there is nothing to work with.
+  const canRunPrimaryAction =
+    mediaAvailability.kind === "accessible" || players.length === 0;
 
   const sortedItems = useMemo(
     () => sortSubtitlesByLanguagePreference(items),
@@ -1172,6 +1177,34 @@ export default function App() {
     }
   };
 
+  // One action for "get subtitles for this video". The page can only be
+  // inspected for its <video> with the optional scripting permission, so it is
+  // requested here, inside the click that needs it.
+  const handlePrimaryAction = async () => {
+    if (tabId === null || primaryPending) return;
+    setPrimaryPending(true);
+    setPreGenLangOpen(false);
+    try {
+      const granted = await chrome.permissions.request({
+        permissions: ["scripting"],
+      });
+      if (!granted) throw new Error("permissionDenied");
+      const res = (await chrome.runtime.sendMessage({
+        type: "START_TAB_PRIMARY_ACTION",
+        tabId,
+        revision: tabRevisionRef.current,
+      })) as Reply<{ panelState?: TabPanelState }>;
+      if (res.ok && res.panelState) setPanelState(res.panelState);
+      else if (!res.ok && res.error)
+        toast.error(message(res.error) || res.error);
+      await refresh(tabId);
+    } catch (error) {
+      toast.error(localizedError(error));
+    } finally {
+      setPrimaryPending(false);
+    }
+  };
+
   const handleStartTranslation = async (allowTranslationDownload = false) => {
     if (tabId === null) return;
     const res = (await chrome.runtime
@@ -1795,11 +1828,15 @@ export default function App() {
                 </Button>
               </div>
             </div>
-          ) : mediaAvailability.kind === "accessible" ? (
+          ) : canRunPrimaryAction ? (
             <div className="contextual-stack">
               <div className="contextual-row">
                 <p className="m-0 text-xs text-muted">
-                  {message("mediaReadyToGenerate")}
+                  {message(
+                    mediaAvailability.kind === "accessible"
+                      ? "mediaReadyToGenerate"
+                      : "emptyTitle",
+                  )}
                 </p>
                 <div className="flex shrink-0 items-center gap-1">
                   <Button
@@ -1816,9 +1853,8 @@ export default function App() {
                   <Button
                     size="sm"
                     className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
-                    onClick={() =>
-                      void handleStartGeneration(mediaAvailability.resource)
-                    }
+                    disabled={primaryPending}
+                    onClick={() => void handlePrimaryAction()}
                   >
                     <Sparkles size={12} aria-hidden="true" />
                     {message("generateSubtitles")}

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { translateSubtitleTrack } from "../lib/ai/translation-job";
 import type { ChromeAIGlobalScope } from "../lib/ai/types";
 import { getSessionMemo, saveSessionMemo } from "../lib/editor";
-import { isPanelRuntimeMessage } from "../lib/messaging";
+import { isExtensionMessage, isPanelRuntimeMessage } from "../lib/messaging";
 import {
   normalizeSubtitlePresentationText,
   parseSubtitleTrack,
@@ -82,6 +82,15 @@ function stubChromeStorage() {
   });
   return { local, session };
 }
+
+describe("shared primary subtitle action", () => {
+  it("accepts the popup action only with a valid tab and revision", () => {
+    const message = { type: "START_TAB_PRIMARY_ACTION", tabId: 1, revision: 0 };
+    expect(isExtensionMessage(message)).toBe(true);
+    expect(isExtensionMessage({ ...message, revision: undefined })).toBe(false);
+    expect(isExtensionMessage({ ...message, tabId: -1 })).toBe(false);
+  });
+});
 
 describe("subtitle speaker-marker normalization", () => {
   it("strips leading speaker markers while preserving mid-line >, accessibility cues, line breaks, and original bytes", () => {

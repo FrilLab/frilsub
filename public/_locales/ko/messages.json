@@ -351,7 +351,7 @@
     "message": "감지된 자막이 없습니다. 번역을 눌러 로컬에서 생성할 수 있습니다."
   },
   "panelHintUnsupportedStream": {
-    "message": "이 플레이어는 오디오를 제공하지 않습니다. 자막이 있다면 껐다 켜 주세요."
+    "message": "이 플레이어는 미디어를 제공하지 않습니다. 툴바의 FrilSub를 열어 탭 소리로 자막을 만드세요."
   },
   "panelHintNoSubtitles": {
     "message": "감지된 자막이 없습니다. 자막을 켠 상태로 동영상을 재생하세요."
@@ -373,5 +373,32 @@
   },
   "retry": {
     "message": "다시 시도"
+  },
+  "listenTitle": {
+    "message": "이 탭의 소리로 자막을 만들 수 있습니다."
+  },
+  "listenBody": {
+    "message": "이 플레이어는 미디어 파일을 제공하지 않습니다. 대신 동영상을 재생하는 동안 이 탭의 소리를 듣고 자막을 만듭니다. 재생한 부분만 몇 초 늦게 만들어집니다. 소리는 이 기기에서만 처리하며 저장하거나 전송하지 않습니다. 동영상에 자막이 있다면 플레이어에서 자막을 껐다 켜는 편이 더 빠릅니다."
+  },
+  "listenStart": {
+    "message": "탭 소리 듣기 시작"
+  },
+  "listenResume": {
+    "message": "이어서 듣기"
+  },
+  "listeningToTab": {
+    "message": "탭 소리를 듣는 중"
+  },
+  "listenMuted": {
+    "message": "동영상이 음소거되어 있습니다. 소리를 켜야 자막이 만들어집니다."
+  },
+  "listenWaiting": {
+    "message": "동영상을 재생하면 자막이 만들어집니다."
+  },
+  "listenNeedsClick": {
+    "message": "이 페이지에서 툴바의 FrilSub 아이콘을 눌러 연 다음 다시 시작하세요."
+  },
+  "listenFailed": {
+    "message": "탭 소리를 들을 수 없습니다. 다시 시도해 주세요."
   }
 }

@@ -8,7 +8,7 @@ Build FrilSub as a local-first subtitle downloader, generator, editor and transl
 
 Future AI processing must use verified browser-native, on-device APIs. Paid APIs, remote inference or fallbacks, API keys, backends, accounts, analytics, telemetry, and uploading subtitle/audio content are out of scope. Model download and processing require explicit user action. Preserve current detection, preview, editing, copy, text export, original-byte downloads, privacy guarantees and Chrome 102 support when optional APIs are unavailable.
 
-Through v2.0, audio work is authorized resource discovery/extraction and file/buffer-based batch processing for recorded/on-demand media. Live audio capture/recording, microphone input, live broadcast recognition, meeting interpretation and TTS/translated voice are deferred under #78 until after #75 and separate maintainer approval. AI summarization #66 is deferred until after v3.0, demonstrated user demand and explicit approval.
+Through v2.0, audio work is authorized resource discovery/extraction and file/buffer-based batch processing for recorded/on-demand media, plus user-started listening to one tab when a recorded video exposes no readable audio ([TAB_CAPTURE_DECISION.md](TAB_CAPTURE_DECISION.md), approved 2026-12-18). Other live audio capture/recording, microphone input, live broadcast recognition, meeting interpretation and TTS/translated voice are deferred under #78 until after #75 and separate maintainer approval. AI summarization #66 is deferred until after v3.0, demonstrated user demand and explicit approval.
 
 ## Implementation order (one public v2.0 release)
 
@@ -32,7 +32,7 @@ Through v2.0, audio work is authorized resource discovery/extraction and file/bu
 - #7 remains independent evidence-led subtitle detection and compatibility work; keep it separate from parsing and AI.
 - #4–#6 general asset discovery is outside FrilSub and belongs to FrilLens.
 - #67 is focused subtitle cue editing; #69 is included in final #75; preserve original bytes/timing and do not turn them into a general assistant.
-- #78 holds post-v2.0 live audio, microphone, meetings and voice candidates. They cannot block v2.0 and require a separate maintainer decision after #75.
+- #78 holds post-v2.0 live audio other than the approved recorded-video tab listening, microphone, meetings and voice candidates. They cannot block v2.0 and require a separate maintainer decision after #75.
 - #66 summarization is not planned before post-v3.0 and is not a v2.0 feature, dependency, model download or QA requirement.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for data flow, capabilities and permission boundaries, and [RELEASE.md](RELEASE.md) for automated checks and final RC verification.

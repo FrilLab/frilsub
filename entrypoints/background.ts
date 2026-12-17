@@ -26,6 +26,12 @@ import {
   getTabAudioResources,
   sanitizeAudioEntry,
 } from "../lib/audio/storage";
+import {
+  canListenToPlayer,
+  createTabAudioEntry,
+  TAB_AUDIO_PERMISSION,
+  tabAudioId,
+} from "../lib/audio/tab-audio";
 import { setTabAppearance } from "../lib/badge";
 import {
   createCaptureListener,
@@ -113,6 +119,7 @@ import {
   selectPreferredVideoPlayer,
   type VideoPlayer,
 } from "../lib/video/players";
+import type { AudioEntry } from "../types/audio";
 import type {
   CachedTranslationPayload,
   CancelledGeneration,
@@ -260,6 +267,9 @@ async function cancelJobKeepingProgress(
         },
       )
     : null;
+  if (record && partial?.translation) {
+    await saveGeneratedTranslation(tabId, record.id, partial.translation);
+  }
   return {
     ...existing,
     ...(record && partial
@@ -907,10 +917,51 @@ async function startTranslationForTab(
   return { ok: true, jobId, panelState: startingState };
 }
 
+function isListening(state: TabPanelState): boolean {
+  const { activeJob } = state;
+  return (
+    isActiveJobRunning(activeJob) &&
+    activeJob?.playerId !== null &&
+    activeJob?.sourceId === tabAudioId(activeJob?.playerId ?? "")
+  );
+}
+
+/** Starts hearing the tab for a player whose media FrilSub cannot read. */
+async function startListeningForTab(
+  tabId: number,
+): Promise<Record<string, unknown>> {
+  const origin = await authorizedOrigin(tabId);
+  if (!origin || !(await chrome.permissions.contains(TAB_AUDIO_PERMISSION))) {
+    return { ok: false, error: "permissionDenied" };
+  }
+  const state = await getOrCreatePanelState(tabId, origin);
+  const player = state.players.find(
+    (candidate) => candidate.id === state.selectedPlayerId,
+  );
+  if (!player) return { ok: false, error: "audioUnavailable" };
+  if (!canListenToPlayer(player)) {
+    return {
+      ok: false,
+      error: player.isLive ? "mediaUnsupportedLive" : "mediaUnsupportedDrm",
+    };
+  }
+  return startGenerationForTab(tabId, {
+    resourceId: tabAudioId(player.id),
+    tabAudio: createTabAudioEntry(player, origin),
+    sourceLanguage: state.sourceLanguage,
+    targetLanguage: state.targetLanguage,
+    withTranslation: true,
+    focusRunnerForConsent: false,
+    playerId: player.id,
+  });
+}
+
 async function startGenerationForTab(
   tabId: number,
   params: {
     readonly resourceId: string;
+    /** Set only by the user's separate "listen to this tab" action. */
+    readonly tabAudio?: AudioEntry;
     readonly sourceLanguage: string;
     readonly targetLanguage: string;
     readonly withTranslation: boolean;
@@ -923,7 +974,8 @@ async function startGenerationForTab(
 ): Promise<Record<string, unknown>> {
   const origin = await authorizedOrigin(tabId);
   if (!origin) throw new Error("permissionDenied");
-  const item = await findAudioResource(tabId, params.resourceId);
+  const item =
+    params.tabAudio ?? (await findAudioResource(tabId, params.resourceId));
   if (!item || item.pageOrigin !== origin || !webOrigin(item.url)) {
     throw new Error("audioUnavailable");
   }
@@ -1005,6 +1057,9 @@ async function startGenerationForTab(
       tabRevision: rev,
       jobId,
       playerId: job.playerId,
+      frameId:
+        existing.players.find((player) => player.id === job.playerId)
+          ?.frameId ?? 0,
       resource: item,
       sourceLanguage: params.sourceLanguage,
       targetLanguage: params.targetLanguage,
@@ -1045,7 +1100,8 @@ async function registerDiscoveredMediaForTab(
     players.some((p) => p.id === existingPanel.selectedPlayerId);
   const preferred = selectPreferredVideoPlayer(players);
   const preserveManualPlayer =
-    Boolean(existingPanel.selectedPlayerManual) &&
+    (Boolean(existingPanel.selectedPlayerManual) ||
+      isListening(existingPanel)) &&
     Boolean(existingPlayerStillPresent);
   const nextPlayerId = preserveManualPlayer
     ? existingPanel.selectedPlayerId
@@ -2025,6 +2081,9 @@ async function handleRunnerMessage(
         ? { errorCode: message.errorCode }
         : {}),
       ...(message.errorKey !== undefined ? { errorKey: message.errorKey } : {}),
+      ...(message.noticeKey !== undefined
+        ? { noticeKey: message.noticeKey }
+        : {}),
       ...(message.pendingModelSizeBytes !== undefined
         ? { pendingModelSizeBytes: message.pendingModelSizeBytes }
         : {}),
@@ -2629,6 +2688,9 @@ async function handlePanelMessage(
   }
 
   if (message.type === "PANEL_VIDEO_REPLACED") {
+    // An advert swaps the source too. Listening follows the media's length.
+    const current = await getTabPanelState(tabId);
+    if (current && isListening(current)) return { ok: true };
     const cleared = await serial(async () => {
       const { tabOrigin, existing } = await authorizePanelSender(
         tabId,
@@ -3318,6 +3380,15 @@ async function handle(
         priorityStartMs: message.priorityStartMs,
         playerId: message.playerId,
       });
+    });
+  }
+
+  if (message.type === "START_TAB_LISTENING") {
+    return serial(async () => {
+      if (message.revision !== revisionFor(message.tabId)) {
+        return { ok: false, error: "staleRevision" };
+      }
+      return startListeningForTab(message.tabId);
     });
   }
 

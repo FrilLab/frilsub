@@ -79,6 +79,9 @@ export interface FloatingPanelPayload {
   readonly translationStatus: PanelTranslationStatus;
   readonly generationStatus: PanelGenerationStatus;
   readonly errorMessage?: string;
+  /** Present while the tab is being heard; length of the heard media. */
+  readonly listeningDurationMs?: number;
+  readonly noticeMessage?: string;
   readonly position: FloatingPanelPosition;
   readonly labels: FloatingPanelLabels;
 }
@@ -1329,6 +1332,38 @@ export function mountFloatingSubtitlePanel(
     applyPosition();
   };
 
+  // An advert in the same player has another length than the heard video.
+  const showsOtherMediaWhileListening = (): boolean =>
+    Boolean(payload.listeningDurationMs) &&
+    Math.abs(
+      (boundVideo?.duration ?? 0) * 1000 - (payload.listeningDurationMs ?? 0),
+    ) > 1_500;
+
+  // Recognition of a playing tab runs a few seconds behind it. At that edge,
+  // keep showing the newest lines instead of an empty panel.
+  const justHeardText = (
+    cues: readonly OverlayCue[],
+    timeMs: number,
+  ): string => {
+    if (payload.listeningDurationMs === undefined) return "";
+    let next = cues.findIndex((cue) => cue.startMs > timeMs);
+    if (next === -1) next = cues.length;
+    const last = cues[next - 1];
+    const upcoming = cues[next];
+    if (
+      !last ||
+      timeMs - last.endMs > 20_000 ||
+      (upcoming && upcoming.startMs - timeMs < 10_000)
+    ) {
+      return "";
+    }
+    return cues
+      .slice(Math.max(0, next - 3), next)
+      .filter((cue) => cue.startMs > last.endMs - 8_000)
+      .map((cue) => cue.text)
+      .join("\n");
+  };
+
   const renderSubtitle = () => {
     if (destroyed) return;
     const cues = activeCuesForView();
@@ -1338,8 +1373,9 @@ export function mountFloatingSubtitlePanel(
         : 0;
     // While a source swap is undecided, the cues may belong to other media.
     const activeText =
-      boundVideo && !sourceBeforeSwap
-        ? lookupCueText(cues, timeMs, activeMaxDurForView())
+      boundVideo && !sourceBeforeSwap && !showsOtherMediaWhileListening()
+        ? lookupCueText(cues, timeMs, activeMaxDurForView()) ||
+          justHeardText(cues, timeMs)
         : "";
 
     if (activeText !== lastRenderedSubtitle) {
@@ -1364,6 +1400,8 @@ export function mountFloatingSubtitlePanel(
       statusText = inlineNotice;
     } else if (payload.errorMessage) {
       statusText = payload.errorMessage;
+    } else if (payload.noticeMessage) {
+      statusText = payload.noticeMessage;
     } else if (
       payload.generationStatus.state === "needs_consent" ||
       (payload.translationStatus.state === "needs_consent" &&
@@ -1456,8 +1494,9 @@ export function mountFloatingSubtitlePanel(
       before.timeMs > 1_000 &&
       Math.abs(boundVideo.duration * 1000 - before.durationMs) < 250 &&
       Math.abs(boundVideo.currentTime * 1000 - before.timeMs) < 5_000;
-    if (sameRecording) renderSubtitle();
-    else clearSubtitlesForVideoReplacement();
+    if (sameRecording || payload.listeningDurationMs !== undefined) {
+      renderSubtitle();
+    } else clearSubtitlesForVideoReplacement();
   };
 
   const clearSubtitlesForVideoReplacement = () => {

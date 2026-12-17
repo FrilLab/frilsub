@@ -1,0 +1,153 @@
+import { describe, expect, it } from "vitest";
+import { createLiveWindowSource } from "../lib/audio/live-window-source";
+import type { PlaybackAnchor } from "../lib/video/playback-clock";
+
+const RATE = 16_000;
+const anchor = (over: Partial<PlaybackAnchor> = {}): PlaybackAnchor => ({
+  at: 0,
+  timeMs: 0,
+  rate: 1,
+  playing: true,
+  ended: false,
+  volume: 1,
+  durationMs: 60_000,
+  live: false,
+  drm: false,
+  ...over,
+});
+
+function makeSource(durationMs = 60_000) {
+  const states: string[] = [];
+  const source = createLiveWindowSource(
+    {
+      id: "tab",
+      sourceType: "detected-resource",
+      name: "tab",
+      format: "unknown",
+      kind: "tab-audio",
+      timelineOffsetMs: 0,
+      durationMs,
+    },
+    { onState: (state) => states.push(state) },
+  );
+  /** Feeds 100 ms blocks from one wall-clock moment to another. */
+  const play = (
+    fromAt: number,
+    toAt: number,
+    level: (at: number) => number = () => 0.2,
+  ) => {
+    for (let at = fromAt; at < toAt; at += 100) {
+      source.pushBlock(new Float32Array(RATE / 10).fill(level(at)), at);
+    }
+  };
+  const spans = async () => {
+    const found: [number, number][] = [];
+    for (;;) {
+      const index = await source.live.next();
+      if (index === null) return found;
+      const window = await source.decodeWindow(index);
+      found.push([window.sourceStartMs, window.sourceEndMs]);
+    }
+  };
+  return { source, play, spans, states };
+}
+
+describe("listening to a playing tab", () => {
+  it("cuts at a pause in speech instead of through a word", async () => {
+    const { source, play } = makeSource();
+    source.setAnchor(anchor());
+    play(0, 9_000, (at) => (at >= 6_000 && at < 6_600 ? 0 : 0.2));
+    const index = await source.live.next();
+    const window = await source.decodeWindow(index ?? -1);
+    expect(window.sourceStartMs).toBe(0);
+    expect(window.sourceEndMs).toBeGreaterThanOrEqual(6_000);
+    expect(window.sourceEndMs).toBeLessThanOrEqual(6_600);
+  });
+
+  it("keeps media time across a pause and a seek", async () => {
+    const { source, play, spans } = makeSource();
+    source.setAnchor(anchor());
+    source.setAnchor(anchor({ at: 3_000, timeMs: 3_000, playing: false }));
+    source.setAnchor(anchor({ at: 8_000, timeMs: 3_000 }));
+    source.setAnchor(anchor({ at: 10_000, timeMs: 40_000 }));
+    play(0, 12_000);
+    source.finish();
+    // 5 s of pause never reach recognition, and 5-40 s is not claimed.
+    expect(await spans()).toEqual([
+      [0, 3_000],
+      [3_000, 5_000],
+      [40_000, 42_000],
+    ]);
+    expect(source.live.isComplete()).toBe(false);
+  });
+
+  it("maps sped-up playback to media time", async () => {
+    const { source, play } = makeSource();
+    source.setAnchor(anchor({ rate: 2, timeMs: 10_000 }));
+    play(0, 4_000);
+    source.finish();
+    const window = await source.decodeWindow((await source.live.next()) ?? -1);
+    expect([window.sourceStartMs, window.sourceEndMs]).toEqual([
+      10_000, 18_000,
+    ]);
+    expect(window.durationMs).toBe(4_000);
+  });
+
+  it("ignores adverts and parts that were already recognized", async () => {
+    const { source, play, spans } = makeSource();
+    source.cover([[2_000, 4_000]]);
+    source.setAnchor(anchor());
+    source.setAnchor(anchor({ at: 6_000, timeMs: 0, durationMs: 15_000 }));
+    source.setAnchor(anchor({ at: 9_000, timeMs: 6_000 }));
+    play(0, 10_000);
+    source.finish();
+    expect(await spans()).toEqual([
+      [0, 2_000],
+      [4_000, 6_000],
+      [6_000, 7_000],
+    ]);
+    expect(source.live.coveredMs()).toBe(7_000);
+  });
+
+  it("undoes the player's volume and reports a muted player", async () => {
+    const { source, play, states } = makeSource();
+    source.setAnchor(anchor({ volume: 0.1 }));
+    play(0, 2_000, () => 0.02);
+    source.setAnchor(anchor({ at: 2_000, timeMs: 2_000, volume: 0 }));
+    play(2_000, 4_000, () => 0);
+    source.finish();
+    const window = await source.decodeWindow((await source.live.next()) ?? -1);
+    expect(window.samples[100]).toBeCloseTo(0.2);
+    expect(window.sourceEndMs).toBe(2_000);
+    expect(await source.live.next()).toBeNull();
+    expect(states).toEqual(["listening", "muted"]);
+  });
+
+  it("waits for more speech on every language probe without using it up", async () => {
+    const { source, play } = makeSource();
+    source.setAnchor(anchor());
+    const first = source.readProbeSamples();
+    play(0, 6_000);
+    expect((await first).length).toBeGreaterThanOrEqual(5 * RATE);
+    let done = false;
+    const second = source.readProbeSamples().then((probe) => {
+      done = true;
+      return probe;
+    });
+    await Promise.resolve();
+    expect(done).toBe(false);
+    play(6_000, 12_000);
+    expect((await second).length).toBeGreaterThanOrEqual(10 * RATE);
+    const window = await source.decodeWindow((await source.live.next()) ?? -1);
+    expect(window.sourceStartMs).toBe(0);
+  });
+
+  it("is complete only when nearly all of the video was heard", async () => {
+    const { source, play, spans } = makeSource(10_000);
+    source.setAnchor(anchor({ durationMs: 10_000 }));
+    play(0, 10_000);
+    source.finish();
+    await spans();
+    expect(source.live.isComplete()).toBe(true);
+  });
+});

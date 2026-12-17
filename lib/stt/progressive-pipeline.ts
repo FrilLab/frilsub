@@ -401,7 +401,8 @@ export async function runProgressiveSubtitleJob(
       elapsedMs: Math.max(0, now() - startTime),
     };
   }
-  if (windowedSource && windowedSource.windows.length === 0) {
+  const live = windowedSource?.live;
+  if (windowedSource && !live && windowedSource.windows.length === 0) {
     return {
       ok: false,
       status: "empty",
@@ -779,7 +780,7 @@ export async function runProgressiveSubtitleJob(
       cancelled ||
       failedSttChunkIndices.length > 0 ||
       failedTranslationCueIds.length > 0 ||
-      completedChunks < totalUnitCount ||
+      (live ? !live.isComplete() : completedChunks < totalUnitCount) ||
       (translationEnabled &&
         Boolean(routeKind) &&
         translatedById.size < finalizedUnits.length);
@@ -804,14 +805,16 @@ export async function runProgressiveSubtitleJob(
       translatedThroughMs,
       completedAudioDurationMs: Math.min(
         windowedSource ? windowedSource.meta.durationMs : audio.durationMs,
-        completedAudioDurationMs,
+        live ? live.coveredMs() : completedAudioDurationMs,
       ),
       completedTranslatedDurationMs: Math.min(
         windowedSource ? windowedSource.meta.durationMs : audio.durationMs,
         completedTranslatedDurationMs,
       ),
       completedChunks,
-      totalChunks: totalUnitCount,
+      totalChunks: live
+        ? (windowedSource?.windows.length ?? 0)
+        : totalUnitCount,
       spokenChunks,
       skippedSilenceChunks,
       failedSttChunkIndices: [...failedSttChunkIndices],
@@ -1230,6 +1233,23 @@ export async function runProgressiveSubtitleJob(
           { samples: probe, sampleRate: probeSampleRate },
           options.signal ? { signal: options.signal } : undefined,
         );
+        // A live source starts with whatever was playing; hear more if unsure.
+        for (
+          let retry = 0;
+          live &&
+          windowedSource &&
+          retry < 3 &&
+          (!languageDetection.language || languageDetection.mixedOrUncertain);
+          retry += 1
+        ) {
+          const longer = await windowedSource.readProbeSamples();
+          if (longer.length === 0) break;
+          languageDetection = await session.detectLanguage(
+            { samples: longer, sampleRate: probeSampleRate },
+            options.signal ? { signal: options.signal } : undefined,
+          );
+          longer.fill(0);
+        }
       } catch (error) {
         const isAbort =
           options.signal?.aborted ||
@@ -1370,7 +1390,9 @@ export async function runProgressiveSubtitleJob(
       }
       const livePlayhead =
         options.getPriorityStartMs?.() ?? options.priorityStartMs;
-      const i = scheduler.nextWindowIndex(livePlayhead);
+      const i = live
+        ? await live.next()
+        : scheduler.nextWindowIndex(livePlayhead);
       if (i === null) break;
       scheduler.markInFlight(i);
 
@@ -1447,6 +1469,11 @@ export async function runProgressiveSubtitleJob(
 
       const chunkAbsStartMs = baseTimelineOffsetMs + chunkSourceStartMs;
       const chunkAbsEndMs = baseTimelineOffsetMs + chunkSourceEndMs;
+      // Audio heard at another playback speed covers more or less media time.
+      const mediaPerAudioMs =
+        chunkDurationMs > 0
+          ? (chunkSourceEndMs - chunkSourceStartMs) / chunkDurationMs
+          : 1;
 
       if (chunkIsSilence && skipSilence) {
         // Release window memory immediately on silence skip.
@@ -1509,12 +1536,16 @@ export async function runProgressiveSubtitleJob(
             segment.endOffsetMs >= segment.startOffsetMs;
 
           const startMs = hasOffsets
-            ? Math.round(chunkAbsStartMs + (segment.startOffsetMs ?? 0))
+            ? Math.round(
+                chunkAbsStartMs +
+                  (segment.startOffsetMs ?? 0) * mediaPerAudioMs,
+              )
             : null;
           const endMs = hasOffsets
             ? Math.round(
                 chunkAbsStartMs +
-                  Math.min(chunkDurationMs, segment.endOffsetMs ?? 0),
+                  Math.min(chunkDurationMs, segment.endOffsetMs ?? 0) *
+                    mediaPerAudioMs,
               )
             : null;
           const validRange =

@@ -351,7 +351,7 @@
     "message": "No captions detected. Click Translate to generate locally."
   },
   "panelHintUnsupportedStream": {
-    "message": "This player does not expose its audio. If it has captions, turn them off and on."
+    "message": "This player does not share its media. Open FrilSub from the toolbar to make subtitles from the tab's sound."
   },
   "panelHintNoSubtitles": {
     "message": "No subtitles detected yet. Play the video with captions enabled."
@@ -373,5 +373,32 @@
   },
   "retry": {
     "message": "Retry"
+  },
+  "listenTitle": {
+    "message": "Subtitles can be made from this tab's sound."
+  },
+  "listenBody": {
+    "message": "This player does not share its media file. FrilSub can listen to this tab while the video plays. Only the parts you play get subtitles, a few seconds behind. Sound is processed on this device and never saved or sent. If it has captions, turning them off and on in the player is faster."
+  },
+  "listenStart": {
+    "message": "Listen to this tab"
+  },
+  "listenResume": {
+    "message": "Keep listening"
+  },
+  "listeningToTab": {
+    "message": "Listening to this tab"
+  },
+  "listenMuted": {
+    "message": "The video is muted. Turn its sound on to get subtitles."
+  },
+  "listenWaiting": {
+    "message": "Play the video to get subtitles."
+  },
+  "listenNeedsClick": {
+    "message": "Open FrilSub from the toolbar on this page, then start again."
+  },
+  "listenFailed": {
+    "message": "Could not listen to this tab. Try again."
   }
 }

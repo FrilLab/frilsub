@@ -10,10 +10,13 @@ import {
   resolveTranslationRoute,
   type TranslationRoutePlan,
 } from "../../lib/ai/translation-route";
+import type { LiveAudioState } from "../../lib/audio/live-window-source";
 import { openRecordedMediaSource } from "../../lib/audio/recorded-media";
 import { loadSegmentedVodWindowedSource } from "../../lib/audio/segmented-vod";
+import { openTabAudioSource } from "../../lib/audio/tab-audio";
 import {
   completedWindowRanges,
+  type TimeRange,
   type WindowedAudioSource,
   windowsWithinRanges,
 } from "../../lib/audio/windowed-decoder";
@@ -21,6 +24,7 @@ import { hasHostAccess } from "../../lib/permissions";
 import { setBackgroundSpeed } from "../../lib/stt/background-speed";
 import { getDefaultLocalSttEngine } from "../../lib/stt/engine";
 import {
+  computeTrackContentRevision,
   findMatchingCachedTranslation,
   findMatchingGeneratedCache,
   findResumableGeneratedRecord,
@@ -48,6 +52,7 @@ type StartGenerationCommand = {
   tabRevision: number;
   jobId: string;
   playerId: string | null;
+  frameId?: number;
   resource: AudioEntry;
   sourceLanguage: string;
   targetLanguage: string;
@@ -340,6 +345,8 @@ function mapKnownErrorKey(error: unknown, fallback: string): string {
     "audioEmpty",
     "audioCancelled",
     "audioDecoderUnavailable",
+    "listenNeedsClick",
+    "listenFailed",
     "http403",
     "http404",
     "http429",
@@ -363,10 +370,15 @@ async function executeGenerationInsideTask(
   cmd: StartGenerationCommand,
 ) {
   const { controller } = task;
+  let reportListening: (() => void) | undefined;
   let windowedSource: WindowedAudioSource | null = null;
   const isCurrent = () =>
     activeTasks.get(cmd.tabId)?.jobId === cmd.jobId &&
     !controller.signal.aborted;
+  // Ends one listening attempt without ending the job.
+  const attempt = new AbortController();
+  const endAttempt = () => attempt.abort();
+  controller.signal.addEventListener("abort", endAttempt, { once: true });
 
   const finishCleanup = () => {
     windowedSource?.releaseAll();
@@ -514,7 +526,34 @@ async function executeGenerationInsideTask(
     };
 
     let fingerprint: string | null = null;
-    if (
+    let heardState: LiveAudioState = "waiting";
+    let restartForLongerMedia = false;
+    let coverEarlier: ((ranges: readonly TimeRange[]) => void) | undefined;
+    if (cmd.resource.kind === "tab-audio") {
+      if (!cmd.playerId) throw new Error("audioUnavailable");
+      const opened = await openTabAudioSource({
+        tabId: cmd.tabId,
+        frameId: cmd.frameId ?? 0,
+        playerId: cmd.playerId,
+        jobId: cmd.jobId,
+        name: cmd.resource.name,
+        ...(cmd.resource.pageOrigin
+          ? { pageOrigin: cmd.resource.pageOrigin }
+          : {}),
+        signal: attempt.signal,
+        onState: (state) => {
+          heardState = state;
+          reportListening?.();
+        },
+        onLongerMedia: () => {
+          restartForLongerMedia = true;
+          endAttempt();
+        },
+      });
+      windowedSource = opened.source;
+      coverEarlier = opened.source.cover;
+      fingerprint = opened.fingerprint;
+    } else if (
       cmd.resource.kind === "hls-manifest" ||
       cmd.resource.kind === "dash-manifest"
     ) {
@@ -540,7 +579,7 @@ async function executeGenerationInsideTask(
       return;
     }
 
-    const { meta: sourceMeta, windows: mediaWindows } = windowedSource;
+    const { meta: sourceMeta, windows: mediaWindows, live } = windowedSource;
     const cacheQuery = {
       sourceType: sourceMeta.sourceType,
       pageOrigin: sourceMeta.pageOrigin,
@@ -639,9 +678,11 @@ async function executeGenerationInsideTask(
     const resumePartial =
       cachedMatch?.status === "partial" &&
       cachedMatch.recognizedTrack.timing === "timed" &&
-      finishedWindows.length > 0
+      (live ? cachedMatch.completedRanges : finishedWindows)?.length
         ? cachedMatch
         : null;
+    const earlierRanges = live ? (resumePartial?.completedRanges ?? []) : [];
+    coverEarlier?.(earlierRanges);
     const partialTargetLanguage =
       resumePartial && cmd.withTranslation
         ? await resolveTargetLanguageForJob(
@@ -661,11 +702,15 @@ async function executeGenerationInsideTask(
     // Cues of any window that will be recognized again would appear twice.
     const initialCues =
       resumePartial?.recognizedTrack.timing === "timed"
-        ? resumePartial.recognizedTrack.cues.filter((cue) =>
-            finishedWindows.some((window) => {
-              const atMs = cue.startMs - sourceMeta.timelineOffsetMs;
-              return atMs >= window.sourceStartMs && atMs < window.sourceEndMs;
-            }),
+        ? resumePartial.recognizedTrack.cues.filter(
+            (cue) =>
+              live ||
+              finishedWindows.some((window) => {
+                const atMs = cue.startMs - sourceMeta.timelineOffsetMs;
+                return (
+                  atMs >= window.sourceStartMs && atMs < window.sourceEndMs
+                );
+              }),
           )
         : [];
     const initialCueIds = new Set(initialCues.map((cue) => cue.id));
@@ -707,8 +752,44 @@ async function executeGenerationInsideTask(
       };
     };
 
+    // A live job can only go on while the video plays with its sound on.
+    const noticeFor = () =>
+      live
+        ? {
+            noticeKey:
+              heardState === "muted"
+                ? "listenMuted"
+                : heardState === "waiting"
+                  ? "listenWaiting"
+                  : null,
+          }
+        : {};
     let lastSnapSentAt = 0;
-    let lastReportedTrStage = "";
+    let lastReportedTrStage: ProgressiveJobSnapshot["translationStage"] | "" =
+      "";
+    if (live) {
+      reportListening = () => {
+        if (!isCurrent()) return;
+        sendUpdate({
+          tabId: cmd.tabId,
+          tabRevision: cmd.tabRevision,
+          jobId: cmd.jobId,
+          playerId: cmd.playerId,
+          status: "generating",
+          progressText: lastSnapSentAt
+            ? task.statusText
+            : `${msg("listeningToTab")} · ${formatDuration(live.coveredMs())} / ${formatDuration(sourceMeta.durationMs)}`,
+          completedDurationMs: live.coveredMs(),
+          totalDurationMs: sourceMeta.durationMs,
+          ...(lastReportedTrStage
+            ? { translationStage: lastReportedTrStage }
+            : {}),
+          ...noticeFor(),
+        });
+      };
+      reportListening();
+    }
+
     const pushProgressiveSnap = (snap: ProgressiveJobSnapshot) => {
       if (!isCurrent()) return;
       const nowMs = Date.now();
@@ -733,7 +814,7 @@ async function executeGenerationInsideTask(
       lastReportedTrStage = snap.translationStage;
       if (stageChanged) offerTranslationDownload(snap);
 
-      const genText = `${msg("generatingSubtitles")} · ${formatDuration(snap.completedAudioDurationMs)} / ${formatDuration(snap.totalDurationMs)}`;
+      const genText = `${msg(live ? "listeningToTab" : "generatingSubtitles")} · ${formatDuration(snap.completedAudioDurationMs)} / ${formatDuration(snap.totalDurationMs)}`;
       const progressText =
         snap.mode === "generate-and-translate" &&
         snap.completedTranslatedCues > 0
@@ -753,13 +834,19 @@ async function executeGenerationInsideTask(
         jobId: cmd.jobId,
         playerId: cmd.playerId,
         status: "generating",
+        ...noticeFor(),
         progressText,
         generatedThroughMs: snap.generatedThroughMs,
         translatedThroughMs: snap.translatedThroughMs,
         completedDurationMs: snap.completedAudioDurationMs,
         totalDurationMs: snap.totalDurationMs,
-        completedUnits: snap.completedChunks,
-        totalUnits: snap.totalChunks,
+        // Pieces of a live job are not known ahead; its duration is.
+        ...(live
+          ? {}
+          : {
+              completedUnits: snap.completedChunks,
+              totalUnits: snap.totalChunks,
+            }),
         failedUnits: snap.failedSttChunkIndices.length,
         hasGaps:
           snap.completedChunks < snap.totalChunks ||
@@ -800,7 +887,7 @@ async function executeGenerationInsideTask(
             durationMs: sourceMeta.durationMs,
             engineId: result.track.generated?.engineId ?? "whisper-base-q8",
             modelRevision: WHISPER_BASE_Q8_REVISION,
-            requestedLanguage: result.requestedLanguage,
+            requestedLanguage: sttLang,
             outputLanguage: result.outputLanguage,
           }
         : undefined;
@@ -813,7 +900,8 @@ async function executeGenerationInsideTask(
     const result = await runProgressiveWindowedSubtitleJob(windowedSource, {
       jobId: cmd.jobId,
       mode: cmd.withTranslation ? "generate-and-translate" : "generate-only",
-      sourceLanguage: sttLang,
+      // A resumed job already knows its language, so nothing is heard twice.
+      sourceLanguage: resumePartial?.recognizedTrack.language || sttLang,
       targetLanguage: cmd.targetLanguage,
       resolveTargetLanguage: async (sourceLanguage) => {
         targetLanguage = await resolveTargetLanguageForJob(cmd, sourceLanguage);
@@ -838,9 +926,16 @@ async function executeGenerationInsideTask(
             ...(initialTranslations ? { initialTranslations } : {}),
           }
         : {}),
-      signal: controller.signal,
+      signal: attempt.signal,
       onSnapshot: pushProgressiveSnap,
     });
+
+    if (restartForLongerMedia && isCurrent()) {
+      settlePartial(null);
+      // What was heard so far was an advert: start over with the real video.
+      await executeGenerationInsideTask(task, cmd);
+      return;
+    }
 
     if (!isCurrent()) {
       const cancelledIdentity = result.ok
@@ -858,9 +953,33 @@ async function executeGenerationInsideTask(
               completedRanges: completedWindowRanges(
                 mediaWindows,
                 result.completedChunkIndices,
+                earlierRanges,
               ),
               failedChunkIndices: result.failedSttChunkIndices,
               ...(resumePartial ? { continuesId: resumePartial.id } : {}),
+              ...(result.translatedTrack?.plainText && result.routeKind
+                ? {
+                    translation: {
+                      sourceTrackRevision: computeTrackContentRevision(
+                        result.track,
+                      ),
+                      sourceLanguage: result.outputLanguage,
+                      targetLanguage: result.translatedTrack.language ?? "",
+                      routeKind: result.routeKind,
+                      status: "partial" as const,
+                      coveredThroughMs: result.snapshot.translatedThroughMs,
+                      failedIds: [...result.failedTranslationCueIds],
+                      translatedTrack: result.translatedTrack,
+                      ...(result.intermediateEnglishTrack
+                        ? {
+                            intermediateEnglishTrack:
+                              result.intermediateEnglishTrack,
+                          }
+                        : {}),
+                      updatedAt: Date.now(),
+                    },
+                  }
+                : {}),
             }
           : null,
       );
@@ -936,6 +1055,7 @@ async function executeGenerationInsideTask(
       completedRanges: completedWindowRanges(
         mediaWindows,
         result.completedChunkIndices,
+        earlierRanges,
       ),
       failedChunkIndices: result.failedSttChunkIndices,
       isPartial: result.isPartial,

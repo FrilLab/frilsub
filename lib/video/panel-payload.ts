@@ -10,7 +10,11 @@ import {
   overlayTrackLabel,
   type PanelEmptyHintKind,
 } from "./overlay";
-import type { FloatingPanelPosition, TabPanelState } from "./panel-state";
+import {
+  type FloatingPanelPosition,
+  isActiveJobRunning,
+  type TabPanelState,
+} from "./panel-state";
 import {
   filterMeaningfulVideoPlayers,
   requiresManualPlayerSelection,
@@ -145,6 +149,10 @@ export function buildFloatingPanelPayload(
           : undefined;
   const errorMessage = errorKey ? i18n(errorKey, errorKey) : undefined;
 
+  const listening =
+    isActiveJobRunning(state.activeJob) &&
+    Boolean(state.activeJob?.sourceId.startsWith("tab-audio:"));
+
   return {
     origin: state.pageOrigin,
     frameId,
@@ -182,6 +190,12 @@ export function buildFloatingPanelPayload(
     translationStatus: state.translationStatus,
     generationStatus: state.generationStatus,
     ...(errorMessage ? { errorMessage } : {}),
+    ...(listening
+      ? { listeningDurationMs: state.activeJob?.totalDurationMs ?? 0 }
+      : {}),
+    ...(listening && state.activeJob?.noticeKey
+      ? { noticeMessage: i18n(state.activeJob.noticeKey, "") }
+      : {}),
     position,
     labels: buildFloatingPanelLabels(),
   };

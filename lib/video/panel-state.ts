@@ -157,6 +157,7 @@ export interface TabActiveJob {
   readonly targetLanguage: string;
   readonly status: ActiveJobStatus;
   readonly progressText?: string;
+  readonly noticeKey?: string | null;
   readonly generatedThroughMs?: number;
   readonly translatedThroughMs?: number;
   readonly totalDurationMs?: number;

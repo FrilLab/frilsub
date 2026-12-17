@@ -1,4 +1,12 @@
-import { Captions, Check, Download, Globe, Sparkles, X } from "lucide-react";
+import {
+  Captions,
+  Check,
+  Download,
+  Ear,
+  Globe,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
 import { CueEditor } from "../../components/cue-editor";
@@ -28,6 +36,10 @@ import {
   prepareRouteTranslator,
   resolveTranslationRoute,
 } from "../../lib/ai/translation-route";
+import {
+  canListenToPlayer,
+  TAB_AUDIO_PERMISSION,
+} from "../../lib/audio/tab-audio";
 import {
   editedTextExport,
   getSessionMemo,
@@ -135,6 +147,10 @@ const localizedError = (error: unknown) => {
       "sttNoSpeech",
       "sttLanguageRequired",
       "sttIntegrityFailed",
+      "listenNeedsClick",
+      "listenFailed",
+      "mediaUnsupportedLive",
+      "mediaUnsupportedDrm",
       "http403",
       "http404",
       "http429",
@@ -324,6 +340,13 @@ export default function App() {
     mediaAvailability.kind === "accessible" ||
     ((mediaAvailability.kind === "ambiguous" || players.length === 0) &&
       !needsSourcePick);
+
+  // Offered when the media itself cannot be read, or reading it just failed.
+  const canListen =
+    canListenToPlayer(selectedPlayer) &&
+    (mediaAvailability.kind === "unsupported_segmented" ||
+      mediaAvailability.kind === "no_media" ||
+      panelState?.generationStatus.state === "error");
 
   const sortedItems = useMemo(
     () => sortSubtitlesByLanguagePreference(items),
@@ -1211,6 +1234,30 @@ export default function App() {
     }
   };
 
+  // A separate, explicit start: hearing the tab is never a silent fallback.
+  const handleStartListening = async () => {
+    if (tabId === null || primaryPending) return;
+    setPrimaryPending(true);
+    setPreGenLangOpen(false);
+    try {
+      if (!(await chrome.permissions.request(TAB_AUDIO_PERMISSION))) {
+        throw new Error("permissionDenied");
+      }
+      const res = (await chrome.runtime.sendMessage({
+        type: "START_TAB_LISTENING",
+        tabId,
+        revision: tabRevisionRef.current,
+      })) as Reply<{ panelState?: TabPanelState }>;
+      if (!res.ok) throw new Error(res.error ?? "listenFailed");
+      if (res.panelState) setPanelState(res.panelState);
+      if (!res.panelState?.panelOpen) await toggleFloatingPanel();
+    } catch (error) {
+      toast.error(localizedError(error));
+    } finally {
+      setPrimaryPending(false);
+    }
+  };
+
   const handleStartTranslation = async (allowTranslationDownload = false) => {
     if (tabId === null) return;
     const res = (await chrome.runtime
@@ -1840,7 +1887,7 @@ export default function App() {
                 </Button>
               </div>
             </div>
-          ) : !showMediaActions ? null : canRunPrimaryAction ? (
+          ) : !showMediaActions ? null : canRunPrimaryAction && !canListen ? (
             <div className="contextual-stack">
               <div className="contextual-row">
                 <p className="m-0 text-xs text-muted">
@@ -2026,10 +2073,21 @@ export default function App() {
                 </div>
               )}
             </div>
-          ) : mediaAvailability.kind === "unsupported_segmented" ? (
+          ) : canListen ? (
             <section className="empty-state">
-              <p>{message("emptyTitle")}</p>
-              <p>{message("mediaUnsupportedSegmented")}</p>
+              <p>
+                {message(partialRecord ? "cachePartialNotice" : "listenTitle")}
+              </p>
+              <p>{message("listenBody")}</p>
+              <Button
+                size="sm"
+                className="mt-2 h-7 gap-1.5 px-2.5 text-xs"
+                disabled={primaryPending}
+                onClick={() => void handleStartListening()}
+              >
+                <Ear size={12} aria-hidden="true" />
+                {message(partialRecord ? "listenResume" : "listenStart")}
+              </Button>
             </section>
           ) : mediaAvailability.kind === "unsupported_drm" ? (
             <section className="empty-state">

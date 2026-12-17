@@ -3,6 +3,8 @@ export type AudioResourceKind =
   | "muxed"
   | "hls-manifest"
   | "dash-manifest"
+  /** Sound of the selected tab, heard while a recorded video plays. */
+  | "tab-audio"
   | "unsupported-stream";
 
 export type AudioContainerFormat =

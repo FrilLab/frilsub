@@ -18,6 +18,10 @@ export interface VideoPlayer {
   srcHash?: string;
   /** Sanitized origin + pathname without query parameters or fragments. */
   srcCanonicalPath?: string;
+  /** Frame ID where this player lives (0 = top-level document, >0 = authorized iframe). */
+  frameId?: number;
+  /** Sanitized origin of the frame containing this player. */
+  frameOrigin?: string;
 }
 
 export interface DiscoveredTrackElement {
@@ -50,6 +54,7 @@ export interface DiscoveredDirectVideoMedia {
 
 export interface DiscoveredPageMedia {
   readonly documentId: string;
+  readonly frameOrigin?: string;
   readonly players: readonly VideoPlayer[];
   readonly trackElements: readonly DiscoveredTrackElement[];
   readonly nativeTracks: readonly DiscoveredNativeSubtitleTrack[];
@@ -106,8 +111,18 @@ export function selectPreferredVideoPlayer(
 // Serialized by Chrome; keep this function 100% self-contained in the isolated world.
 export function discoverPageMediaInDocument(
   expectedOrigin: string,
+  allowSubframe = false,
 ): DiscoveredPageMedia | null {
-  if (location.origin !== expectedOrigin) return null;
+  const isTopFrame = window === window.top;
+  if (isTopFrame) {
+    if (location.origin !== expectedOrigin) return null;
+  } else if (
+    !allowSubframe ||
+    (location.protocol !== "http:" && location.protocol !== "https:")
+  ) {
+    return null;
+  }
+  const frameOrigin = location.origin;
   const scope = globalThis as typeof globalThis & {
     __frilsubPlayers?: PlayerRegistry;
   };
@@ -142,7 +157,32 @@ export function discoverPageMediaInDocument(
   const nativeTracks: DiscoveredNativeSubtitleTrack[] = [];
   const directVideoMedia: DiscoveredDirectVideoMedia[] = [];
 
-  const videos = Array.from(document.querySelectorAll("video")).slice(0, 100);
+  // Collect <video> elements across light DOM and open Shadow DOM roots.
+  const collectVideos = (root: Document | ShadowRoot): HTMLVideoElement[] => {
+    const found: HTMLVideoElement[] = [];
+    const seen = new Set<HTMLVideoElement>();
+    const queue: Array<Document | ShadowRoot> = [root];
+    let visitedRoots = 0;
+    while (queue.length > 0 && found.length < 100 && visitedRoots < 60) {
+      const current = queue.shift();
+      if (!current) break;
+      visitedRoots += 1;
+      for (const el of Array.from(current.querySelectorAll("video"))) {
+        if (!seen.has(el)) {
+          seen.add(el);
+          found.push(el);
+          if (found.length >= 100) break;
+        }
+      }
+      for (const node of Array.from(current.querySelectorAll("*"))) {
+        if (node.shadowRoot && queue.length < 60) {
+          queue.push(node.shadowRoot);
+        }
+      }
+    }
+    return found;
+  };
+  const videos = collectVideos(document);
   for (const video of videos) {
     let id = registry.ids.get(video);
     if (!id) {
@@ -212,6 +252,7 @@ export function discoverPageMediaInDocument(
       srcKind,
       ...(srcHash ? { srcHash } : {}),
       ...(srcCanonicalPath ? { srcCanonicalPath } : {}),
+      frameOrigin,
     });
 
     // Inspect HTML <track> elements associated with this video.
@@ -311,6 +352,7 @@ export function discoverPageMediaInDocument(
 
   return {
     documentId: registry.documentId,
+    frameOrigin,
     players,
     trackElements,
     nativeTracks,
@@ -362,13 +404,63 @@ export async function findPageMedia(
   origin: string,
 ): Promise<DiscoveredPageMedia | null> {
   await assertPlayerAccess(tabId, origin);
-  const result = await chrome.scripting.executeScript({
-    target: { tabId, frameIds: [0] },
+  // Inspect top-level document and authorized iframes using existing optional scripting permission.
+  const results = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
     func: discoverPageMediaInDocument,
-    args: [origin],
+    args: [origin, true],
   });
   await assertPlayerAccess(tabId, origin);
-  return result[0]?.result ?? null;
+
+  const topFrame = results.find((r) => r.frameId === 0)?.result ?? null;
+  if (!topFrame) return null;
+
+  const mergedPlayers: VideoPlayer[] = topFrame.players.map((p) => ({
+    ...p,
+    frameId: 0,
+    frameOrigin: p.frameOrigin ?? origin,
+  }));
+  const mergedTracks: DiscoveredTrackElement[] = [...topFrame.trackElements];
+  const mergedNative: DiscoveredNativeSubtitleTrack[] = [
+    ...topFrame.nativeTracks,
+  ];
+  const mergedDirect: DiscoveredDirectVideoMedia[] = [
+    ...topFrame.directVideoMedia,
+  ];
+  const seenUrls = new Set<string>(topFrame.resourceUrls);
+  const mergedUrls: string[] = [...topFrame.resourceUrls];
+
+  for (const frameResult of results) {
+    if (frameResult.frameId === 0 || !frameResult.result) continue;
+    const sub = frameResult.result;
+    const subOrigin = sub.frameOrigin ? webOrigin(sub.frameOrigin) : undefined;
+    if (!subOrigin) continue;
+    // Only incorporate iframe media when the extension holds host access for that iframe origin.
+    if (subOrigin !== origin && !(await hasHostAccess(subOrigin))) continue;
+    const fId = frameResult.frameId;
+    for (const p of sub.players) {
+      mergedPlayers.push({ ...p, frameId: fId, frameOrigin: subOrigin });
+    }
+    mergedTracks.push(...sub.trackElements);
+    mergedNative.push(...sub.nativeTracks);
+    mergedDirect.push(...sub.directVideoMedia);
+    for (const u of sub.resourceUrls) {
+      if (!seenUrls.has(u)) {
+        seenUrls.add(u);
+        mergedUrls.push(u);
+      }
+    }
+  }
+
+  return {
+    documentId: topFrame.documentId,
+    frameOrigin: origin,
+    players: mergedPlayers,
+    trackElements: mergedTracks,
+    nativeTracks: mergedNative,
+    directVideoMedia: mergedDirect,
+    resourceUrls: mergedUrls,
+  };
 }
 
 export async function findVideoPlayers(
@@ -410,13 +502,19 @@ export async function seekVideoPlayer(
   origin: string,
   playerId: string,
   timeMs: number,
+  frameId = 0,
+  frameOrigin?: string,
 ): Promise<boolean> {
   if (!Number.isSafeInteger(timeMs) || timeMs < 0) return false;
   await assertPlayerAccess(tabId, origin);
+  const targetOrigin = frameOrigin ?? origin;
+  if (targetOrigin !== origin && !(await hasHostAccess(targetOrigin))) {
+    throw new Error("permissionDenied");
+  }
   const result = await chrome.scripting.executeScript({
-    target: { tabId, frameIds: [0] },
+    target: { tabId, frameIds: [frameId] },
     func: seekDiscoveredVideo,
-    args: [origin, playerId, timeMs / 1000],
+    args: [targetOrigin, playerId, timeMs / 1000],
   });
   await assertPlayerAccess(tabId, origin);
   return result[0]?.result === true;

@@ -1,4 +1,9 @@
-export type AudioResourceKind = "standalone" | "muxed" | "unsupported-stream";
+export type AudioResourceKind =
+  | "standalone"
+  | "muxed"
+  | "hls-manifest"
+  | "dash-manifest"
+  | "unsupported-stream";
 
 export type AudioContainerFormat =
   | "mp3"

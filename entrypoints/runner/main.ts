@@ -2,6 +2,7 @@ import {
   areSameTranslationLanguage,
   formatTranslationLanguageLabel,
 } from "../../lib/ai/languages";
+import { TranslatorSessionPool } from "../../lib/ai/session-pool";
 import { detectSubtitleLanguage } from "../../lib/ai/subtitle-language";
 import { translateSubtitleTrack } from "../../lib/ai/translation-job";
 import {
@@ -13,6 +14,7 @@ import {
   releaseExtractedAudio,
 } from "../../lib/audio/extractor";
 import { fetchAudioResource } from "../../lib/audio/fetcher";
+import { loadSegmentedVodWindowedSource } from "../../lib/audio/segmented-vod";
 import {
   createPcmWindowedAudioSource,
   createWavWindowedAudioSource,
@@ -105,6 +107,7 @@ interface ActiveRunnerTask {
 
 const activeTasks = new Map<number, ActiveRunnerTask>();
 const livePlayheadByTab = new Map<number, number>();
+const translatorPool = new TranslatorSessionPool();
 let idleCloseTimer: number | null = null;
 
 /**
@@ -240,6 +243,8 @@ function cancelTask(tabId: number, jobId?: string) {
 
 function mapKnownErrorKey(error: unknown, fallback: string): string {
   const key = error instanceof Error ? error.message : "";
+  if (key === "audioUnsupportedDrm") return "mediaUnsupportedDrm";
+  if (key === "audioUnsupportedLive") return "mediaUnsupportedLive";
   const known = [
     "timeout",
     "permissionDenied",
@@ -416,13 +421,6 @@ async function executeGenerationInsideTask(
       progressText: msg("audioStage_fetching"),
     });
 
-    let fetched: Awaited<ReturnType<typeof fetchAudioResource>> | null =
-      await fetchAudioResource(cmd.resource.url, controller.signal);
-    if (!isCurrent()) {
-      fetched = null;
-      return;
-    }
-
     const baseAudioMeta = {
       id: cmd.resource.id,
       sourceType: "detected-resource" as const,
@@ -435,52 +433,92 @@ async function executeGenerationInsideTask(
       timelineOffsetMs: cmd.resource.timelineOffsetMs ?? 0,
     };
 
-    // Format-aware bounded decoding: RIFF/WAVE PCM-16 decodes strictly one 25s
-    // window at a time without allocating a full-duration decoded PCM buffer.
-    const wavWindowed = createWavWindowedAudioSource(
-      fetched.buffer,
-      baseAudioMeta,
-    );
     let fingerprint: string | null = null;
-    if (wavWindowed) {
-      windowedSource = wavWindowed;
-      const probe = await wavWindowed.readProbeSamples(10);
+    if (
+      cmd.resource.kind === "hls-manifest" ||
+      cmd.resource.kind === "dash-manifest"
+    ) {
+      // Unencrypted on-demand HLS/DASH VOD pipeline: fetches & decodes strictly
+      // one bounded ~25s window at a time without downloading the full stream.
+      windowedSource = await loadSegmentedVodWindowedSource(
+        cmd.resource.url,
+        cmd.resource.kind,
+        baseAudioMeta,
+        { signal: controller.signal },
+      );
+      if (!isCurrent()) return;
+      const probe = await windowedSource.readProbeSamples(10);
       fingerprint = computeAudioFingerprint({
-        sourceType: wavWindowed.meta.sourceType,
-        format: wavWindowed.meta.format,
-        timelineOffsetMs: wavWindowed.meta.timelineOffsetMs,
-        ...(wavWindowed.meta.pageOrigin
-          ? { pageOrigin: wavWindowed.meta.pageOrigin }
+        sourceType: windowedSource.meta.sourceType,
+        format: windowedSource.meta.format,
+        timelineOffsetMs: windowedSource.meta.timelineOffsetMs,
+        ...(windowedSource.meta.pageOrigin
+          ? { pageOrigin: windowedSource.meta.pageOrigin }
           : {}),
         samples: probe,
-        sampleRate: wavWindowed.meta.sampleRate,
-        durationMs: wavWindowed.meta.durationMs,
-        byteLength: wavWindowed.meta.byteLength,
+        sampleRate: windowedSource.meta.sampleRate,
+        durationMs: windowedSource.meta.durationMs,
+        byteLength: windowedSource.meta.byteLength,
       });
       probe.fill(0);
     } else {
-      extracted = await extractAudioFromBuffer(fetched.buffer, baseAudioMeta, {
-        signal: controller.signal,
-        onStage: (stage) => {
-          if (!isCurrent()) return;
-          const progressText = msg(`audioStage_${stage}`);
-          task.statusText = progressText;
-          renderRunnerUi();
-          sendUpdate({
-            tabId: cmd.tabId,
-            tabRevision: cmd.tabRevision,
-            jobId: cmd.jobId,
-            playerId: cmd.playerId,
-            status: "extracting",
-            progressText,
-          });
-        },
-      });
-      // Immediately release compressed download buffer once decoded into mono PCM.
-      fetched = null;
-      if (!isCurrent()) return;
-      fingerprint = computeAudioFingerprint(extracted);
-      windowedSource = createPcmWindowedAudioSource(extracted);
+      let fetched: Awaited<ReturnType<typeof fetchAudioResource>> | null =
+        await fetchAudioResource(cmd.resource.url, controller.signal);
+      if (!isCurrent()) {
+        fetched = null;
+        return;
+      }
+
+      // Format-aware bounded decoding: RIFF/WAVE PCM-16 decodes strictly one 25s
+      // window at a time without allocating a full-duration decoded PCM buffer.
+      const wavWindowed = createWavWindowedAudioSource(
+        fetched.buffer,
+        baseAudioMeta,
+      );
+      if (wavWindowed) {
+        windowedSource = wavWindowed;
+        const probe = await wavWindowed.readProbeSamples(10);
+        fingerprint = computeAudioFingerprint({
+          sourceType: wavWindowed.meta.sourceType,
+          format: wavWindowed.meta.format,
+          timelineOffsetMs: wavWindowed.meta.timelineOffsetMs,
+          ...(wavWindowed.meta.pageOrigin
+            ? { pageOrigin: wavWindowed.meta.pageOrigin }
+            : {}),
+          samples: probe,
+          sampleRate: wavWindowed.meta.sampleRate,
+          durationMs: wavWindowed.meta.durationMs,
+          byteLength: wavWindowed.meta.byteLength,
+        });
+        probe.fill(0);
+      } else {
+        extracted = await extractAudioFromBuffer(
+          fetched.buffer,
+          baseAudioMeta,
+          {
+            signal: controller.signal,
+            onStage: (stage) => {
+              if (!isCurrent()) return;
+              const progressText = msg(`audioStage_${stage}`);
+              task.statusText = progressText;
+              renderRunnerUi();
+              sendUpdate({
+                tabId: cmd.tabId,
+                tabRevision: cmd.tabRevision,
+                jobId: cmd.jobId,
+                playerId: cmd.playerId,
+                status: "extracting",
+                progressText,
+              });
+            },
+          },
+        );
+        // Immediately release compressed download buffer once decoded into mono PCM.
+        fetched = null;
+        if (!isCurrent()) return;
+        fingerprint = computeAudioFingerprint(extracted);
+        windowedSource = createPcmWindowedAudioSource(extracted);
+      }
     }
     if (!isCurrent()) return;
 
@@ -977,6 +1015,8 @@ async function executeTranslationInsideTask(
         signal: controller.signal,
         routePlan: plan,
         allowDownload: cmd.allowTranslationDownload,
+        sessionPool: translatorPool,
+        contextAwareBatching: true,
         ...(cmd.priorityStartMs !== undefined
           ? { priorityStartMs: cmd.priorityStartMs }
           : {}),
@@ -1156,6 +1196,7 @@ window.addEventListener("pagehide", () => {
     task.controller.abort();
   }
   activeTasks.clear();
+  translatorPool.clear();
 });
 
 renderRunnerUi();

@@ -65,7 +65,7 @@ import { detectSubtitle } from "../lib/subtitles/detector";
 import { fetchSubtitle } from "../lib/subtitles/fetcher";
 import { parseSubtitleTrack } from "../lib/subtitles/parser";
 import { createDerivedTimedTrack } from "../lib/subtitles/serializer";
-import { assessTabMediaAvailability } from "../lib/video/media-association";
+import { resolveTabMediaCapability } from "../lib/video/media-capability";
 import {
   getFloatingPanelStatus,
   type PanelEmptyHintKind,
@@ -228,10 +228,20 @@ async function computeEmptyHintKind(
   const audioResources = (await getTabAudioResources(tabId))
     .filter((entry) => entry.pageOrigin === origin)
     .map(sanitizeAudioEntry);
+  const subtitles = (await getTabSubtitles(tabId)).filter(
+    (entry) => entry.pageOrigin === origin,
+  );
   const selectedPlayer =
     state.players.find((p) => p.id === state.selectedPlayerId) ??
     selectPreferredVideoPlayer(state.players);
-  const avail = assessTabMediaAvailability({ audioResources, selectedPlayer });
+  const capability = resolveTabMediaCapability({
+    origin,
+    subtitles,
+    audioResources,
+    players: state.players,
+    selectedPlayer,
+  });
+  const avail = capability.mediaAvailability;
   if (avail.kind === "accessible" || avail.kind === "ambiguous") {
     return "can_generate";
   }
@@ -625,7 +635,24 @@ async function startTranslationForTab(
     return { ok: res.ok, fromCache: true, panelState: res.panelState };
   }
 
-  // 2. Enforce single active job per tab by cancelling any superseded job.
+  // 2. Deduplicate identical in-flight translation requests across popup/panel/background.
+  if (
+    isActiveJobRunning(existing.activeJob) &&
+    existing.activeJob?.kind === "translate" &&
+    existing.activeJob.tabRevision === revisionFor(tabId) &&
+    existing.activeJob.sourceId === existing.selectedSourceId &&
+    existing.activeJob.sourceLanguage === existing.sourceLanguage &&
+    existing.activeJob.targetLanguage === existing.targetLanguage
+  ) {
+    return {
+      ok: true,
+      deduplicated: true,
+      jobId: existing.activeJob.jobId,
+      panelState: existing,
+    };
+  }
+
+  // Enforce single active job per tab by cancelling any superseded job.
   if (isActiveJobRunning(existing.activeJob)) {
     await cancelRunnerJob(tabId, existing.activeJob?.jobId);
   }
@@ -2129,6 +2156,25 @@ async function handle(
       }
 
       const existing = await getOrCreatePanelState(message.tabId, origin);
+      const requestedKind = message.withTranslation
+        ? "generate-and-translate"
+        : "generate";
+      // Deduplicate identical in-flight generation jobs across contexts.
+      if (
+        isActiveJobRunning(existing.activeJob) &&
+        existing.activeJob?.kind === requestedKind &&
+        existing.activeJob.tabRevision === revisionFor(message.tabId) &&
+        existing.activeJob.sourceId === item.id &&
+        existing.activeJob.sourceLanguage === message.sourceLanguage &&
+        existing.activeJob.targetLanguage === message.targetLanguage
+      ) {
+        return {
+          ok: true,
+          deduplicated: true,
+          jobId: existing.activeJob.jobId,
+          panelState: existing,
+        };
+      }
       if (isActiveJobRunning(existing.activeJob)) {
         await cancelRunnerJob(message.tabId, existing.activeJob?.jobId);
       }

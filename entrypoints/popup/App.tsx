@@ -45,7 +45,7 @@ import {
   serializeSubtitleTrack,
   subtitleExportFilename,
 } from "../../lib/subtitles/serializer";
-import { assessTabMediaAvailability } from "../../lib/video/media-association";
+import { resolveTabMediaCapability } from "../../lib/video/media-capability";
 import {
   getFloatingPanelStatus,
   isGeneratedSubtitleTrack,
@@ -265,14 +265,26 @@ export default function App() {
     [playerId, players],
   );
 
-  const mediaAvailability = useMemo(
+  const mediaCapability = useMemo(
     () =>
-      assessTabMediaAvailability({
+      resolveTabMediaCapability({
+        ...(state?.origin ? { origin: state.origin } : {}),
+        subtitles: items,
+        generatedTranscripts: generatedRecords,
         audioResources: audioItems,
+        players,
         selectedPlayer,
       }),
-    [audioItems, selectedPlayer],
+    [
+      audioItems,
+      generatedRecords,
+      items,
+      players,
+      selectedPlayer,
+      state?.origin,
+    ],
   );
+  const mediaAvailability = mediaCapability.mediaAvailability;
 
   const sortedItems = useMemo(
     () => sortSubtitlesByLanguagePreference(items),
@@ -601,6 +613,9 @@ export default function App() {
       tabId === null ||
       loading ||
       isGenerating ||
+      needsSttConsent ||
+      needsTranslationConsent ||
+      activeJob ||
       items.length !== 1 ||
       panelState?.selectedSourceId ||
       autoSelectedTabRevRef.current === tabRevisionRef.current
@@ -641,10 +656,13 @@ export default function App() {
       .catch(() => undefined);
   }, [
     active,
+    activeJob,
     hydrateDraftFromPanelState,
     isGenerating,
     items,
     loading,
+    needsSttConsent,
+    needsTranslationConsent,
     panelState?.selectedSourceId,
     tabId,
   ]);
@@ -1270,7 +1288,14 @@ export default function App() {
   const handleSeekToCue = async (startMs: number) => {
     if (tabId === null || !state?.origin || !playerId) return;
     try {
-      await seekVideoPlayer(tabId, state.origin, playerId, startMs);
+      await seekVideoPlayer(
+        tabId,
+        state.origin,
+        playerId,
+        startMs,
+        selectedPlayer?.frameId ?? 0,
+        selectedPlayer?.frameOrigin,
+      );
     } catch (error) {
       toast.error(localizedError(error));
     }

@@ -86,20 +86,29 @@ describe("audio resource discovery (#71)", () => {
     });
 
     const hls = detectAudioResource(
-      "https://cdn.example.com/live/master.m3u8",
+      "https://cdn.example.com/vod/master.m3u8",
       "application/vnd.apple.mpegurl",
     );
     expect(hls).toMatchObject({
       format: "m3u8",
-      kind: "unsupported-stream",
-      unsupportedReason: "segmented_stream",
+      kind: "hls-manifest",
     });
+    expect(hls?.unsupportedReason).toBeUndefined();
 
     const dash = detectAudioResource(
       "https://cdn.example.com/vod/manifest.mpd",
       "application/dash+xml",
     );
-    expect(dash?.kind).toBe("unsupported-stream");
+    expect(dash?.kind).toBe("dash-manifest");
+
+    const rawSegment = detectAudioResource(
+      "https://cdn.example.com/vod/seg01.m4s",
+      "audio/iso.segment",
+    );
+    expect(rawSegment).toMatchObject({
+      kind: "unsupported-stream",
+      unsupportedReason: "segmented_stream",
+    });
 
     const ytUmp = detectAudioResource(
       "https://rr1---sn.googlevideo.com/videoplayback?expire=1770000000&id=abc&ump=1",

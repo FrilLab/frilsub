@@ -119,18 +119,6 @@
   "sourceLanguage": {
     "message": "Source"
   },
-  "languageUnknown": {
-    "message": "Unknown"
-  },
-  "languageEnglish": {
-    "message": "English"
-  },
-  "languageKorean": {
-    "message": "Korean"
-  },
-  "languageJapanese": {
-    "message": "Japanese"
-  },
   "detectLanguage": {
     "message": "Detect language"
   },
@@ -143,23 +131,8 @@
   "languageUnavailable": {
     "message": "Language detection is unavailable"
   },
-  "aiState_unsupported": {
-    "message": "Unsupported"
-  },
-  "aiState_unavailable": {
-    "message": "Unavailable"
-  },
-  "aiState_downloadable": {
-    "message": "Model available to download"
-  },
   "aiState_downloading": {
     "message": "Downloading model"
-  },
-  "aiState_ready": {
-    "message": "Ready"
-  },
-  "aiState_failure": {
-    "message": "Failed"
   },
   "targetLanguage": {
     "message": "Target"
@@ -179,65 +152,11 @@
   "viewTranslated": {
     "message": "Translation"
   },
-  "viewBilingual": {
-    "message": "Bilingual"
-  },
-  "translationPartial": {
-    "message": "$1 cues failed to translate."
-  },
-  "exportView": {
-    "message": "Export view"
-  },
   "timingUnavailable": {
     "message": "Timed formats require complete cue timing."
   },
-  "findOverlayPlayer": {
-    "message": "Find video for overlay"
-  },
-  "noPlayer": {
-    "message": "No accessible video in the main page."
-  },
   "videoPlayer": {
     "message": "Video"
-  },
-  "selectPlayer": {
-    "message": "Select video"
-  },
-  "unsupportedPlayer": {
-    "message": "Live or unknown"
-  },
-  "startOverlay": {
-    "message": "Show subtitles on video"
-  },
-  "updateOverlay": {
-    "message": "Update overlay"
-  },
-  "stopOverlay": {
-    "message": "Stop overlay"
-  },
-  "overlayStarted": {
-    "message": "Overlay active"
-  },
-  "provenanceManual": {
-    "message": "Manual"
-  },
-  "provenanceOriginal": {
-    "message": "Original"
-  },
-  "provenanceEdited": {
-    "message": "Edited"
-  },
-  "provenanceTranslated": {
-    "message": "Translated"
-  },
-  "provenanceBilingual": {
-    "message": "Bilingual"
-  },
-  "editorModeText": {
-    "message": "Text"
-  },
-  "editorModeCues": {
-    "message": "Cues ($1)"
   },
   "revertEdits": {
     "message": "Revert"
@@ -290,68 +209,14 @@
   "cueIssue_overlap": {
     "message": "Overlaps previous cue"
   },
-  "untimedTextEditNotice": {
-    "message": "Direct text edits clear cue timing. Revert to restore original timestamps."
-  },
-  "audioSectionLabel": {
-    "message": "Recorded audio"
-  },
-  "audioCount": {
-    "message": "Audio resources: $1"
-  },
-  "importLocalAudio": {
-    "message": "Import audio"
-  },
-  "extractAudio": {
-    "message": "Extract"
-  },
-  "clearAudio": {
-    "message": "Release audio buffer"
-  },
-  "audioKind_standalone": {
-    "message": "Audio"
-  },
-  "audioKind_muxed": {
-    "message": "Video audio"
-  },
-  "audioKind_unsupported_stream": {
-    "message": "Stream"
-  },
-  "audioUnsupported_segmented_stream": {
-    "message": "Segmented HLS/DASH streams are not supported."
-  },
-  "audioUnsupported_unsupported_codec": {
-    "message": "Unsupported audio codec."
-  },
   "audioStage_fetching": {
     "message": "Fetching selected audio…"
-  },
-  "audioStage_decode": {
-    "message": "Decoding audio offline…"
-  },
-  "audioStage_resample": {
-    "message": "Resampling to 16 kHz mono…"
-  },
-  "audioStage_segment": {
-    "message": "Detecting speech and silence…"
-  },
-  "audioSourceLocal": {
-    "message": "Local file"
-  },
-  "audioSourceDetected": {
-    "message": "Detected audio"
-  },
-  "audioIntervalsSummary": {
-    "message": "Speech/silence: $1"
-  },
-  "audioTimelineOffset": {
-    "message": "Offset +$1"
   },
   "audioUnavailable": {
     "message": "This audio resource is no longer available."
   },
   "audioUnsupportedStream": {
-    "message": "Segmented streams (HLS/DASH) are not supported."
+    "message": "This stream type can't be read for subtitle generation."
   },
   "audioUnsupportedCodec": {
     "message": "Could not decode this audio format or codec."
@@ -371,20 +236,8 @@
   "audioDecoderUnavailable": {
     "message": "Offline audio decoding is unavailable in this browser."
   },
-  "audioExtracted": {
-    "message": "Audio extracted locally."
-  },
-  "sttLanguage": {
-    "message": "Speech"
-  },
   "generateSubtitles": {
     "message": "Generate subtitles"
-  },
-  "sttProgressChunks": {
-    "message": "Transcribing chunks: $1"
-  },
-  "sttEnginePending": {
-    "message": "Local transcription is unavailable until an on-device STT engine is approved (#91)."
   },
   "sttUnavailable": {
     "message": "No local transcription engine is available on this device."
@@ -395,107 +248,11 @@
   "sttNoSpeech": {
     "message": "No speech could be transcribed from this audio."
   },
-  "sttPartialFailure": {
-    "message": "Generated with $1 failed chunk(s)."
-  },
-  "sttGenerated": {
-    "message": "Generated local subtitle track."
-  },
-  "provenanceGenerated": {
-    "message": "Generated"
-  },
-  "provenanceGeneratedEdited": {
-    "message": "Generated · Edited"
-  },
-  "provenanceGeneratedTranslated": {
-    "message": "Generated · Translated"
-  },
-  "provenanceGeneratedBilingual": {
-    "message": "Generated · Bilingual"
-  },
-  "viewGenerated": {
-    "message": "Generated"
-  },
-  "timingProvenance_accurate": {
-    "message": "Accurate timing"
-  },
-  "timingProvenance_approximate": {
-    "message": "Approximate timing"
-  },
-  "timingProvenance_unavailable": {
-    "message": "Timing unavailable"
-  },
-  "timingBasis_media_time": {
-    "message": "media timeline"
-  },
-  "timingBasis_local_file_time": {
-    "message": "local file timeline"
-  },
-  "overlayApproximateNotice": {
-    "message": "Overlay uses approximate generated timestamps."
-  },
-  "generatedHistoryLabel": {
-    "message": "Generated transcripts"
-  },
-  "generatedCount": {
-    "message": "Generated transcripts: $1"
-  },
-  "removeGeneratedTranscript": {
-    "message": "Remove generated transcript $1"
-  },
-  "exportApproximateNotice": {
-    "message": "Timed exports use approximate generated timestamps."
-  },
-  "exportUntimedUseTxt": {
-    "message": "Reliable timestamps are unavailable; export as TXT instead."
-  },
-  "openWorkspaceTab": {
-    "message": "Open in tab for long audio jobs"
-  },
-  "sttDownloadModel": {
-    "message": "Download model ($1)"
-  },
-  "sttRetryDownload": {
-    "message": "Retry download ($1)"
-  },
-  "sttDeleteModel": {
-    "message": "Delete cached speech model"
-  },
-  "sttModelDeleted": {
-    "message": "Deleted cached speech model."
-  },
   "sttIntegrityFailed": {
     "message": "Speech model checksum verification failed. Please retry."
   },
-  "sttLanguageAuto": {
-    "message": "Auto (detect speech)"
-  },
-  "sttDetectedLanguage": {
-    "message": "Detected speech: $1"
-  },
-  "sttLanguageUncertain": {
-    "message": "Uncertain or mixed speech — choose a source language manually if needed."
-  },
   "sttLanguageRequired": {
     "message": "Could not detect speech language automatically. Select a source language manually and retry."
-  },
-  "sttLanguageStaleNotice": {
-    "message": "Speech language changed. Regenerate from the extracted audio to update the transcript."
-  },
-  "regenerateSubtitles": {
-    "message": "Regenerate subtitles"
-  },
-  "sttOutputLanguage": {
-    "message": "Transcript: $1"
-  },
-  "sttRequestedLanguage": {
-    "message": "Source: $1"
-  },
-  "translationRouteDirect": {
-    "message": "Direct: $1"
-  },
-  "translationRoutePivotEn": {
-    "message": "Via English: $1"
   },
   "translationRouteUnavailable": {
     "message": "No local translation route available for this pair."
@@ -506,56 +263,14 @@
   "translationDownloadAndRun": {
     "message": "Download model & translate"
   },
-  "translationDownloadPivotAndRun": {
-    "message": "Download via English & translate"
-  },
   "generateAndTranslateSubtitles": {
     "message": "Generate & translate"
-  },
-  "regenerateAndTranslateSubtitles": {
-    "message": "Regenerate & translate"
-  },
-  "progressiveGeneratedCoverage": {
-    "message": "Generated through $1"
-  },
-  "progressiveTranslatedCoverage": {
-    "message": "Translated through $1"
-  },
-  "progressivePartialNotice": {
-    "message": "Partial subtitles ($1) — remaining audio was not processed."
-  },
-  "progressiveCompleted": {
-    "message": "Generated and translated local subtitles."
-  },
-  "progressiveStrategySequential": {
-    "message": "Safe sequential mode"
-  },
-  "progressiveStrategyPipelined": {
-    "message": "Progressive pipelined mode"
-  },
-  "cacheReusedNotice": {
-    "message": "Reused from session cache (no re-transcription)."
   },
   "cachePartialNotice": {
     "message": "Unfinished subtitles. Resume to generate the rest."
   },
-  "cacheTranslationReused": {
-    "message": "Reused cached translation."
-  },
-  "clearSessionCache": {
-    "message": "Clear session cache"
-  },
-  "sessionCacheCleared": {
-    "message": "Cleared tab session cache."
-  },
-  "retranslateSubtitles": {
-    "message": "Retranslate"
-  },
   "resumeRemaining": {
     "message": "Resume remaining"
-  },
-  "cachedTargetsSummary": {
-    "message": "Cached: $1"
   },
   "showFloatingPanel": {
     "message": "Show floating subtitle panel"
@@ -597,7 +312,7 @@
     "message": "Select media source to generate subtitles:"
   },
   "mediaUnsupportedSegmented": {
-    "message": "Segmented streams (HLS/DASH/MSE) are not supported for local subtitle generation."
+    "message": "This player does not expose its audio, so subtitles can't be generated here. If the video has captions, turn them off and on in the player so FrilSub can find them."
   },
   "mediaUnsupportedDrm": {
     "message": "DRM-protected video audio cannot be accessed."
@@ -620,14 +335,8 @@
   "closePanel": {
     "message": "Close subtitle panel"
   },
-  "panelWaitingSubtitles": {
-    "message": "Waiting for subtitles…"
-  },
   "panelNotTranslatedYet": {
     "message": "Not translated yet. Click Translate."
-  },
-  "panelOpenPopupToTranslate": {
-    "message": "Open FrilSub from the toolbar to translate locally."
   },
   "panelUntimedHint": {
     "message": "Timestamps are unavailable for synchronized playback."
@@ -642,7 +351,7 @@
     "message": "No captions detected. Click Translate to generate locally."
   },
   "panelHintUnsupportedStream": {
-    "message": "No captions detected; this stream is unsupported for local generation."
+    "message": "This player does not expose its audio. If it has captions, turn them off and on."
   },
   "panelHintNoSubtitles": {
     "message": "No subtitles detected yet. Play the video with captions enabled."
@@ -661,15 +370,6 @@
   },
   "panelResizeHandle": {
     "message": "Resize subtitle panel"
-  },
-  "fontSize": {
-    "message": "Text size"
-  },
-  "decreaseFontSize": {
-    "message": "Decrease text size"
-  },
-  "increaseFontSize": {
-    "message": "Increase text size"
   },
   "retry": {
     "message": "Retry"

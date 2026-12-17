@@ -1876,7 +1876,7 @@ async function runPrimaryActionForTab(
         ok: false,
         error: i18nMessage(
           "mediaUnsupportedSegmented",
-          "Segmented streams (HLS/DASH/MSE) are not supported for local subtitle generation.",
+          "This player does not expose its audio, so subtitles can't be generated here. If the video has captions, turn them off and on in the player so FrilSub can find them.",
         ),
       };
     }

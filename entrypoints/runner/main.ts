@@ -14,6 +14,7 @@ import { openRecordedMediaSource } from "../../lib/audio/recorded-media";
 import { loadSegmentedVodWindowedSource } from "../../lib/audio/segmented-vod";
 import type { WindowedAudioSource } from "../../lib/audio/windowed-decoder";
 import { hasHostAccess } from "../../lib/permissions";
+import { setBackgroundSpeed } from "../../lib/stt/background-speed";
 import { getDefaultLocalSttEngine } from "../../lib/stt/engine";
 import {
   findMatchingCachedTranslation,
@@ -220,6 +221,7 @@ let renderedCards = "";
 const statusElements = new Map<string, HTMLElement>();
 
 function renderRunnerUi() {
+  setBackgroundSpeed(activeTasks.size > 0);
   // Progress arrives several times a second. Rebuild only when the cards change
   // so a button is never replaced in the middle of a click.
   const cards = JSON.stringify(

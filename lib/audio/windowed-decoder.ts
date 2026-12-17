@@ -59,6 +59,50 @@ export interface WindowedAudioSource {
   releaseAll(): void;
 }
 
+export async function readSpokenProbeSamples(
+  windows: readonly WindowDescriptor[],
+  decodeWindow: (index: number) => Promise<DecodedAudioWindow>,
+  releaseWindow: (window: DecodedAudioWindow) => void,
+  sampleRate: number,
+  maxSeconds: number,
+  silenceThresholdRms: number,
+): Promise<Float32Array> {
+  const maxSamples = Math.max(1, Math.round(sampleRate * maxSeconds));
+  const probe = new Float32Array(maxSamples);
+  let written = 0;
+
+  // Search the full recording in bounded windows. Long introductions or
+  // leading silence must not hide the spoken language from acoustic detection.
+  for (const descriptor of windows) {
+    if (written >= maxSamples) break;
+    const window = await decodeWindow(descriptor.index);
+    try {
+      if (window.isSilence) continue;
+      const sliceSamples = Math.max(1, Math.round(sampleRate * 0.5));
+      for (
+        let offset = 0;
+        offset < window.samples.length && written < maxSamples;
+        offset += sliceSamples
+      ) {
+        const slice = window.samples.subarray(
+          offset,
+          Math.min(window.samples.length, offset + sliceSamples),
+        );
+        if (computeRms(slice) < silenceThresholdRms) continue;
+        const count = Math.min(slice.length, maxSamples - written);
+        probe.set(slice.subarray(0, count), written);
+        written += count;
+      }
+    } finally {
+      releaseWindow(window);
+    }
+  }
+
+  // The backing allocation is capped at the requested duration; only sampled
+  // speech is exposed to the detector. An empty view means no spoken windows.
+  return probe.subarray(0, written);
+}
+
 export interface WindowSchedulingOptions {
   readonly windowDurationMs?: number;
   readonly overlapMs?: number;
@@ -226,11 +270,14 @@ export function createWavWindowedAudioSource(
       };
     },
     async readProbeSamples(maxSeconds = 30): Promise<Float32Array> {
-      const probeEndMs = Math.min(
-        header.durationMs,
-        Math.max(1000, maxSeconds * 1000),
+      return readSpokenProbeSamples(
+        windows,
+        (index) => this.decodeWindow(index),
+        (window) => this.releaseWindow(window),
+        targetRate,
+        Math.max(1, maxSeconds),
+        silenceThresholdRms,
       );
-      return decodeSlice(0, probeEndMs);
     },
     releaseWindow(win: DecodedAudioWindow): void {
       if (!win.ownsSamples) return;
@@ -311,11 +358,14 @@ export function createPcmWindowedAudioSource(
       };
     },
     async readProbeSamples(maxSeconds = 30): Promise<Float32Array> {
-      const maxSamples = Math.min(
-        extracted.samples.length,
-        Math.max(1, Math.round(sampleRate * maxSeconds)),
+      return readSpokenProbeSamples(
+        windows,
+        (index) => this.decodeWindow(index),
+        (window) => this.releaseWindow(window),
+        sampleRate,
+        Math.max(1, maxSeconds),
+        silenceThresholdRms,
       );
-      return extracted.samples.slice(0, maxSamples);
     },
     releaseWindow(_win: DecodedAudioWindow): void {
       // Subarray view shares the backing buffer, which is zeroed in releaseAll().

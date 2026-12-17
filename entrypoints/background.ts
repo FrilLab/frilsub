@@ -68,6 +68,7 @@ import { createDerivedTimedTrack } from "../lib/subtitles/serializer";
 import { resolveTabMediaCapability } from "../lib/video/media-capability";
 import {
   getFloatingPanelStatus,
+  openOrUpdateFloatingPanel,
   type PanelEmptyHintKind,
   pushFloatingPanelUpdate,
   stopVideoOverlay,
@@ -282,7 +283,13 @@ async function persistAndPushPanelState(
   if (!pushed) {
     // Reconcile stored visibility with actual DOM controller status so we never
     // report the panel as active when it is not mounted.
-    const live = await getFloatingPanelStatus(tabId);
+    const selectedPlayer = saved.state.players.find(
+      (player) => player.id === saved.state.selectedPlayerId,
+    );
+    const live = await getFloatingPanelStatus(
+      tabId,
+      selectedPlayer?.frameId ?? 0,
+    );
     if (!live.open) {
       const reconciled: TabPanelState = {
         ...saved.state,
@@ -752,6 +759,53 @@ async function handleRunnerMessage(
       }
     }
     return { ok: true };
+  }
+
+  if (message.type === "RUNNER_RESOLVE_TARGET_LANGUAGE") {
+    return serial(async () => {
+      const existing = await getTabPanelState(message.tabId);
+      if (
+        !existing ||
+        isStaleJobUpdate(existing, {
+          tabRevision: message.tabRevision,
+          jobId: message.jobId,
+        }) ||
+        !existing.activeJob
+      ) {
+        return { ok: false, error: "staleJob" };
+      }
+
+      const detectedSourceLanguage = normalizeTranslationLanguageTag(
+        message.sourceLanguage,
+      );
+      if (!detectedSourceLanguage) {
+        return { ok: false, error: "invalidLanguage" };
+      }
+
+      const effectiveSource = resolveSourceLanguage({
+        explicitSourceLanguage: existing.sourceLanguage,
+        trackLanguage: existing.originalTrack?.language,
+        detectedSourceLanguage,
+      });
+      const prefs = await getTranslationPreferences();
+      const targetLanguage = existing.targetLanguageManual
+        ? existing.targetLanguage
+        : resolveDefaultTargetLanguage({
+            resolvedSourceLanguage: effectiveSource,
+            preferencesBySource: prefs.bySource,
+            globalPreferredTarget: prefs.globalTarget,
+          });
+      const nextState: TabPanelState = {
+        ...existing,
+        detectedSourceLanguage,
+        targetLanguage,
+      };
+      const res = await persistAndPushPanelState(message.tabId, nextState);
+      return {
+        ok: res.ok,
+        targetLanguage: res.panelState?.targetLanguage ?? targetLanguage,
+      };
+    });
   }
 
   return serial(async () => {
@@ -1342,14 +1396,18 @@ export default defineBackground(() => {
       if (
         !fromPopup &&
         !fromRunner &&
-        sender.frameId === 0 &&
         typeof sender.tab?.id === "number" &&
         isPanelRuntimeMessage(message)
       ) {
         const senderTabId = sender.tab.id;
         const senderOrigin = webOrigin(sender.url);
         if (!senderOrigin) return;
-        void handlePanelMessage(senderTabId, senderOrigin, message)
+        void handlePanelMessage(
+          senderTabId,
+          senderOrigin,
+          sender.frameId ?? 0,
+          message,
+        )
           .then(sendResponse)
           .catch((error: unknown) => {
             sendResponse({
@@ -1369,6 +1427,7 @@ export default defineBackground(() => {
 async function handlePanelMessage(
   tabId: number,
   senderOrigin: string,
+  senderFrameId: number,
   message: PanelRuntimeMessage,
 ): Promise<Record<string, unknown>> {
   return serial(async () => {
@@ -1377,7 +1436,32 @@ async function handlePanelMessage(
     });
     if (!hasScripting) throw new Error("permissionDenied");
     const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-    if (!tab || webOrigin(tab.url) !== senderOrigin) {
+    const tabOrigin = webOrigin(tab?.url);
+    if (!tabOrigin || !senderOrigin) {
+      throw new Error("permissionDenied");
+    }
+
+    if (
+      senderFrameId !== 0 &&
+      senderOrigin !== tabOrigin &&
+      !(await hasHostAccess(senderOrigin))
+    ) {
+      throw new Error("permissionDenied");
+    }
+
+    const existing = await getOrCreatePanelState(tabId, tabOrigin);
+    if (existing.pageOrigin && existing.pageOrigin !== tabOrigin) {
+      throw new Error("permissionDenied");
+    }
+    const selectedPlayer = existing.players.find(
+      (player) => player.id === existing.selectedPlayerId,
+    );
+    const selectedFrameId = selectedPlayer?.frameId ?? 0;
+    const selectedFrameOrigin = selectedPlayer?.frameOrigin ?? tabOrigin;
+    if (
+      senderFrameId !== selectedFrameId ||
+      senderOrigin !== selectedFrameOrigin
+    ) {
       throw new Error("permissionDenied");
     }
 
@@ -1398,12 +1482,6 @@ async function handlePanelMessage(
       }
       return { ok: true };
     }
-
-    const existing = await getOrCreatePanelState(tabId, senderOrigin);
-    if (existing.pageOrigin && existing.pageOrigin !== senderOrigin) {
-      throw new Error("permissionDenied");
-    }
-
     if (message.type === "PANEL_CLOSED_BY_USER") {
       const next: TabPanelState = {
         ...existing,
@@ -1444,6 +1522,15 @@ async function handlePanelMessage(
     }
 
     if (message.type === "PANEL_SELECT_PLAYER") {
+      const requestedPlayer = existing.players.find(
+        (player) => player.id === message.playerId,
+      );
+      if (
+        message.playerId &&
+        (!requestedPlayer || (requestedPlayer.frameId ?? 0) !== senderFrameId)
+      ) {
+        throw new Error("permissionDenied");
+      }
       const switched = message.playerId !== existing.selectedPlayerId;
       if (switched) {
         await cancelRunnerJob(tabId);
@@ -2104,7 +2191,27 @@ async function handle(
               ? { players: message.players as unknown as VideoPlayer[] }
               : {}),
           };
-      const res = await persistAndPushPanelState(message.tabId, next);
+      const previousFrameId =
+        existing.players.find(
+          (player) => player.id === existing.selectedPlayerId,
+        )?.frameId ?? 0;
+      const nextFrameId =
+        next.players.find((player) => player.id === next.selectedPlayerId)
+          ?.frameId ?? 0;
+      let finalNext = next;
+      if (existing.panelOpen && previousFrameId !== nextFrameId) {
+        await stopVideoOverlay(message.tabId, previousFrameId);
+        const [position, hintKind] = await Promise.all([
+          getFloatingPanelPosition(),
+          computeEmptyHintKind(message.tabId, next),
+        ]);
+        const mounted = await openOrUpdateFloatingPanel(
+          message.tabId,
+          buildFloatingPanelPayload(next, position, hintKind),
+        );
+        if (!mounted) finalNext = { ...next, panelOpen: false };
+      }
+      const res = await persistAndPushPanelState(message.tabId, finalNext);
       return { ok: res.ok, panelState: res.panelState };
     });
   }

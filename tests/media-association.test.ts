@@ -242,6 +242,22 @@ describe("video-to-audio association and segmented stream handling", () => {
         selectedPlayer: msePlayer,
       });
       expect(result).toEqual({ kind: "unsupported_segmented" });
+
+      const vodManifest: AudioResourceSummary = {
+        ...directResource,
+        id: "res-vod",
+        urlHash: hashMediaUrl("https://cdn.example.com/vod/master.m3u8"),
+        canonicalPath: "https://cdn.example.com/vod/master.m3u8",
+        name: "master.m3u8",
+        format: "m3u8",
+        kind: "hls-manifest",
+      };
+      expect(
+        assessTabMediaAvailability({
+          audioResources: [vodManifest],
+          selectedPlayer: msePlayer,
+        }),
+      ).toEqual({ kind: "ambiguous", candidates: [vodManifest] });
     });
 
     it("never treats pathname match with different query parameters or a single unverified resource as exact proof", () => {

@@ -26,6 +26,24 @@ export interface GeneratedCacheIdentity {
   readonly outputLanguage: string;
 }
 
+export type AudioFingerprintMetadata = Pick<
+  ExtractedAudioSource,
+  | "sourceType"
+  | "pageOrigin"
+  | "format"
+  | "durationMs"
+  | "timelineOffsetMs"
+  | "sampleRate"
+  | "byteLength"
+>;
+
+export interface AudioFingerprintBuilder {
+  /** Adds a PCM window without retaining the supplied samples. */
+  update(samples: Float32Array): void;
+  /** Returns the fingerprint after at least one sample has been supplied. */
+  finish(): string | null;
+}
+
 export interface CachedTranslationEntry {
   readonly sourceTrackRevision: string;
   readonly sourceLanguage: string;
@@ -85,28 +103,14 @@ function fnv1a64Hex(input: string): string {
 }
 
 /**
- * Computes a deterministic, non-reversible fingerprint over the COMPLETE
- * extracted PCM audio buffer plus media metadata. Hashes exact IEEE-754 bits
- * of every sample without quantization or skipping positions, and never
- * persists raw audio samples or signed URLs. Returns null if safe identity
- * cannot be established.
+ * Creates a bounded-memory fingerprint accumulator for the complete PCM
+ * recording. Callers can feed decoded windows one at a time; samples are
+ * hashed immediately and never retained.
  */
-export function computeAudioFingerprint(
-  audio: Pick<
-    ExtractedAudioSource,
-    | "sourceType"
-    | "pageOrigin"
-    | "format"
-    | "durationMs"
-    | "timelineOffsetMs"
-    | "sampleRate"
-    | "byteLength"
-    | "samples"
-  >,
-): string | null {
+export function createAudioFingerprintBuilder(
+  audio: AudioFingerprintMetadata,
+): AudioFingerprintBuilder | null {
   if (
-    !audio.samples ||
-    audio.samples.length === 0 ||
     !Number.isFinite(audio.durationMs) ||
     audio.durationMs <= 0 ||
     !Number.isFinite(audio.sampleRate) ||
@@ -115,43 +119,79 @@ export function computeAudioFingerprint(
     return null;
   }
 
-  // Hash exact IEEE-754 bit patterns of every sample in the complete buffer
-  // (canonicalizing -0.0 to +0.0) across four 32-bit lanes (128-bit digest).
-  const bits = new Uint32Array(
-    audio.samples.buffer,
-    audio.samples.byteOffset,
-    audio.samples.length,
-  );
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
   let h3 = 0x85ebca6b;
   let h4 = 0xc2b2ae35;
+  let sampleCount = 0;
+  let finishedFingerprint: string | null | undefined;
 
-  for (let i = 0; i < bits.length; i += 1) {
-    const raw = bits[i] ?? 0;
-    const word = raw === 0x80000000 ? 0 : raw;
-    h1 = Math.imul(h1 ^ word, 0x01000193);
-    h2 = Math.imul(h2 ^ (word + i), 0x85ebca6b);
-    h3 = Math.imul(h3 ^ ((word >>> 16) | (word << 16)), 0xc2b2ae35);
-    h4 = Math.imul(h4 ^ (word ^ Math.imul(i, 0x27d4eb2d)), 0x165667b1);
-  }
+  return {
+    update(samples) {
+      if (finishedFingerprint !== undefined || samples.length === 0) return;
+      // Hash exact IEEE-754 bits (canonicalizing -0.0 to +0.0) across four
+      // 32-bit lanes. The global sample index preserves window boundaries.
+      const bits = new Uint32Array(
+        samples.buffer,
+        samples.byteOffset,
+        samples.length,
+      );
+      for (let i = 0; i < bits.length; i += 1) {
+        const sampleIndex = sampleCount + i;
+        const raw = bits[i] ?? 0;
+        const word = raw === 0x80000000 ? 0 : raw;
+        h1 = Math.imul(h1 ^ word, 0x01000193);
+        h2 = Math.imul(h2 ^ (word + sampleIndex), 0x85ebca6b);
+        h3 = Math.imul(h3 ^ ((word >>> 16) | (word << 16)), 0xc2b2ae35);
+        h4 = Math.imul(
+          h4 ^ (word ^ Math.imul(sampleIndex, 0x27d4eb2d)),
+          0x165667b1,
+        );
+      }
+      sampleCount += bits.length;
+    },
+    finish() {
+      if (finishedFingerprint !== undefined) return finishedFingerprint;
+      if (sampleCount === 0) {
+        finishedFingerprint = null;
+        return finishedFingerprint;
+      }
 
-  const pcmDigest = [h1, h2, h3, h4]
-    .map((lane) => (lane >>> 0).toString(16).padStart(8, "0"))
-    .join("");
+      const pcmDigest = [h1, h2, h3, h4]
+        .map((lane) => (lane >>> 0).toString(16).padStart(8, "0"))
+        .join("");
+      const summary = [
+        audio.sourceType,
+        audio.pageOrigin ?? "",
+        audio.format,
+        Math.round(audio.durationMs),
+        Math.round(audio.timelineOffsetMs),
+        Math.round(audio.sampleRate),
+        audio.byteLength,
+        sampleCount,
+        pcmDigest,
+      ].join("|");
+      finishedFingerprint = `${fnv1a64Hex(summary)}-${pcmDigest}`;
+      return finishedFingerprint;
+    },
+  };
+}
 
-  const summary = [
-    audio.sourceType,
-    audio.pageOrigin ?? "",
-    audio.format,
-    Math.round(audio.durationMs),
-    Math.round(audio.timelineOffsetMs),
-    Math.round(audio.sampleRate),
-    audio.byteLength,
-    audio.samples.length,
-    pcmDigest,
-  ].join("|");
-  return `${fnv1a64Hex(summary)}-${pcmDigest}`;
+/**
+ * Computes the same deterministic, non-reversible fingerprint for an already
+ * decoded PCM buffer. Use `createAudioFingerprintBuilder` when audio is
+ * decoded in bounded windows.
+ */
+export function computeAudioFingerprint(
+  audio: Pick<AudioFingerprintMetadata, keyof AudioFingerprintMetadata> & {
+    readonly samples: Float32Array;
+  },
+): string | null {
+  if (!audio.samples || audio.samples.length === 0) return null;
+  const builder = createAudioFingerprintBuilder(audio);
+  if (!builder) return null;
+  builder.update(audio.samples);
+  return builder.finish();
 }
 
 /**

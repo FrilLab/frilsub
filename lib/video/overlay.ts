@@ -1,4 +1,5 @@
 import type { SubtitleTrack } from "../../types/subtitle";
+import { hasHostAccess, webOrigin } from "../permissions";
 import type {
   FloatingPanelPosition,
   PanelGenerationStatus,
@@ -53,12 +54,14 @@ export interface FloatingPanelLabels {
 
 export interface FloatingPanelPayload {
   readonly origin: string;
+  readonly frameId: number;
+  readonly frameOrigin: string;
   readonly tabRevision: number;
   readonly panelClosedEpoch: number;
   readonly playerId: string | null;
   readonly players: readonly Pick<
     VideoPlayer,
-    "id" | "width" | "height" | "duration"
+    "id" | "width" | "height" | "duration" | "frameId" | "frameOrigin"
   >[];
   readonly view: SubtitleViewMode;
   readonly originalCues: readonly OverlayCue[];
@@ -250,7 +253,7 @@ interface FloatingPanelController {
 
 /**
  * Serialized and executed by `chrome.scripting.executeScript` in the isolated
- * world of the authorized top-level video page. Must remain 100% self-contained
+ * world of the selected authorized video frame. Must remain 100% self-contained
  * (no outer module closures).
  *
  * Uses Shadow DOM + Constructable Stylesheets (`adoptedStyleSheets`) so styles
@@ -263,7 +266,7 @@ interface FloatingPanelController {
 export function mountFloatingSubtitlePanel(
   initialPayload: FloatingPanelPayload,
 ): boolean {
-  if (location.origin !== initialPayload.origin) return false;
+  if (location.origin !== initialPayload.frameOrigin) return false;
 
   const scope = globalThis as typeof globalThis & {
     __frilsubPlayers?: { ids: WeakMap<HTMLVideoElement, string> };
@@ -1856,24 +1859,31 @@ export async function openOrUpdateFloatingPanel(
   payload: FloatingPanelPayload,
 ): Promise<boolean> {
   await assertPlayerAccess(tabId, payload.origin);
+  const frameOrigin = webOrigin(payload.frameOrigin);
+  const frameId = payload.frameId;
+  if (
+    frameOrigin !== payload.frameOrigin ||
+    !Number.isSafeInteger(frameId) ||
+    frameId < 0 ||
+    (frameId === 0 && frameOrigin !== payload.origin) ||
+    (frameOrigin !== payload.origin && !(await hasHostAccess(frameOrigin)))
+  ) {
+    throw new Error("permissionDenied");
+  }
   const updated = (await chrome.tabs
-    .sendMessage(
-      tabId,
-      { type: "UPDATE_FRILSUB_PANEL", payload },
-      { frameId: 0 },
-    )
+    .sendMessage(tabId, { type: "UPDATE_FRILSUB_PANEL", payload }, { frameId })
     .catch(() => null)) as { ok?: boolean } | null;
   if (updated?.ok) return true;
 
   const result = await chrome.scripting.executeScript({
-    target: { tabId, frameIds: [0] },
+    target: { tabId, frameIds: [frameId] },
     func: mountFloatingSubtitlePanel,
     args: [payload],
   });
   try {
     await assertPlayerAccess(tabId, payload.origin);
   } catch (error) {
-    await stopVideoOverlay(tabId);
+    await stopVideoOverlay(tabId, frameId);
     throw error;
   }
   return result[0]?.result === true;
@@ -1887,20 +1897,23 @@ export async function pushFloatingPanelUpdate(
     .sendMessage(
       tabId,
       { type: "UPDATE_FRILSUB_PANEL", payload },
-      { frameId: 0 },
+      { frameId: payload.frameId },
     )
     .catch(() => null)) as { ok?: boolean } | null;
   return response?.ok === true;
 }
 
-export async function getFloatingPanelStatus(tabId: number): Promise<{
+export async function getFloatingPanelStatus(
+  tabId: number,
+  frameId = 0,
+): Promise<{
   open: boolean;
   playerId: string | null;
   view?: SubtitleViewMode;
   panelClosedEpoch?: number;
 }> {
   const response = (await chrome.tabs
-    .sendMessage(tabId, { type: "GET_FRILSUB_PANEL" }, { frameId: 0 })
+    .sendMessage(tabId, { type: "GET_FRILSUB_PANEL" }, { frameId })
     .catch(() => null)) as {
     open?: boolean;
     playerId?: string | null;
@@ -1918,8 +1931,13 @@ export async function getFloatingPanelStatus(tabId: number): Promise<{
   };
 }
 
-export async function stopVideoOverlay(tabId: number) {
+export async function stopVideoOverlay(tabId: number, frameId?: number) {
+  const message = { type: "STOP_FRILSUB_PANEL" } as const;
+  if (frameId === undefined) {
+    await chrome.tabs.sendMessage(tabId, message).catch(() => undefined);
+    return;
+  }
   await chrome.tabs
-    .sendMessage(tabId, { type: "STOP_FRILSUB_PANEL" }, { frameId: 0 })
+    .sendMessage(tabId, message, { frameId })
     .catch(() => undefined);
 }

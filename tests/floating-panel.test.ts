@@ -156,6 +156,27 @@ describe("floating subtitle panel helpers and shared state", () => {
       translatedTrack: tr.track,
       view: "translated" as const,
       panelOpen: true,
+      selectedPlayerId: "iframe-player",
+      players: [
+        {
+          id: "top-player",
+          duration: 120,
+          width: 1280,
+          height: 720,
+          paused: false,
+          frameId: 0,
+          frameOrigin: "https://video.example",
+        },
+        {
+          id: "iframe-player",
+          duration: 120,
+          width: 1280,
+          height: 720,
+          paused: false,
+          frameId: 4,
+          frameOrigin: "https://player.example",
+        },
+      ],
     };
 
     const payload = buildFloatingPanelPayload(
@@ -163,6 +184,11 @@ describe("floating subtitle panel helpers and shared state", () => {
       DEFAULT_FLOATING_PANEL_POSITION,
     );
     expect(payload.origin).toBe("https://video.example");
+    expect(payload.frameId).toBe(4);
+    expect(payload.frameOrigin).toBe("https://player.example");
+    expect(payload.players.map((player) => player.id)).toEqual([
+      "iframe-player",
+    ]);
     expect(payload.view).toBe("translated");
     expect(payload.originalCues).toEqual([
       { startMs: 1000, endMs: 3000, text: "Line 1" },
@@ -372,6 +398,24 @@ describe("floating subtitle panel helpers and shared state", () => {
 
   it("validates runner and field-specific extension messages strictly", () => {
     expect(isRunnerRuntimeMessage({ type: "RUNNER_READY" })).toBe(true);
+    expect(
+      isRunnerRuntimeMessage({
+        type: "RUNNER_RESOLVE_TARGET_LANGUAGE",
+        tabId: 1,
+        tabRevision: 2,
+        jobId: "gen:1:abc",
+        sourceLanguage: "es",
+      }),
+    ).toBe(true);
+    expect(
+      isRunnerRuntimeMessage({
+        type: "RUNNER_RESOLVE_TARGET_LANGUAGE",
+        tabId: 1,
+        tabRevision: 2,
+        jobId: "gen:1:abc",
+        sourceLanguage: "x".repeat(33),
+      }),
+    ).toBe(false);
     expect(
       isRunnerRuntimeMessage({
         type: "RUNNER_JOB_UPDATE",

@@ -65,18 +65,10 @@ export function assessTabMediaAvailability(params: {
     (resource) => resource.unsupportedReason === "oversized",
   );
 
-  // For an MSE `blob:` player, NEVER bind unrelated direct audio files, but
-  // allow explicitly detected unencrypted VOD HLS/DASH manifests (verified at
-  // fetch time for encryption/live boundaries).
+  // An MSE `blob:` URL does not identify which detected manifest powers the
+  // player. Require the user to choose among candidate VOD manifests.
   if (selectedPlayer?.srcKind === "mse-blob") {
-    if (vodManifests.length === 1 && vodManifests[0]) {
-      return {
-        kind: "accessible",
-        resource: vodManifests[0],
-        matchConfidence: "exact_player",
-      };
-    }
-    if (vodManifests.length > 1) {
+    if (vodManifests.length > 0) {
       return { kind: "ambiguous", candidates: vodManifests };
     }
     return { kind: "unsupported_segmented" };

@@ -93,6 +93,11 @@ export function buildFloatingPanelPayload(
   position: FloatingPanelPosition,
   emptyHintKind: PanelEmptyHintKind = "no_subtitles",
 ): FloatingPanelPayload {
+  const selectedPlayer = state.players.find(
+    (player) => player.id === state.selectedPlayerId,
+  );
+  const frameId = selectedPlayer?.frameId ?? 0;
+  const frameOrigin = selectedPlayer?.frameOrigin ?? state.pageOrigin;
   const effectiveOriginal =
     state.editedOriginalTrack ??
     state.originalTrack ??
@@ -123,15 +128,21 @@ export function buildFloatingPanelPayload(
 
   return {
     origin: state.pageOrigin,
+    frameId,
+    frameOrigin,
     tabRevision: state.revision,
     panelClosedEpoch: state.panelClosedEpoch,
     playerId: state.selectedPlayerId,
-    players: state.players.map((p) => ({
-      id: p.id,
-      width: p.width,
-      height: p.height,
-      duration: p.duration,
-    })),
+    players: state.players
+      .filter((player) => (player.frameId ?? 0) === frameId)
+      .map((p) => ({
+        id: p.id,
+        width: p.width,
+        height: p.height,
+        duration: p.duration,
+        frameId: p.frameId ?? 0,
+        frameOrigin: p.frameOrigin ?? state.pageOrigin,
+      })),
     view: state.view,
     originalCues,
     translatedCues,

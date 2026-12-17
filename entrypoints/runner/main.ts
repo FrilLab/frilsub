@@ -1,6 +1,7 @@
 import {
   areSameTranslationLanguage,
   formatTranslationLanguageLabel,
+  normalizeTranslationLanguageTag,
 } from "../../lib/ai/languages";
 import { TranslatorSessionPool } from "../../lib/ai/session-pool";
 import { detectSubtitleLanguage } from "../../lib/ai/subtitle-language";
@@ -20,9 +21,11 @@ import {
   createWavWindowedAudioSource,
   type WindowedAudioSource,
 } from "../../lib/audio/windowed-decoder";
+import { hasHostAccess } from "../../lib/permissions";
 import { getDefaultLocalSttEngine } from "../../lib/stt/engine";
 import {
   computeAudioFingerprint,
+  createAudioFingerprintBuilder,
   findMatchingCachedTranslation,
   findMatchingGeneratedCache,
   type GeneratedCacheIdentity,
@@ -144,6 +147,34 @@ function sendUpdate(
       ...payload,
     } satisfies RunnerRuntimeMessage)
     .catch(() => undefined);
+}
+
+async function resolveTargetLanguageForJob(
+  job: Pick<
+    StartGenerationCommand | StartTranslationCommand,
+    "tabId" | "tabRevision" | "jobId" | "targetLanguage"
+  >,
+  sourceLanguage: string,
+): Promise<string> {
+  try {
+    const response = (await chrome.runtime.sendMessage({
+      type: "RUNNER_RESOLVE_TARGET_LANGUAGE",
+      tabId: job.tabId,
+      tabRevision: job.tabRevision,
+      jobId: job.jobId,
+      sourceLanguage,
+    } satisfies RunnerRuntimeMessage)) as {
+      ok?: boolean;
+      targetLanguage?: unknown;
+    } | null;
+    const normalized =
+      response?.ok && typeof response.targetLanguage === "string"
+        ? normalizeTranslationLanguageTag(response.targetLanguage)
+        : null;
+    return normalized ?? job.targetLanguage;
+  } catch {
+    return job.targetLanguage;
+  }
 }
 
 function scheduleIdleCloseCheck() {
@@ -444,28 +475,21 @@ async function executeGenerationInsideTask(
         cmd.resource.url,
         cmd.resource.kind,
         baseAudioMeta,
-        { signal: controller.signal },
+        { signal: controller.signal, authorizeUrl: hasHostAccess },
       );
-      if (!isCurrent()) return;
-      const probe = await windowedSource.readProbeSamples(10);
-      fingerprint = computeAudioFingerprint({
-        sourceType: windowedSource.meta.sourceType,
-        format: windowedSource.meta.format,
-        timelineOffsetMs: windowedSource.meta.timelineOffsetMs,
-        ...(windowedSource.meta.pageOrigin
-          ? { pageOrigin: windowedSource.meta.pageOrigin }
-          : {}),
-        samples: probe,
-        sampleRate: windowedSource.meta.sampleRate,
-        durationMs: windowedSource.meta.durationMs,
-        byteLength: windowedSource.meta.byteLength,
-      });
-      probe.fill(0);
+      if (!isCurrent()) {
+        finishCleanup();
+        return;
+      }
+      // Segmented media is fetched on demand. Skip transcript cache identity
+      // here rather than reading every segment up front or fingerprinting only
+      // a short prefix of the recording.
     } else {
       let fetched: Awaited<ReturnType<typeof fetchAudioResource>> | null =
         await fetchAudioResource(cmd.resource.url, controller.signal);
       if (!isCurrent()) {
         fetched = null;
+        finishCleanup();
         return;
       }
 
@@ -477,20 +501,34 @@ async function executeGenerationInsideTask(
       );
       if (wavWindowed) {
         windowedSource = wavWindowed;
-        const probe = await wavWindowed.readProbeSamples(10);
-        fingerprint = computeAudioFingerprint({
+        const fingerprintBuilder = createAudioFingerprintBuilder({
           sourceType: wavWindowed.meta.sourceType,
           format: wavWindowed.meta.format,
           timelineOffsetMs: wavWindowed.meta.timelineOffsetMs,
           ...(wavWindowed.meta.pageOrigin
             ? { pageOrigin: wavWindowed.meta.pageOrigin }
             : {}),
-          samples: probe,
           sampleRate: wavWindowed.meta.sampleRate,
           durationMs: wavWindowed.meta.durationMs,
           byteLength: wavWindowed.meta.byteLength,
         });
-        probe.fill(0);
+        if (fingerprintBuilder) {
+          // Hash the complete WAV content one decoded window at a time. This
+          // keeps warm-cache identity safe without allocating full-duration PCM.
+          for (const descriptor of wavWindowed.windows) {
+            if (!isCurrent()) {
+              finishCleanup();
+              return;
+            }
+            const window = await wavWindowed.decodeWindow(descriptor.index);
+            try {
+              fingerprintBuilder.update(window.samples);
+            } finally {
+              wavWindowed.releaseWindow(window);
+            }
+          }
+          fingerprint = fingerprintBuilder.finish();
+        }
       } else {
         extracted = await extractAudioFromBuffer(
           fetched.buffer,
@@ -515,12 +553,18 @@ async function executeGenerationInsideTask(
         );
         // Immediately release compressed download buffer once decoded into mono PCM.
         fetched = null;
-        if (!isCurrent()) return;
+        if (!isCurrent()) {
+          finishCleanup();
+          return;
+        }
         fingerprint = computeAudioFingerprint(extracted);
         windowedSource = createPcmWindowedAudioSource(extracted);
       }
     }
-    if (!isCurrent()) return;
+    if (!isCurrent()) {
+      finishCleanup();
+      return;
+    }
 
     const sourceMeta = windowedSource.meta;
     const cachedMatch = fingerprint
@@ -542,11 +586,15 @@ async function executeGenerationInsideTask(
       const baseTrack = cachedMatch.editedTrack ?? cachedMatch.recognizedTrack;
       const detectedLang =
         baseTrack.language ?? cachedMatch.cacheIdentity?.outputLanguage ?? "";
+      const cacheTargetLanguage = cmd.withTranslation
+        ? await resolveTargetLanguageForJob(cmd, detectedLang)
+        : cmd.targetLanguage;
+      if (!isCurrent()) return;
       const cachedTr = cmd.withTranslation
         ? findMatchingCachedTranslation(
             cachedMatch,
             baseTrack,
-            cmd.targetLanguage,
+            cacheTargetLanguage,
             detectedLang,
           )
         : null;
@@ -591,7 +639,7 @@ async function executeGenerationInsideTask(
           sourceTrack: baseTrack,
           sourceLanguage: cmd.sourceLanguage,
           detectedSourceLanguage: detectedLang,
-          targetLanguage: cmd.targetLanguage,
+          targetLanguage: cacheTargetLanguage,
           allowTranslationDownload: cmd.allowTranslationDownload,
           ...(cmd.priorityStartMs !== undefined
             ? { priorityStartMs: cmd.priorityStartMs }
@@ -612,11 +660,19 @@ async function executeGenerationInsideTask(
       cachedMatch.completedChunkIndices.length > 0
         ? cachedMatch
         : null;
+    const partialTargetLanguage =
+      resumePartial && cmd.withTranslation
+        ? await resolveTargetLanguageForJob(
+            cmd,
+            resumePartial.recognizedTrack.language ?? cmd.sourceLanguage,
+          )
+        : cmd.targetLanguage;
+    if (!isCurrent()) return;
     const cachedPartialTr = resumePartial
       ? findMatchingCachedTranslation(
           resumePartial,
           resumePartial.recognizedTrack,
-          cmd.targetLanguage,
+          partialTargetLanguage,
           resumePartial.recognizedTrack.language,
         )
       : null;
@@ -709,6 +765,8 @@ async function executeGenerationInsideTask(
       mode: cmd.withTranslation ? "generate-and-translate" : "generate-only",
       sourceLanguage: sttLang,
       targetLanguage: cmd.targetLanguage,
+      resolveTargetLanguage: (sourceLanguage) =>
+        resolveTargetLanguageForJob(cmd, sourceLanguage),
       allowTranslationDownload: cmd.allowTranslationDownload,
       ...(cmd.priorityStartMs !== undefined
         ? { priorityStartMs: cmd.priorityStartMs }
@@ -913,7 +971,13 @@ async function executeTranslationInsideTask(
       resolvedSource = detected;
     }
 
-    if (areSameTranslationLanguage(resolvedSource, cmd.targetLanguage)) {
+    const resolvedTarget = await resolveTargetLanguageForJob(
+      cmd,
+      resolvedSource,
+    );
+    if (!isCurrent()) return;
+
+    if (areSameTranslationLanguage(resolvedSource, resolvedTarget)) {
       sendUpdate({
         tabId: cmd.tabId,
         tabRevision: cmd.tabRevision,
@@ -931,7 +995,7 @@ async function executeTranslationInsideTask(
       extra?.resolvedPlan ??
       (await resolveTranslationRoute({
         sourceLanguage: resolvedSource,
-        targetLanguage: cmd.targetLanguage,
+        targetLanguage: resolvedTarget,
       }));
     if (!isCurrent()) return;
 
@@ -957,7 +1021,7 @@ async function executeTranslationInsideTask(
       (!cmd.allowTranslationDownload || !navigator.userActivation?.isActive);
 
     if (needsConsent) {
-      const pairLabel = `${formatTranslationLanguageLabel(resolvedSource)} → ${formatTranslationLanguageLabel(cmd.targetLanguage)}`;
+      const pairLabel = `${formatTranslationLanguageLabel(resolvedSource)} → ${formatTranslationLanguageLabel(resolvedTarget)}`;
       task.pendingConsent = {
         kind: "translation",
         promptText: msg(
@@ -972,7 +1036,11 @@ async function executeTranslationInsideTask(
           // Runs synchronously inside this click event so Chrome grants genuine user activation.
           void executeTranslationInsideTask(
             task,
-            { ...cmd, allowTranslationDownload: true },
+            {
+              ...cmd,
+              targetLanguage: resolvedTarget,
+              allowTranslationDownload: true,
+            },
             {
               ...extra,
               resolvedPlan: plan,
@@ -1010,7 +1078,7 @@ async function executeTranslationInsideTask(
 
     const result = await translateSubtitleTrack(
       cmd.sourceTrack,
-      { sourceLanguage: resolvedSource, targetLanguage: cmd.targetLanguage },
+      { sourceLanguage: resolvedSource, targetLanguage: resolvedTarget },
       {
         signal: controller.signal,
         routePlan: plan,

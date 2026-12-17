@@ -238,25 +238,11 @@ function mapKnownErrorKey(error: unknown, fallback: string): string {
   return known.includes(key) ? key : fallback;
 }
 
-async function runGenerationTask(cmd: StartGenerationCommand) {
-  cancelTask(cmd.tabId);
-  const controller = new AbortController();
-  const task: ActiveRunnerTask = {
-    tabId: cmd.tabId,
-    tabRevision: cmd.tabRevision,
-    jobId: cmd.jobId,
-    playerId: cmd.playerId,
-    controller,
-    label: cmd.resource.name,
-    statusText: msg("generatingSubtitles"),
-  };
-  activeTasks.set(cmd.tabId, task);
-  renderRunnerUi();
-  if (idleCloseTimer !== null) {
-    window.clearTimeout(idleCloseTimer);
-    idleCloseTimer = null;
-  }
-
+async function executeGenerationInsideTask(
+  task: ActiveRunnerTask,
+  cmd: StartGenerationCommand,
+) {
+  const { controller } = task;
   let extracted: ExtractedAudioSource | null = null;
   const isCurrent = () =>
     activeTasks.get(cmd.tabId)?.jobId === cmd.jobId &&
@@ -305,7 +291,12 @@ async function runGenerationTask(cmd: StartGenerationCommand) {
         buttonText: msg("downloadAndGenerate"),
         onConfirm: () => {
           task.pendingConsent = undefined;
-          void runGenerationTask({ ...cmd, allowSttModelDownload: true });
+          renderRunnerUi();
+          // Resume on the same active task & jobId without emitting cancelled.
+          void executeGenerationInsideTask(task, {
+            ...cmd,
+            allowSttModelDownload: true,
+          });
         },
         onCancel: () => cancelTask(cmd.tabId, cmd.jobId),
       };
@@ -661,6 +652,27 @@ async function runGenerationTask(cmd: StartGenerationCommand) {
   }
 }
 
+async function runGenerationTask(cmd: StartGenerationCommand) {
+  cancelTask(cmd.tabId);
+  const controller = new AbortController();
+  const task: ActiveRunnerTask = {
+    tabId: cmd.tabId,
+    tabRevision: cmd.tabRevision,
+    jobId: cmd.jobId,
+    playerId: cmd.playerId,
+    controller,
+    label: cmd.resource.name,
+    statusText: msg("generatingSubtitles"),
+  };
+  activeTasks.set(cmd.tabId, task);
+  renderRunnerUi();
+  if (idleCloseTimer !== null) {
+    window.clearTimeout(idleCloseTimer);
+    idleCloseTimer = null;
+  }
+  await executeGenerationInsideTask(task, cmd);
+}
+
 async function executeTranslationInsideTask(
   task: ActiveRunnerTask,
   cmd: StartTranslationCommand,
@@ -778,6 +790,7 @@ async function executeTranslationInsideTask(
         buttonText: msg("translationDownloadAndRun"),
         onConfirm: () => {
           task.pendingConsent = undefined;
+          renderRunnerUi();
           // Runs synchronously inside this click event so Chrome grants genuine user activation.
           void executeTranslationInsideTask(
             task,

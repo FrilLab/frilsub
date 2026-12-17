@@ -72,6 +72,7 @@ import { buildFloatingPanelPayload } from "../lib/video/panel-payload";
 import {
   clearTabPanelState,
   createEmptyTabPanelState,
+  createGenerationStartingState,
   findCachedTabTranslation,
   getFloatingPanelPosition,
   getTabPanelState,
@@ -79,6 +80,7 @@ import {
   isStaleJobUpdate,
   type PanelGenerationStatus,
   type PanelTranslationStatus,
+  resolveRunnerUpdateTracks,
   saveFloatingPanelPosition,
   saveTabPanelState,
   type TabActiveJob,
@@ -754,6 +756,32 @@ async function handleRunnerMessage(
       }
     }
 
+    const {
+      recognizedTrack,
+      editedTrack,
+      effectiveOriginal,
+      selectedSourceKind,
+      selectedSourceId,
+      selectedFilename,
+      translatedTrack,
+      translationRouteKind,
+      translationFailedIds,
+    } = resolveRunnerUpdateTracks(existing, {
+      ...(message.recognizedTrack
+        ? { recognizedTrack: message.recognizedTrack }
+        : {}),
+      ...(message.translatedTrack !== undefined
+        ? { translatedTrack: message.translatedTrack }
+        : {}),
+      ...(message.translationRouteKind
+        ? { translationRouteKind: message.translationRouteKind }
+        : {}),
+      ...(message.translationFailedIds
+        ? { translationFailedIds: message.translationFailedIds }
+        : {}),
+      ...(message.filename ? { filename: message.filename } : {}),
+    });
+
     if (
       activeJob.kind === "translate" ||
       activeJob.kind === "generate-and-translate"
@@ -786,16 +814,16 @@ async function handleRunnerMessage(
           state: "error",
           ...(message.errorKey ? { errorKey: message.errorKey } : {}),
         };
-      } else if (message.translatedTrack) {
+      } else if (translatedTrack) {
         nextTrStatus = { state: "ready" };
       } else if (
         message.status === "cancelled" ||
         message.status === "completed"
       ) {
-        nextTrStatus = existing.translatedTrack
-          ? { state: "ready" }
-          : { state: "idle" };
+        nextTrStatus = { state: "idle" };
       }
+    } else if (!translatedTrack) {
+      nextTrStatus = { state: "idle" };
     }
 
     // If consent is required and the job was initiated from the floating panel,
@@ -813,26 +841,7 @@ async function handleRunnerMessage(
         .catch(() => undefined);
     }
 
-    const recognizedTrack =
-      message.recognizedTrack ?? existing.recognizedOriginalTrack;
-    const editedTrack = message.recognizedTrack
-      ? null
-      : existing.editedOriginalTrack;
-    const effectiveOriginal = editedTrack ?? recognizedTrack;
-
-    const selectedSourceKind = message.recognizedTrack
-      ? "generated"
-      : existing.selectedSourceKind;
-    const selectedSourceId = message.recognizedTrack
-      ? message.recognizedTrack.id
-      : existing.selectedSourceId;
-    const selectedFilename = message.filename ?? existing.selectedFilename;
-
     let nextCached = existing.cachedTranslations;
-    const translatedTrack =
-      message.translatedTrack !== undefined
-        ? message.translatedTrack
-        : existing.translatedTrack;
 
     // Persist completed/partial generated track and cached translations in session storage.
     if (
@@ -937,10 +946,8 @@ async function handleRunnerMessage(
       editedOriginalTrack: editedTrack,
       originalTrack: effectiveOriginal,
       translatedTrack,
-      translationRouteKind:
-        message.translationRouteKind ?? existing.translationRouteKind,
-      translationFailedIds:
-        message.translationFailedIds ?? existing.translationFailedIds,
+      translationRouteKind,
+      translationFailedIds,
       cachedTranslations: nextCached,
       detectedSourceLanguage:
         message.detectedSourceLanguage ?? existing.detectedSourceLanguage,
@@ -1836,17 +1843,13 @@ async function handle(
         updatedAt: Date.now(),
       };
 
-      const startingState: TabPanelState = {
-        ...existing,
+      const startingState = createGenerationStartingState(existing, {
         revision: rev,
         sourceLanguage: message.sourceLanguage,
         targetLanguage: message.targetLanguage,
-        activeJob: job,
-        generationStatus: { state: "extracting" },
-        translationStatus: message.withTranslation
-          ? { state: "translating" }
-          : existing.translationStatus,
-      };
+        job,
+        withTranslation: message.withTranslation,
+      });
       await persistAndPushPanelState(message.tabId, startingState);
 
       const runnerId = await ensureRunnerTab(false);

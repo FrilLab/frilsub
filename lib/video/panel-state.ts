@@ -192,6 +192,123 @@ export function isActiveJobRunning(
   );
 }
 
+/**
+ * Transitions tab panel state when starting a new generation job. Clears all
+ * source-dependent original/translated subtitle fields so translations from an
+ * earlier source can never attach to the newly generated transcript.
+ */
+export function createGenerationStartingState(
+  existing: TabPanelState,
+  params: {
+    revision: number;
+    sourceLanguage: string;
+    targetLanguage: string;
+    job: TabActiveJob;
+    withTranslation: boolean;
+  },
+): TabPanelState {
+  return {
+    ...existing,
+    revision: params.revision,
+    selectedSourceKind: null,
+    selectedSourceId: null,
+    selectedFilename: null,
+    recognizedOriginalTrack: null,
+    editedOriginalTrack: null,
+    originalTrack: null,
+    translatedTrack: null,
+    translationRouteKind: null,
+    translationFailedIds: [],
+    detectedSourceLanguage: "",
+    view: "original",
+    sourceLanguage: params.sourceLanguage,
+    targetLanguage: params.targetLanguage,
+    activeJob: params.job,
+    generationStatus: { state: "extracting" },
+    translationStatus: params.withTranslation
+      ? { state: "translating" }
+      : { state: "idle" },
+  };
+}
+
+/**
+ * Resolves original/translated track fields for an incoming runner job update.
+ * When a generation snapshot replaces the active source track without providing
+ * a translated track, clears any previous source's translation state.
+ */
+export function resolveRunnerUpdateTracks(
+  existing: TabPanelState,
+  update: {
+    recognizedTrack?: SubtitleTrack;
+    translatedTrack?: SubtitleTrack | null;
+    translationRouteKind?: "direct" | "pivot-en";
+    translationFailedIds?: readonly string[];
+    filename?: string;
+  },
+): {
+  recognizedTrack: SubtitleTrack | null;
+  editedTrack: SubtitleTrack | null;
+  effectiveOriginal: SubtitleTrack | null;
+  selectedSourceKind: TabPanelState["selectedSourceKind"];
+  selectedSourceId: string | null;
+  selectedFilename: string | null;
+  translatedTrack: SubtitleTrack | null;
+  translationRouteKind: "direct" | "pivot-en" | null;
+  translationFailedIds: readonly string[];
+} {
+  const recognizedTrack =
+    update.recognizedTrack ?? existing.recognizedOriginalTrack;
+  const editedTrack = update.recognizedTrack
+    ? null
+    : existing.editedOriginalTrack;
+  const effectiveOriginal = editedTrack ?? recognizedTrack;
+
+  const selectedSourceKind = update.recognizedTrack
+    ? "generated"
+    : existing.selectedSourceKind;
+  const selectedSourceId = update.recognizedTrack
+    ? update.recognizedTrack.id
+    : existing.selectedSourceId;
+  const selectedFilename = update.filename ?? existing.selectedFilename;
+
+  const sourceReplaced = Boolean(
+    update.recognizedTrack &&
+      existing.selectedSourceId !== null &&
+      update.recognizedTrack.id !== existing.selectedSourceId,
+  );
+
+  const translatedTrack =
+    update.translatedTrack !== undefined
+      ? update.translatedTrack
+      : sourceReplaced
+        ? null
+        : existing.translatedTrack;
+  const translationRouteKind =
+    update.translationRouteKind !== undefined
+      ? update.translationRouteKind
+      : sourceReplaced
+        ? null
+        : existing.translationRouteKind;
+  const translationFailedIds =
+    update.translationFailedIds !== undefined
+      ? update.translationFailedIds
+      : sourceReplaced
+        ? []
+        : existing.translationFailedIds;
+
+  return {
+    recognizedTrack,
+    editedTrack,
+    effectiveOriginal,
+    selectedSourceKind,
+    selectedSourceId,
+    selectedFilename,
+    translatedTrack,
+    translationRouteKind,
+    translationFailedIds,
+  };
+}
+
 function trackCharCount(track: SubtitleTrack | null): number {
   if (!track) return 0;
   const cueChars =

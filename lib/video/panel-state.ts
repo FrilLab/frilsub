@@ -26,6 +26,7 @@ export interface PanelTranslationStatus {
     | "downloading"
     | "translating"
     | "ready"
+    | "needs_consent"
     | "needs_popup"
     | "error";
   readonly progressText?: string;
@@ -38,18 +39,62 @@ export interface PanelGenerationStatus {
     | "extracting"
     | "downloading"
     | "generating"
+    | "needs_consent"
     | "error";
   readonly progressText?: string;
   readonly errorKey?: string;
+}
+
+export type ActiveJobKind = "generate" | "generate-and-translate" | "translate";
+
+export type ActiveJobStatus =
+  | "starting"
+  | "extracting"
+  | "downloading_stt"
+  | "generating"
+  | "detecting_language"
+  | "downloading_translation"
+  | "translating"
+  | "needs_stt_consent"
+  | "needs_translation_consent"
+  | "completed"
+  | "cancelled"
+  | "error";
+
+export interface TabActiveJob {
+  readonly jobId: string;
+  readonly kind: ActiveJobKind;
+  readonly tabRevision: number;
+  readonly documentId: string;
+  readonly playerId: string | null;
+  readonly sourceId: string;
+  readonly sourceLanguage: string;
+  readonly targetLanguage: string;
+  readonly status: ActiveJobStatus;
+  readonly progressText?: string;
+  readonly generatedThroughMs?: number;
+  readonly translatedThroughMs?: number;
+  readonly totalDurationMs?: number;
+  readonly errorCode?: string;
+  readonly errorKey?: string;
+  readonly pendingModelSizeBytes?: number;
+  readonly pendingRouteKind?: "direct" | "pivot-en";
+  readonly updatedAt: number;
 }
 
 export interface TabPanelState {
   readonly tabId: number;
   readonly revision: number;
   readonly pageOrigin: string;
-  readonly selectedSourceKind: "detected" | "generated" | null;
+  readonly documentId: string;
+  readonly selectedSourceKind: "detected" | "generated" | "native" | null;
   readonly selectedSourceId: string | null;
   readonly selectedFilename: string | null;
+  /** Immutable originally parsed/recognized track (never overwritten by user edits). */
+  readonly recognizedOriginalTrack: SubtitleTrack | null;
+  /** Optional user-edited derived track; null when unedited. */
+  readonly editedOriginalTrack: SubtitleTrack | null;
+  /** Effective original track (`editedOriginalTrack ?? recognizedOriginalTrack`) kept for readers. */
   readonly originalTrack: SubtitleTrack | null;
   readonly translatedTrack: SubtitleTrack | null;
   readonly translationRouteKind: "direct" | "pivot-en" | null;
@@ -68,6 +113,7 @@ export interface TabPanelState {
   readonly panelOpen: boolean;
   /** Monotonic counter incremented on explicit user close to block stale async reopens. */
   readonly panelClosedEpoch: number;
+  readonly activeJob: TabActiveJob | null;
   readonly translationStatus: PanelTranslationStatus;
   readonly generationStatus: PanelGenerationStatus;
   readonly updatedAt: number;
@@ -99,14 +145,18 @@ export function createEmptyTabPanelState(
   revision: number,
   pageOrigin: string,
   targetLanguage: string = DEFAULT_TARGET_LANGUAGE,
+  documentId = "",
 ): TabPanelState {
   return {
     tabId,
     revision,
     pageOrigin,
+    documentId,
     selectedSourceKind: null,
     selectedSourceId: null,
     selectedFilename: null,
+    recognizedOriginalTrack: null,
+    editedOriginalTrack: null,
     originalTrack: null,
     translatedTrack: null,
     translationRouteKind: null,
@@ -120,10 +170,26 @@ export function createEmptyTabPanelState(
     players: [],
     panelOpen: false,
     panelClosedEpoch: 0,
+    activeJob: null,
     translationStatus: { state: "idle" },
     generationStatus: { state: "idle" },
     updatedAt: Date.now(),
   };
+}
+
+export function isActiveJobRunning(
+  job: TabActiveJob | null | undefined,
+): boolean {
+  if (!job) return false;
+  return (
+    job.status === "starting" ||
+    job.status === "extracting" ||
+    job.status === "downloading_stt" ||
+    job.status === "generating" ||
+    job.status === "detecting_language" ||
+    job.status === "downloading_translation" ||
+    job.status === "translating"
+  );
 }
 
 function trackCharCount(track: SubtitleTrack | null): number {
@@ -147,8 +213,7 @@ export function sanitizeTrackForSession(
 
 /**
  * Computes a deterministic structural signature of a `TabPanelState` excluding
- * transient `updatedAt` timestamps and stripping raw original bytes so popup
- * writes and storage-change echoes compare identically and never trigger sync loops.
+ * transient `updatedAt` timestamps and stripping raw original bytes.
  */
 export function computeTabPanelStateSignature(state: TabPanelState): string {
   const sortedCacheEntries = Object.entries(state.cachedTranslations ?? {})
@@ -167,13 +232,25 @@ export function computeTabPanelStateSignature(state: TabPanelState): string {
       },
     ]);
 
+  const activeJobSig = state.activeJob
+    ? {
+        ...state.activeJob,
+        updatedAt: 0,
+      }
+    : null;
+
   return JSON.stringify({
     tabId: state.tabId,
     revision: state.revision,
     pageOrigin: state.pageOrigin,
+    documentId: state.documentId,
     selectedSourceKind: state.selectedSourceKind,
     selectedSourceId: state.selectedSourceId,
     selectedFilename: state.selectedFilename,
+    recognizedOriginalTrack: sanitizeTrackForSession(
+      state.recognizedOriginalTrack,
+    ),
+    editedOriginalTrack: sanitizeTrackForSession(state.editedOriginalTrack),
     originalTrack: sanitizeTrackForSession(state.originalTrack),
     translatedTrack: sanitizeTrackForSession(state.translatedTrack),
     translationRouteKind: state.translationRouteKind,
@@ -187,6 +264,7 @@ export function computeTabPanelStateSignature(state: TabPanelState): string {
     players: state.players,
     panelOpen: state.panelOpen,
     panelClosedEpoch: state.panelClosedEpoch,
+    activeJob: activeJobSig,
     translationStatus: state.translationStatus,
     generationStatus: state.generationStatus,
   });
@@ -258,6 +336,41 @@ export function upsertCachedTabTranslation(
   return Object.fromEntries(merged.slice(0, MAX_CACHED_TRANSLATIONS_PER_TAB));
 }
 
+/**
+ * Validates whether an incoming job progress/completion update is fresh for the
+ * authoritative tab state. Rejects stale revisions, superseded job IDs, or
+ * updates targeting a different player/source.
+ */
+export function isStaleJobUpdate(
+  current: TabPanelState,
+  update: {
+    readonly tabRevision: number;
+    readonly jobId: string;
+    readonly playerId?: string | null;
+  },
+): boolean {
+  if (update.tabRevision !== current.revision) return true;
+  if (!current.activeJob || current.activeJob.jobId !== update.jobId) {
+    return true;
+  }
+  if (
+    current.activeJob.status === "cancelled" ||
+    current.activeJob.status === "completed" ||
+    current.activeJob.status === "error"
+  ) {
+    return true;
+  }
+  if (
+    update.playerId !== undefined &&
+    current.selectedPlayerId !== null &&
+    update.playerId !== null &&
+    update.playerId !== current.selectedPlayerId
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export async function getTabPanelState(
   tabId: number,
 ): Promise<TabPanelState | null> {
@@ -272,32 +385,52 @@ export async function getTabPanelState(
   }
 }
 
+export interface SaveTabPanelStateResult {
+  readonly ok: boolean;
+  readonly state: TabPanelState;
+  readonly quotaFallback?: boolean;
+}
+
 export async function saveTabPanelState(
   tabId: number,
   state: TabPanelState,
-): Promise<TabPanelState> {
+): Promise<SaveTabPanelStateResult> {
+  const recognized = sanitizeTrackForSession(
+    state.recognizedOriginalTrack ?? state.originalTrack,
+  );
+  const edited = sanitizeTrackForSession(state.editedOriginalTrack);
+  const effectiveOriginal = edited ?? recognized;
+
   const sanitized: TabPanelState = {
     ...state,
-    originalTrack: sanitizeTrackForSession(state.originalTrack),
+    recognizedOriginalTrack: recognized,
+    editedOriginalTrack: edited,
+    originalTrack: effectiveOriginal,
     translatedTrack: sanitizeTrackForSession(state.translatedTrack),
     updatedAt: Date.now(),
   };
-  await enqueueStateWrite(async () => {
-    if (typeof chrome === "undefined" || !chrome.storage?.session) return;
+
+  return enqueueStateWrite(async (): Promise<SaveTabPanelStateResult> => {
+    if (typeof chrome === "undefined" || !chrome.storage?.session) {
+      return { ok: true, state: sanitized };
+    }
     try {
       await chrome.storage.session.set({ [panelStateKey(tabId)]: sanitized });
+      return { ok: true, state: sanitized };
     } catch {
-      // Quota fallback: drop cached translations before retrying.
+      // Explicit quota fallback: drop secondary caches before retrying and report clearly.
       const minimal: TabPanelState = {
         ...sanitized,
         cachedTranslations: {},
       };
-      await chrome.storage.session
-        .set({ [panelStateKey(tabId)]: minimal })
-        .catch(() => undefined);
+      try {
+        await chrome.storage.session.set({ [panelStateKey(tabId)]: minimal });
+        return { ok: true, state: minimal, quotaFallback: true };
+      } catch {
+        return { ok: false, state: sanitized };
+      }
     }
   });
-  return sanitized;
 }
 
 export async function clearTabPanelState(tabId: number): Promise<void> {

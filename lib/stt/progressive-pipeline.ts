@@ -93,6 +93,8 @@ export interface ProgressiveSubtitleJobOptions {
   readonly maxQueuedBatches?: number;
   /** Optional explicit download consent guard for translation legs. Defaults to true. */
   readonly allowTranslationDownload?: boolean;
+  /** Optional playback timestamp (ms) to prioritize upcoming chunks before earlier audio. */
+  readonly priorityStartMs?: number;
   /** Optional pre-completed chunks/cues (e.g. from session cache or partial retry). */
   readonly initialCues?: readonly TimedSubtitleCue[];
   readonly skipChunkIndices?: ReadonlySet<number>;
@@ -505,6 +507,15 @@ export async function runProgressiveSubtitleJob(
         : {}),
     };
 
+    const orderedUnits =
+      provenance === "unavailable"
+        ? finalizedUnits
+        : [...finalizedUnits].sort(
+            (a, b) =>
+              (a.startMs ?? 0) - (b.startMs ?? 0) ||
+              (a.endMs ?? 0) - (b.endMs ?? 0),
+          );
+
     let originalTrack: SubtitleTrack;
     if (provenance === "unavailable") {
       originalTrack = createUntimedSubtitleTrack({
@@ -512,11 +523,11 @@ export async function runProgressiveSubtitleJob(
         origin: "generated",
         format: "unknown",
         language: outputLanguage,
-        text: finalizedUnits.map((u) => u.text).join("\n"),
+        text: orderedUnits.map((u) => u.text).join("\n"),
         generated: meta,
       });
     } else {
-      const cues: DerivedTimedCueInput[] = finalizedUnits.map((u, idx) => ({
+      const cues: DerivedTimedCueInput[] = orderedUnits.map((u, idx) => ({
         id: u.id,
         sourceIndex: idx,
         startMs: u.startMs ?? 0,
@@ -539,7 +550,7 @@ export async function runProgressiveSubtitleJob(
           origin: "generated",
           format: "unknown",
           language: outputLanguage,
-          text: finalizedUnits.map((u) => u.text).join("\n"),
+          text: orderedUnits.map((u) => u.text).join("\n"),
           generated: { ...meta, timingProvenance: "unavailable" },
         });
       }
@@ -986,9 +997,47 @@ export async function runProgressiveSubtitleJob(
       }
     }
 
-    for (let i = 0; i < chunks.length; i += 1) {
+    // Build playback-priority chunk order: start from the chunk covering
+    // `priorityStartMs` (if provided) and process upcoming intervals first,
+    // then wrap around to earlier chunks while preserving exact timestamps.
+    let priorityChunkIdx = 0;
+    if (
+      typeof options.priorityStartMs === "number" &&
+      Number.isFinite(options.priorityStartMs) &&
+      options.priorityStartMs > audio.timelineOffsetMs &&
+      chunks.length > 1
+    ) {
+      const targetMs = options.priorityStartMs;
+      const foundIdx = chunks.findIndex((c) => {
+        const absEnd = audio.timelineOffsetMs + c.sourceEndMs;
+        return absEnd > targetMs;
+      });
+      if (foundIdx > 0) {
+        priorityChunkIdx = foundIdx;
+      }
+    }
+    const chunkOrder: number[] = [];
+    for (let i = priorityChunkIdx; i < chunks.length; i += 1) {
+      chunkOrder.push(i);
+    }
+    for (let i = 0; i < priorityChunkIdx; i += 1) {
+      chunkOrder.push(i);
+    }
+
+    let previousChunkOrderIdx: number | null = null;
+    for (const i of chunkOrder) {
       const chunk = chunks[i];
       if (!chunk) continue;
+      if (previousChunkOrderIdx !== null && i !== previousChunkOrderIdx + 1) {
+        // Flush boundary segments when wrapping around from end of audio back to chunk 0.
+        if (heldBoundary.length > 0 && !options.signal?.aborted) {
+          const toFlush = heldBoundary;
+          heldBoundary = [];
+          await commitSegments(toFlush);
+        }
+        lastFinalizedSegment = null;
+      }
+      previousChunkOrderIdx = i;
       if (options.signal?.aborted) {
         cancelled = true;
         break;

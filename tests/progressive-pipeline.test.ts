@@ -452,4 +452,76 @@ describe("Progressive subtitle generation and translation pipeline (#109)", () =
     expect(result.track.plainText).toBe("Trailing overlap speech");
     expect(result.snapshot.generatedThroughMs).toBeGreaterThan(5_000);
   });
+
+  it("prioritizes upcoming playback intervals first while preserving chronological cue ordering", async () => {
+    const processedChunkOrder: number[] = [];
+    const scope: ChromeAIGlobalScope = {
+      document: {},
+      Translator: {
+        availability: async () => "available",
+        create: async () => ({
+          translate: async (text: string) => `KO:${text}`,
+          destroy: () => undefined,
+        }),
+      },
+    };
+    const engine: LocalSttEngine = {
+      id: "test-priority:webgpu",
+      checkAvailability: async () => ({
+        engineId: "test-priority:webgpu",
+        state: "ready",
+        timingProvenance: "accurate",
+      }),
+      prepare: async () => ({
+        ok: true,
+        session: {
+          engineId: "test-priority:webgpu",
+          timingProvenance: "accurate",
+          transcribeChunk: async (input) => {
+            processedChunkOrder.push(input.chunkIndex);
+            return {
+              timingProvenance: "accurate",
+              segments: [
+                {
+                  startOffsetMs: 100,
+                  endOffsetMs: 900,
+                  text: `Chunk ${input.chunkIndex}`,
+                },
+              ],
+            };
+          },
+          destroy: () => undefined,
+        },
+      }),
+    };
+
+    const result = await runProgressiveSubtitleJob(makeLongAudio(10), {
+      mode: "generate-and-translate",
+      sourceLanguage: "en",
+      targetLanguage: "ko",
+      // makeLongAudio has timelineOffsetMs = 5_000, so 12_500 targets chunk 2+
+      priorityStartMs: 12_500,
+      engine,
+      scope,
+      chunking: { targetChunkMs: 3_500, maxChunkMs: 4_000, overlapMs: 500 },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // Chunk covering 12.5s must be processed BEFORE chunk 0.
+    expect(processedChunkOrder[0]).toBeGreaterThan(0);
+    expect(processedChunkOrder).toContain(0);
+    // Finalized tracks remain strictly sorted chronologically.
+    expect(result.track.timing).toBe("timed");
+    if (result.track.timing === "timed") {
+      for (let i = 1; i < result.track.cues.length; i += 1) {
+        const prev = result.track.cues[i - 1];
+        const curr = result.track.cues[i];
+        if (prev && curr) {
+          expect(curr.startMs).toBeGreaterThanOrEqual(prev.startMs);
+        }
+      }
+    }
+    expect(result.translatedTrack?.timing).toBe("timed");
+  });
 });

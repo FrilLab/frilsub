@@ -68,6 +68,7 @@ const UNSUPPORTED_STREAM_MIME: Readonly<Record<string, AudioContainerFormat>> =
     "video/mp2t": "unknown",
     "audio/iso.segment": "mp4",
     "video/iso.segment": "mp4",
+    "application/vnd.yt-ump": "unknown",
   };
 
 const NON_AUDIO_EXT =
@@ -314,7 +315,13 @@ export function detectAudioResource(
     lookup(MUXED_MEDIA_MIME, mime) ??
     (ext ? lookup(MUXED_MEDIA_EXT, ext) : undefined);
 
-  if ((standaloneFormat || muxedFormat) && isSegmentedMediaRequestUrl(url)) {
+  if (
+    (standaloneFormat ||
+      muxedFormat ||
+      mime === "application/octet-stream" ||
+      mime === "") &&
+    isSegmentedMediaRequestUrl(url)
+  ) {
     return {
       format: standaloneFormat ?? muxedFormat ?? "unknown",
       kind: "unsupported-stream",

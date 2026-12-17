@@ -637,5 +637,32 @@
   },
   "panelUntimedHint": {
     "message": "Timestamps are unavailable for synchronized playback."
+  },
+  "mediaSelectPlaceholder": {
+    "message": "Choose a detected media source…"
+  },
+  "panelHintDetectionOff": {
+    "message": "Turn ON detection in FrilSub to find subtitles."
+  },
+  "panelHintCanGenerate": {
+    "message": "Open FrilSub to generate subtitles for this video."
+  },
+  "panelHintUnsupportedStream": {
+    "message": "No captions detected; this stream is unsupported for local generation."
+  },
+  "panelHintNoSubtitles": {
+    "message": "No subtitles detected yet. Play the video with captions enabled."
+  },
+  "panelConsentNeeded": {
+    "message": "Confirm local model download in the FrilSub tab."
+  },
+  "runnerActiveSubtitle": {
+    "message": "Processing local subtitles in the background. You can return to your video tab."
+  },
+  "runnerIdleSubtitle": {
+    "message": "No active local subtitle tasks."
+  },
+  "translationUnsupportedBrowser": {
+    "message": "Local Chrome translation is not supported in this browser."
   }
 }

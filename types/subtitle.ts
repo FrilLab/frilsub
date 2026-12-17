@@ -27,6 +27,13 @@ export interface SubtitleEntry {
   contentType: string;
   detectedAt: number;
   pageOrigin?: string;
+  /** Optional video player / document association from page discovery. */
+  playerId?: string;
+  documentId?: string;
+  language?: string;
+  sourceKind?: "network" | "track-element" | "performance" | "native-track";
+  /** Present only for in-memory native HTMLVideoElement textTracks with no external URL. */
+  nativeTrack?: SubtitleTrack;
   excluded?: true;
 }
 
@@ -98,10 +105,106 @@ export type ExtensionMessage =
       revision: number;
     }
   | {
-      type: "SYNC_TAB_PANEL_STATE";
+      type: "REGISTER_DISCOVERED_PAGE_MEDIA";
       tabId: number;
       revision: number;
-      state: Record<string, unknown>;
+      documentId: string;
+      players: readonly Record<string, unknown>[];
+      trackElements: readonly {
+        playerId: string;
+        src: string;
+        label: string;
+        srclang: string;
+        isDefault: boolean;
+      }[];
+      nativeTracks: readonly {
+        id: string;
+        playerId: string;
+        documentId: string;
+        label: string;
+        language: string;
+        cues: readonly { startMs: number; endMs: number; text: string }[];
+      }[];
+      directVideoMedia: readonly { playerId: string; url: string }[];
+      resourceUrls: readonly string[];
+    }
+  | {
+      type: "SELECT_SUBTITLE_SOURCE";
+      tabId: number;
+      revision: number;
+      sourceKind: "detected" | "generated" | "native";
+      sourceId: string;
+      filename: string;
+      recognizedTrack: SubtitleTrack;
+      editedTrack?: SubtitleTrack | null;
+      detectedSourceLanguage?: string;
+      playerId?: string | null;
+    }
+  | {
+      type: "CLEAR_SUBTITLE_SELECTION";
+      tabId: number;
+      revision: number;
+    }
+  | {
+      type: "UPDATE_SUBTITLE_EDIT";
+      tabId: number;
+      revision: number;
+      sourceId: string;
+      editedTrack: SubtitleTrack | null;
+    }
+  | {
+      type: "SET_TAB_LANGUAGES";
+      tabId: number;
+      revision: number;
+      sourceLanguage: string;
+      targetLanguage: string;
+    }
+  | {
+      type: "SET_TAB_VIEW";
+      tabId: number;
+      revision: number;
+      view: "original" | "translated";
+    }
+  | {
+      type: "SELECT_TAB_PLAYER";
+      tabId: number;
+      revision: number;
+      playerId: string | null;
+      players?: readonly Record<string, unknown>[];
+    }
+  | {
+      type: "SET_PANEL_VISIBILITY";
+      tabId: number;
+      revision: number;
+      open: boolean;
+      playerId?: string | null;
+      players?: readonly Record<string, unknown>[];
+    }
+  | {
+      type: "START_TAB_GENERATION";
+      tabId: number;
+      revision: number;
+      resourceId: string;
+      sourceLanguage: string;
+      targetLanguage: string;
+      withTranslation: boolean;
+      allowSttModelDownload?: boolean;
+      allowTranslationDownload?: boolean;
+      priorityStartMs?: number;
+      playerId?: string | null;
+    }
+  | {
+      type: "START_TAB_TRANSLATION";
+      tabId: number;
+      revision: number;
+      allowTranslationDownload?: boolean;
+      focusRunnerForConsent?: boolean;
+    }
+  | {
+      type: "CANCEL_TAB_JOB";
+      tabId: number;
+      revision?: number;
+      jobId?: string;
     }
   | { type: "STOP_DETECTION"; tabId: number }
   | {
@@ -113,6 +216,47 @@ export type ExtensionMessage =
   | { type: "FINISH_ACTIVATION"; tabId: number; id: string }
   | { type: "CANCEL_ACTIVATION"; tabId: number; id: string };
 
+export type RunnerRuntimeMessage =
+  | { type: "RUNNER_READY" }
+  | {
+      type: "RUNNER_JOB_UPDATE";
+      tabId: number;
+      tabRevision: number;
+      jobId: string;
+      playerId?: string | null;
+      status:
+        | "extracting"
+        | "downloading_stt"
+        | "generating"
+        | "detecting_language"
+        | "downloading_translation"
+        | "translating"
+        | "needs_stt_consent"
+        | "needs_translation_consent"
+        | "completed"
+        | "cancelled"
+        | "error";
+      progressText?: string;
+      generatedThroughMs?: number;
+      translatedThroughMs?: number;
+      totalDurationMs?: number;
+      detectedSourceLanguage?: string;
+      filename?: string;
+      recognizedTrack?: SubtitleTrack;
+      translatedTrack?: SubtitleTrack | null;
+      intermediateEnglishTrack?: SubtitleTrack | null;
+      translationRouteKind?: "direct" | "pivot-en";
+      translationFailedIds?: readonly string[];
+      cacheIdentity?: GeneratedCacheIdentityPayload;
+      completedChunkIndices?: readonly number[];
+      failedChunkIndices?: readonly number[];
+      isPartial?: boolean;
+      pendingModelSizeBytes?: number;
+      pendingRouteKind?: "direct" | "pivot-en";
+      errorCode?: string;
+      errorKey?: string;
+    };
+
 export type PanelRuntimeMessage =
   | { type: "PANEL_SET_VIEW"; view: "original" | "translated" }
   | {
@@ -122,6 +266,7 @@ export type PanelRuntimeMessage =
     }
   | { type: "PANEL_SELECT_PLAYER"; playerId: string }
   | { type: "PANEL_REQUEST_TRANSLATE" }
+  | { type: "PANEL_CANCEL_JOB" }
   | { type: "PANEL_CLOSED_BY_USER" }
   | { type: "PANEL_VIDEO_REPLACED" }
   | {

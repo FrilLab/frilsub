@@ -101,6 +101,15 @@ describe("audio resource discovery (#71)", () => {
     );
     expect(dash?.kind).toBe("unsupported-stream");
 
+    const ytUmp = detectAudioResource(
+      "https://rr1---sn.googlevideo.com/videoplayback?expire=1770000000&id=abc&ump=1",
+      "application/vnd.yt-ump",
+    );
+    expect(ytUmp).toMatchObject({
+      kind: "unsupported-stream",
+      unsupportedReason: "segmented_stream",
+    });
+
     const oversized = detectAudioResource(
       "https://cdn.example.com/vod/huge.mp4",
       "video/mp4",
@@ -356,5 +365,37 @@ describe("authorized audio fetcher and offline extractor (#71)", () => {
         { adapter: failingAdapter },
       ),
     ).rejects.toThrow("audioUnsupportedCodec");
+  });
+
+  it("rejects incomplete HTTP 206 responses and truncated audio bodies before decoding", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(new Uint8Array(128), {
+          status: 206,
+          headers: { "content-type": "audio/mpeg" },
+        }),
+      ),
+    );
+    await expect(
+      fetchAudioResource("https://cdn.example.com/media/partial.mp3"),
+    ).rejects.toThrow("audioUnsupportedStream");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(new Uint8Array(64), {
+          status: 200,
+          headers: {
+            "content-type": "audio/mpeg",
+            "content-length": "512",
+          },
+        }),
+      ),
+    );
+    await expect(
+      fetchAudioResource("https://cdn.example.com/media/truncated.mp3"),
+    ).rejects.toThrow("audioUnsupportedStream");
+    vi.unstubAllGlobals();
   });
 });

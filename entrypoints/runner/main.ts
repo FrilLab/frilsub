@@ -13,6 +13,11 @@ import {
   releaseExtractedAudio,
 } from "../../lib/audio/extractor";
 import { fetchAudioResource } from "../../lib/audio/fetcher";
+import {
+  createPcmWindowedAudioSource,
+  createWavWindowedAudioSource,
+  type WindowedAudioSource,
+} from "../../lib/audio/windowed-decoder";
 import { getDefaultLocalSttEngine } from "../../lib/stt/engine";
 import {
   computeAudioFingerprint,
@@ -24,7 +29,7 @@ import {
 import { WHISPER_AUTO_LANGUAGE } from "../../lib/stt/languages";
 import {
   type ProgressiveJobSnapshot,
-  runProgressiveSubtitleJob,
+  runProgressiveWindowedSubtitleJob,
 } from "../../lib/stt/progressive-pipeline";
 import { WHISPER_BASE_Q8_REVISION } from "../../lib/stt/whisper-model";
 import type { AudioEntry, ExtractedAudioSource } from "../../types/audio";
@@ -57,6 +62,7 @@ type StartTranslationCommand = {
   detectedSourceLanguage: string;
   targetLanguage: string;
   allowTranslationDownload: boolean;
+  priorityStartMs?: number;
 };
 
 type CancelJobCommand = {
@@ -65,10 +71,17 @@ type CancelJobCommand = {
   jobId?: string;
 };
 
+type PlayheadSeekCommand = {
+  type: "RUNNER_PLAYHEAD_SEEK";
+  tabId: number;
+  timeMs: number;
+};
+
 type RunnerCommand =
   | StartGenerationCommand
   | StartTranslationCommand
   | CancelJobCommand
+  | PlayheadSeekCommand
   | { type: "RUNNER_PING" };
 
 interface ActiveRunnerTask {
@@ -91,7 +104,20 @@ interface ActiveRunnerTask {
 }
 
 const activeTasks = new Map<number, ActiveRunnerTask>();
+const livePlayheadByTab = new Map<number, number>();
 let idleCloseTimer: number | null = null;
+
+/**
+ * Enforces one active heavy AI workload at a time across tabs by default so
+ * concurrent Whisper/Translator sessions cannot exhaust browser RAM/GPU.
+ */
+function cancelOtherHeavyTasks(targetTabId: number) {
+  for (const [tabId, task] of Array.from(activeTasks.entries())) {
+    if (tabId !== targetTabId) {
+      cancelTask(tabId, task.jobId);
+    }
+  }
+}
 
 const msg = (key: string, sub?: string) =>
   chrome.i18n.getMessage(key, sub) || key;
@@ -125,7 +151,13 @@ function scheduleIdleCloseCheck() {
   if (activeTasks.size > 0) return;
   idleCloseTimer = window.setTimeout(() => {
     if (activeTasks.size === 0) {
-      window.close();
+      // Ask background to close ONLY the unlisted runner tab after verifying it
+      // is not the user's video tab or the last tab in a browser window.
+      void chrome.runtime
+        .sendMessage({
+          type: "RUNNER_IDLE_CLOSE",
+        } satisfies RunnerRuntimeMessage)
+        .catch(() => undefined);
     }
   }, 4_000);
 }
@@ -244,11 +276,14 @@ async function executeGenerationInsideTask(
 ) {
   const { controller } = task;
   let extracted: ExtractedAudioSource | null = null;
+  let windowedSource: WindowedAudioSource | null = null;
   const isCurrent = () =>
     activeTasks.get(cmd.tabId)?.jobId === cmd.jobId &&
     !controller.signal.aborted;
 
   const finishCleanup = () => {
+    windowedSource?.releaseAll();
+    windowedSource = null;
     releaseExtractedAudio(extracted);
     extracted = null;
     if (activeTasks.get(cmd.tabId)?.jobId === cmd.jobId) {
@@ -331,7 +366,11 @@ async function executeGenerationInsideTask(
         onStateChange: (nextCap) => {
           if (!isCurrent()) return;
           if (nextCap.state === "downloading") {
-            const progressText = `${msg("aiState_downloading")} ${Math.round((nextCap.progress ?? 0) * 100)}%`;
+            const downloadPercent = Math.max(
+              0,
+              Math.min(100, Math.round((nextCap.progress ?? 0) * 100)),
+            );
+            const progressText = `${msg("aiState_downloading")} · ${downloadPercent}%`;
             task.statusText = progressText;
             renderRunnerUi();
             sendUpdate({
@@ -341,6 +380,7 @@ async function executeGenerationInsideTask(
               playerId: cmd.playerId,
               status: "downloading_stt",
               progressText,
+              downloadPercent,
             });
           }
         },
@@ -376,26 +416,50 @@ async function executeGenerationInsideTask(
       progressText: msg("audioStage_fetching"),
     });
 
-    const fetched = await fetchAudioResource(
-      cmd.resource.url,
-      controller.signal,
-    );
-    if (!isCurrent()) return;
+    let fetched: Awaited<ReturnType<typeof fetchAudioResource>> | null =
+      await fetchAudioResource(cmd.resource.url, controller.signal);
+    if (!isCurrent()) {
+      fetched = null;
+      return;
+    }
 
-    extracted = await extractAudioFromBuffer(
+    const baseAudioMeta = {
+      id: cmd.resource.id,
+      sourceType: "detected-resource" as const,
+      name: cmd.resource.name,
+      format: cmd.resource.format,
+      kind: cmd.resource.kind,
+      ...(cmd.resource.pageOrigin
+        ? { pageOrigin: cmd.resource.pageOrigin }
+        : {}),
+      timelineOffsetMs: cmd.resource.timelineOffsetMs ?? 0,
+    };
+
+    // Format-aware bounded decoding: RIFF/WAVE PCM-16 decodes strictly one 25s
+    // window at a time without allocating a full-duration decoded PCM buffer.
+    const wavWindowed = createWavWindowedAudioSource(
       fetched.buffer,
-      {
-        id: cmd.resource.id,
-        sourceType: "detected-resource",
-        name: cmd.resource.name,
-        format: cmd.resource.format,
-        kind: cmd.resource.kind,
-        ...(cmd.resource.pageOrigin
-          ? { pageOrigin: cmd.resource.pageOrigin }
+      baseAudioMeta,
+    );
+    let fingerprint: string | null = null;
+    if (wavWindowed) {
+      windowedSource = wavWindowed;
+      const probe = await wavWindowed.readProbeSamples(10);
+      fingerprint = computeAudioFingerprint({
+        sourceType: wavWindowed.meta.sourceType,
+        format: wavWindowed.meta.format,
+        timelineOffsetMs: wavWindowed.meta.timelineOffsetMs,
+        ...(wavWindowed.meta.pageOrigin
+          ? { pageOrigin: wavWindowed.meta.pageOrigin }
           : {}),
-        timelineOffsetMs: cmd.resource.timelineOffsetMs,
-      },
-      {
+        samples: probe,
+        sampleRate: wavWindowed.meta.sampleRate,
+        durationMs: wavWindowed.meta.durationMs,
+        byteLength: wavWindowed.meta.byteLength,
+      });
+      probe.fill(0);
+    } else {
+      extracted = await extractAudioFromBuffer(fetched.buffer, baseAudioMeta, {
         signal: controller.signal,
         onStage: (stage) => {
           if (!isCurrent()) return;
@@ -411,24 +475,29 @@ async function executeGenerationInsideTask(
             progressText,
           });
         },
-      },
-    );
+      });
+      // Immediately release compressed download buffer once decoded into mono PCM.
+      fetched = null;
+      if (!isCurrent()) return;
+      fingerprint = computeAudioFingerprint(extracted);
+      windowedSource = createPcmWindowedAudioSource(extracted);
+    }
     if (!isCurrent()) return;
 
-    const fingerprint = computeAudioFingerprint(extracted);
+    const sourceMeta = windowedSource.meta;
     const cachedMatch = fingerprint
       ? findMatchingGeneratedCache(cmd.existingGeneratedRecords, {
-          sourceType: extracted.sourceType,
-          pageOrigin: extracted.pageOrigin,
+          sourceType: sourceMeta.sourceType,
+          pageOrigin: sourceMeta.pageOrigin,
           audioFingerprint: fingerprint,
-          durationMs: extracted.durationMs,
-          timelineOffsetMs: extracted.timelineOffsetMs,
+          durationMs: sourceMeta.durationMs,
+          timelineOffsetMs: sourceMeta.timelineOffsetMs,
           modelRevision: WHISPER_BASE_Q8_REVISION,
           requestedLanguage: sttLang,
         })
       : null;
 
-    const generatedFilename = `${extracted.name}.vtt`;
+    const generatedFilename = `${sourceMeta.name}.vtt`;
 
     // Warm session cache hit: skip STT completely and translate only if requested.
     if (cachedMatch && cachedMatch.status !== "partial") {
@@ -461,13 +530,16 @@ async function executeGenerationInsideTask(
                 translatedTrack: cachedTr.translatedTrack,
                 translationRouteKind: cachedTr.routeKind,
                 translationFailedIds: cachedTr.failedIds,
+                translationStage: "completed",
               }
-            : {}),
+            : { translationStage: "idle" }),
         });
         finishCleanup();
         return;
       }
       // Translate the cached transcript without re-running Whisper STT.
+      windowedSource.releaseAll();
+      windowedSource = null;
       releaseExtractedAudio(extracted);
       extracted = null;
       await executeTranslationInsideTask(
@@ -483,6 +555,9 @@ async function executeGenerationInsideTask(
           detectedSourceLanguage: detectedLang,
           targetLanguage: cmd.targetLanguage,
           allowTranslationDownload: cmd.allowTranslationDownload,
+          ...(cmd.priorityStartMs !== undefined
+            ? { priorityStartMs: cmd.priorityStartMs }
+            : {}),
         },
         {
           recognizedTrackOverride: cachedMatch.recognizedTrack,
@@ -516,9 +591,32 @@ async function executeGenerationInsideTask(
           )
         : undefined;
 
+    let lastSnapSentAt = 0;
+    let lastReportedTrStage = "";
     const pushProgressiveSnap = (snap: ProgressiveJobSnapshot) => {
       if (!isCurrent()) return;
-      const genText = `${msg("generatingSubtitles")} ${formatDuration(snap.generatedThroughMs)} / ${formatDuration(snap.totalDurationMs)}`;
+      const nowMs = Date.now();
+      const stageChanged = snap.translationStage !== lastReportedTrStage;
+      const hasFirstCue =
+        snap.completedOriginalCues === 1 || snap.completedTranslatedCues === 1;
+      const isFinalPhase =
+        snap.phase === "completed" ||
+        snap.phase === "cancelled" ||
+        snap.phase === "failed";
+      // Throttle routine snapshots to avoid IPC/storage storms while always
+      // delivering first cues, stage transitions, and final states immediately.
+      if (
+        !isFinalPhase &&
+        !stageChanged &&
+        !hasFirstCue &&
+        nowMs - lastSnapSentAt < 250
+      ) {
+        return;
+      }
+      lastSnapSentAt = nowMs;
+      lastReportedTrStage = snap.translationStage;
+
+      const genText = `${msg("generatingSubtitles")} · ${formatDuration(snap.completedAudioDurationMs)} / ${formatDuration(snap.totalDurationMs)}`;
       const progressText =
         snap.mode === "generate-and-translate" &&
         snap.completedTranslatedCues > 0
@@ -526,6 +624,12 @@ async function executeGenerationInsideTask(
           : genText;
       task.statusText = progressText;
       renderRunnerUi();
+      const trErrorKey =
+        snap.translationStage === "unsupported"
+          ? "translationUnsupportedBrowser"
+          : snap.translationStage === "failed"
+            ? "translationRouteUnavailable"
+            : undefined;
       sendUpdate({
         tabId: cmd.tabId,
         tabRevision: cmd.tabRevision,
@@ -535,7 +639,14 @@ async function executeGenerationInsideTask(
         progressText,
         generatedThroughMs: snap.generatedThroughMs,
         translatedThroughMs: snap.translatedThroughMs,
+        completedDurationMs: snap.completedAudioDurationMs,
         totalDurationMs: snap.totalDurationMs,
+        completedUnits: snap.completedChunks,
+        totalUnits: snap.totalChunks,
+        failedUnits: snap.failedSttChunkIndices.length,
+        hasGaps:
+          snap.completedChunks < snap.totalChunks ||
+          snap.failedSttChunkIndices.length > 0,
         filename: generatedFilename,
         ...(snap.outputLanguage
           ? { detectedSourceLanguage: snap.outputLanguage }
@@ -545,11 +656,17 @@ async function executeGenerationInsideTask(
           ? { translatedTrack: snap.translatedTrack }
           : {}),
         ...(snap.routeKind ? { translationRouteKind: snap.routeKind } : {}),
+        ...(snap.pendingTranslationPlan?.kind === "direct" ||
+        snap.pendingTranslationPlan?.kind === "pivot-en"
+          ? { pendingRouteKind: snap.pendingTranslationPlan.kind }
+          : {}),
+        translationStage: snap.translationStage,
+        ...(trErrorKey ? { translationErrorKey: trErrorKey } : {}),
         translationFailedIds: snap.failedTranslationCueIds,
       });
     };
 
-    const result = await runProgressiveSubtitleJob(extracted, {
+    const result = await runProgressiveWindowedSubtitleJob(windowedSource, {
       jobId: cmd.jobId,
       mode: cmd.withTranslation ? "generate-and-translate" : "generate-only",
       sourceLanguage: sttLang,
@@ -558,6 +675,8 @@ async function executeGenerationInsideTask(
       ...(cmd.priorityStartMs !== undefined
         ? { priorityStartMs: cmd.priorityStartMs }
         : {}),
+      getPriorityStartMs: () =>
+        livePlayheadByTab.get(cmd.tabId) ?? cmd.priorityStartMs,
       ...(resumePartial && resumePartial.recognizedTrack.timing === "timed"
         ? {
             initialCues: resumePartial.recognizedTrack.cues,
@@ -597,18 +716,27 @@ async function executeGenerationInsideTask(
 
     const cacheIdentity: GeneratedCacheIdentity | undefined = fingerprint
       ? {
-          sourceType: extracted.sourceType,
-          ...(extracted.pageOrigin ? { pageOrigin: extracted.pageOrigin } : {}),
-          sourceAudioId: extracted.id,
+          sourceType: sourceMeta.sourceType,
+          ...(sourceMeta.pageOrigin
+            ? { pageOrigin: sourceMeta.pageOrigin }
+            : {}),
+          sourceAudioId: sourceMeta.id,
           audioFingerprint: fingerprint,
-          timelineOffsetMs: extracted.timelineOffsetMs,
-          durationMs: extracted.durationMs,
+          timelineOffsetMs: sourceMeta.timelineOffsetMs,
+          durationMs: sourceMeta.durationMs,
           engineId: result.track.generated?.engineId ?? "whisper-base-q8",
           modelRevision: WHISPER_BASE_Q8_REVISION,
           requestedLanguage: result.requestedLanguage,
           outputLanguage: result.outputLanguage,
         }
       : undefined;
+
+    const finalTrErrorKey =
+      result.translationStage === "unsupported"
+        ? "translationUnsupportedBrowser"
+        : result.translationStage === "failed"
+          ? "translationRouteUnavailable"
+          : undefined;
 
     sendUpdate({
       tabId: cmd.tabId,
@@ -626,10 +754,21 @@ async function executeGenerationInsideTask(
         ? { intermediateEnglishTrack: result.intermediateEnglishTrack }
         : {}),
       ...(result.routeKind ? { translationRouteKind: result.routeKind } : {}),
+      ...(result.pendingTranslationPlan?.kind === "direct" ||
+      result.pendingTranslationPlan?.kind === "pivot-en"
+        ? { pendingRouteKind: result.pendingTranslationPlan.kind }
+        : {}),
+      translationStage: result.translationStage,
+      ...(finalTrErrorKey ? { translationErrorKey: finalTrErrorKey } : {}),
       translationFailedIds: result.failedTranslationCueIds,
       generatedThroughMs: result.snapshot.generatedThroughMs,
       translatedThroughMs: result.snapshot.translatedThroughMs,
+      completedDurationMs: result.snapshot.completedAudioDurationMs,
       totalDurationMs: result.snapshot.totalDurationMs,
+      completedUnits: result.snapshot.completedChunks,
+      totalUnits: result.snapshot.totalChunks,
+      failedUnits: result.failedSttChunkIndices.length,
+      hasGaps: result.isPartial,
       ...(cacheIdentity ? { cacheIdentity } : {}),
       completedChunkIndices: result.completedChunkIndices,
       failedChunkIndices: result.failedSttChunkIndices,
@@ -653,6 +792,7 @@ async function executeGenerationInsideTask(
 }
 
 async function runGenerationTask(cmd: StartGenerationCommand) {
+  cancelOtherHeavyTasks(cmd.tabId);
   cancelTask(cmd.tabId);
   const controller = new AbortController();
   const task: ActiveRunnerTask = {
@@ -837,13 +977,22 @@ async function executeTranslationInsideTask(
         signal: controller.signal,
         routePlan: plan,
         allowDownload: cmd.allowTranslationDownload,
+        ...(cmd.priorityStartMs !== undefined
+          ? { priorityStartMs: cmd.priorityStartMs }
+          : {}),
+        getPriorityStartMs: () =>
+          livePlayheadByTab.get(cmd.tabId) ?? cmd.priorityStartMs,
+        batchSize: 6,
+        throttleMs: 220,
         onStateChange: (status) => {
           if (!isCurrent()) return;
           if (status.state === "downloading") {
-            const pct =
+            const downloadPercent =
               status.progress !== undefined
-                ? ` ${Math.round(status.progress * 100)}%`
-                : "";
+                ? Math.max(0, Math.min(100, Math.round(status.progress * 100)))
+                : undefined;
+            const pct =
+              downloadPercent !== undefined ? ` · ${downloadPercent}%` : "";
             const progressText = `${msg("aiState_downloading")}${pct}`;
             task.statusText = progressText;
             renderRunnerUi();
@@ -855,12 +1004,20 @@ async function executeTranslationInsideTask(
               status: "downloading_translation",
               detectedSourceLanguage: resolvedSource,
               progressText,
+              ...(downloadPercent !== undefined ? { downloadPercent } : {}),
             });
           }
         },
-        onProgress: (done, total) => {
+        onIncrementalBatch: (batch) => {
           if (!isCurrent()) return;
-          const progressText = `${msg("translatingSubtitles")} ${done}/${total}`;
+          const pct =
+            batch.total > 0
+              ? Math.min(
+                  batch.hasGaps ? 99 : 100,
+                  Math.round((batch.completed / batch.total) * 100),
+                )
+              : 0;
+          const progressText = `${msg("translatingSubtitles")} · ${batch.completed}/${batch.total} · ${pct}%`;
           task.statusText = progressText;
           renderRunnerUi();
           sendUpdate({
@@ -871,6 +1028,16 @@ async function executeTranslationInsideTask(
             status: "translating",
             detectedSourceLanguage: resolvedSource,
             progressText,
+            completedUnits: batch.completed,
+            totalUnits: batch.total,
+            failedUnits: batch.failedCount,
+            completedDurationMs: batch.translatedDurationMs,
+            totalDurationMs: batch.totalDurationMs,
+            hasGaps: batch.hasGaps,
+            translationRouteKind: batch.routeKind,
+            ...(batch.deltas.length > 0
+              ? { translatedCueDeltas: batch.deltas }
+              : {}),
           });
         },
       },
@@ -878,6 +1045,8 @@ async function executeTranslationInsideTask(
 
     if (!isCurrent()) return;
 
+    const totalCues =
+      cmd.sourceTrack.timing === "timed" ? cmd.sourceTrack.cues.length : 1;
     sendUpdate({
       tabId: cmd.tabId,
       tabRevision: cmd.tabRevision,
@@ -895,6 +1064,15 @@ async function executeTranslationInsideTask(
         : {}),
       translationRouteKind: result.routeKind,
       translationFailedIds: result.failedIds,
+      translationStage: result.cancelled
+        ? "cancelled"
+        : result.failedIds.length > 0
+          ? "partially_completed"
+          : "completed",
+      completedUnits: Math.max(0, totalCues - result.failedIds.length),
+      totalUnits: totalCues,
+      failedUnits: result.failedIds.length,
+      hasGaps: result.cancelled || result.failedIds.length > 0,
     });
     finishCleanup();
   } catch (error) {
@@ -915,6 +1093,7 @@ async function executeTranslationInsideTask(
 }
 
 async function runTranslationTask(cmd: StartTranslationCommand) {
+  cancelOtherHeavyTasks(cmd.tabId);
   cancelTask(cmd.tabId);
   const controller = new AbortController();
   const task: ActiveRunnerTask = {
@@ -961,6 +1140,11 @@ chrome.runtime.onMessage.addListener(
     }
     if (cmd.type === "RUNNER_CANCEL_JOB") {
       cancelTask(cmd.tabId, cmd.jobId);
+      sendResponse({ ok: true });
+      return;
+    }
+    if (cmd.type === "RUNNER_PLAYHEAD_SEEK") {
+      livePlayheadByTab.set(cmd.tabId, cmd.timeMs);
       sendResponse({ ok: true });
       return;
     }

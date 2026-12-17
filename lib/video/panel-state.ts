@@ -17,6 +17,42 @@ export type SubtitleViewMode = "original" | "translated";
 export interface FloatingPanelPosition {
   readonly xRatio: number;
   readonly yRatio: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly fontSize?: number;
+}
+
+export const DEFAULT_PANEL_WIDTH = 420;
+export const MIN_PANEL_WIDTH = 280;
+export const MAX_PANEL_WIDTH = 760;
+export const MIN_PANEL_HEIGHT = 92;
+export const MAX_PANEL_HEIGHT = 420;
+export const DEFAULT_PANEL_FONT_SIZE = 16;
+export const MIN_PANEL_FONT_SIZE = 12;
+export const MAX_PANEL_FONT_SIZE = 28;
+
+export type JobStage =
+  | "idle"
+  | "preparing"
+  | "download_required"
+  | "downloading"
+  | "processing"
+  | "partially_completed"
+  | "completed"
+  | "cancelled"
+  | "unsupported"
+  | "failed";
+
+export interface StructuredProgress {
+  readonly stage: JobStage;
+  readonly completedUnits?: number;
+  readonly totalUnits?: number;
+  readonly completedDurationMs?: number;
+  readonly totalDurationMs?: number;
+  readonly failedUnits?: number;
+  /** 0–100 integer when determinate, null when indeterminate. Never 100 while gaps or failures remain. */
+  readonly percent: number | null;
+  readonly downloadPercent?: number;
 }
 
 export interface PanelTranslationStatus {
@@ -31,6 +67,7 @@ export interface PanelTranslationStatus {
     | "error";
   readonly progressText?: string;
   readonly errorKey?: string;
+  readonly progress?: StructuredProgress;
 }
 
 export interface PanelGenerationStatus {
@@ -43,6 +80,51 @@ export interface PanelGenerationStatus {
     | "error";
   readonly progressText?: string;
   readonly errorKey?: string;
+  readonly progress?: StructuredProgress;
+}
+
+/**
+ * Computes a truthful progress percentage (0–100) from genuinely completed
+ * units or durations. Returns `null` when total is unknown (indeterminate), and
+ * caps at 99% whenever failed units or uncompleted gaps remain.
+ */
+export function computeProgressPercent(params: {
+  readonly completedUnits?: number | undefined;
+  readonly totalUnits?: number | undefined;
+  readonly completedDurationMs?: number | undefined;
+  readonly totalDurationMs?: number | undefined;
+  readonly failedUnits?: number | undefined;
+  readonly hasGaps?: boolean | undefined;
+}): number | null {
+  let rawRatio: number | null = null;
+  if (
+    typeof params.totalUnits === "number" &&
+    Number.isFinite(params.totalUnits) &&
+    params.totalUnits > 0 &&
+    typeof params.completedUnits === "number" &&
+    Number.isFinite(params.completedUnits)
+  ) {
+    rawRatio = Math.max(
+      0,
+      Math.min(1, params.completedUnits / params.totalUnits),
+    );
+  } else if (
+    typeof params.totalDurationMs === "number" &&
+    Number.isFinite(params.totalDurationMs) &&
+    params.totalDurationMs > 0 &&
+    typeof params.completedDurationMs === "number" &&
+    Number.isFinite(params.completedDurationMs)
+  ) {
+    rawRatio = Math.max(
+      0,
+      Math.min(1, params.completedDurationMs / params.totalDurationMs),
+    );
+  }
+  if (rawRatio === null) return null;
+  const pct = Math.round(rawRatio * 100);
+  const incomplete = (params.failedUnits ?? 0) > 0 || Boolean(params.hasGaps);
+  if (incomplete && pct >= 100) return 99;
+  return Math.max(0, Math.min(100, pct));
 }
 
 export type ActiveJobKind = "generate" | "generate-and-translate" | "translate";
@@ -108,6 +190,8 @@ export interface TabPanelState {
   /** Detected or known source language hint when `sourceLanguage === ""`. */
   readonly detectedSourceLanguage: string;
   readonly targetLanguage: string;
+  /** True when the user explicitly chose `targetLanguage` for the current track. */
+  readonly targetLanguageManual?: boolean;
   readonly selectedPlayerId: string | null;
   readonly players: readonly VideoPlayer[];
   readonly panelOpen: boolean;
@@ -122,6 +206,8 @@ export interface TabPanelState {
 export const DEFAULT_FLOATING_PANEL_POSITION: FloatingPanelPosition = {
   xRatio: 0.5,
   yRatio: 0.86,
+  width: DEFAULT_PANEL_WIDTH,
+  fontSize: DEFAULT_PANEL_FONT_SIZE,
 };
 
 const PANEL_POSITION_KEY = "floatingPanelPosition";
@@ -130,6 +216,7 @@ const MAX_CACHED_TRANSLATIONS_PER_TAB = 12;
 export const panelStateKey = (tabId: number) => `panelState:${tabId}`;
 
 let stateWriteQueue: Promise<void> = Promise.resolve();
+const lastWrittenSignatureByTab = new Map<number, string>();
 
 function enqueueStateWrite<T>(work: () => Promise<T>): Promise<T> {
   const next = stateWriteQueue.then(work);
@@ -166,6 +253,7 @@ export function createEmptyTabPanelState(
     sourceLanguage: "",
     detectedSourceLanguage: "",
     targetLanguage,
+    targetLanguageManual: false,
     selectedPlayerId: null,
     players: [],
     panelOpen: false,
@@ -190,6 +278,79 @@ export function isActiveJobRunning(
     job.status === "downloading_translation" ||
     job.status === "translating"
   );
+}
+
+/**
+ * Applies incremental cue text deltas onto an existing (or newly seeded)
+ * translated `SubtitleTrack` without requiring the runner to serialize and send
+ * the entire accumulated subtitle track on every progress batch.
+ */
+export function applyTranslatedCueDeltas(params: {
+  readonly existingTranslated: SubtitleTrack | null;
+  readonly sourceTrack: SubtitleTrack | null;
+  readonly deltas: readonly { id: string; text: string }[];
+  readonly targetLanguage: string;
+  readonly sourceLanguage: string;
+  readonly routeKind: "direct" | "pivot-en";
+}): SubtitleTrack | null {
+  const {
+    existingTranslated,
+    sourceTrack,
+    deltas,
+    targetLanguage,
+    sourceLanguage,
+    routeKind,
+  } = params;
+  if (!sourceTrack || deltas.length === 0) return existingTranslated;
+  const deltaMap = new Map<string, string>();
+  for (const d of deltas) {
+    deltaMap.set(d.id, d.text);
+  }
+
+  if (sourceTrack.timing === "untimed") {
+    const text = deltaMap.get("text") ?? existingTranslated?.plainText ?? "";
+    return {
+      ...sourceTrack,
+      id: `${sourceTrack.id}:translated:${targetLanguage}`,
+      origin: "translated",
+      sourceTrackId: sourceTrack.id,
+      language: targetLanguage,
+      sourceLanguage,
+      translationRoute: routeKind,
+      timing: "untimed",
+      plainText: text,
+    };
+  }
+
+  const prevById = new Map<string, string>();
+  if (
+    existingTranslated &&
+    existingTranslated.timing === "timed" &&
+    existingTranslated.sourceTrackId === sourceTrack.id
+  ) {
+    for (const cue of existingTranslated.cues) {
+      if (cue.text) prevById.set(cue.id, cue.text);
+    }
+  }
+  const mergedCues = sourceTrack.cues.map((cue) => {
+    const text = deltaMap.get(cue.id) ?? prevById.get(cue.id) ?? "";
+    return { ...cue, text };
+  });
+  return {
+    ...sourceTrack,
+    id: `${sourceTrack.id}:translated:${targetLanguage}`,
+    origin: "translated",
+    sourceTrackId: sourceTrack.id,
+    language: targetLanguage,
+    sourceLanguage,
+    translationRoute: routeKind,
+    timing: "timed",
+    cues: mergedCues,
+    plainText: mergedCues
+      .map((c) => c.text)
+      .filter(Boolean)
+      .join("\n"),
+  };
 }
 
 /**
@@ -377,6 +538,7 @@ export function computeTabPanelStateSignature(state: TabPanelState): string {
     sourceLanguage: state.sourceLanguage,
     detectedSourceLanguage: state.detectedSourceLanguage,
     targetLanguage: state.targetLanguage,
+    targetLanguageManual: Boolean(state.targetLanguageManual),
     selectedPlayerId: state.selectedPlayerId,
     players: state.players,
     panelOpen: state.panelOpen,
@@ -391,14 +553,31 @@ export function translationCacheKey(
   sourceId: string,
   sourceRevision: string,
   targetLanguage: string,
+  sourceLanguage?: string,
+  sessionIdentity?: string,
 ): string {
   const normTarget =
     normalizeTranslationLanguageTag(targetLanguage) ?? targetLanguage.trim();
-  return `${sourceId}|${sourceRevision}|${normTarget}`;
+  const normSource = sourceLanguage?.trim()
+    ? (normalizeTranslationLanguageTag(sourceLanguage) ?? sourceLanguage.trim())
+    : "";
+  const sessionPart = sessionIdentity?.trim() ?? "";
+  return `${sessionPart}|${sourceId}|${sourceRevision}|${normSource}|${normTarget}`;
+}
+
+export function mediaSessionIdentityForState(
+  state: Partial<
+    Pick<TabPanelState, "documentId" | "selectedPlayerId" | "pageOrigin">
+  >,
+): string {
+  return `${state.pageOrigin ?? ""}:${state.documentId ?? ""}:${state.selectedPlayerId ?? ""}`;
 }
 
 export function findCachedTabTranslation(
-  state: Pick<TabPanelState, "cachedTranslations">,
+  state: Pick<TabPanelState, "cachedTranslations"> &
+    Partial<
+      Pick<TabPanelState, "documentId" | "selectedPlayerId" | "pageOrigin">
+    >,
   sourceId: string | null,
   activeSourceTrack: SubtitleTrack | null,
   targetLanguage: string,
@@ -406,20 +585,64 @@ export function findCachedTabTranslation(
 ): CachedTranslationPayload | null {
   if (!sourceId || !activeSourceTrack) return null;
   const revision = computeTrackContentRevision(activeSourceTrack);
-  const key = translationCacheKey(sourceId, revision, targetLanguage);
-  const entry = state.cachedTranslations[key];
-  if (!entry) return null;
   const reqSource = (
     effectiveSourceLanguage ||
     activeSourceTrack.language ||
     ""
   ).trim();
-  if (reqSource) {
-    const normReq = normalizeTranslationLanguageTag(reqSource) ?? reqSource;
+  const normReq = reqSource
+    ? (normalizeTranslationLanguageTag(reqSource) ?? reqSource)
+    : "";
+  const sessionId = mediaSessionIdentityForState(state);
+
+  // Prefer exact key matching session identity + resolved source language.
+  const exactKey = translationCacheKey(
+    sourceId,
+    revision,
+    targetLanguage,
+    normReq,
+    sessionId,
+  );
+  let entry = state.cachedTranslations[exactKey];
+  if (!entry) {
+    // Fallback lookup across entries matching sourceId + revision + target + source
+    // (supports cache hits when sourceLanguage was previously inferred or callers omit session metadata).
+    const normTarget =
+      normalizeTranslationLanguageTag(targetLanguage) ?? targetLanguage.trim();
+    entry = Object.entries(state.cachedTranslations).find(([k, v]) => {
+      if (v.sourceTrackRevision !== revision) return false;
+      const vTarget =
+        normalizeTranslationLanguageTag(v.targetLanguage) ??
+        v.targetLanguage.trim();
+      if (vTarget !== normTarget) return false;
+      if (
+        !k.includes(`|${sourceId}|${revision}|`) &&
+        !k.startsWith(`${sourceId}|${revision}|`)
+      ) {
+        return false;
+      }
+      if (
+        sessionId !== "::" &&
+        k.split("|").length >= 5 &&
+        !k.startsWith(`${sessionId}|`)
+      ) {
+        return false;
+      }
+      if (normReq) {
+        const vSource =
+          normalizeTranslationLanguageTag(v.sourceLanguage) ??
+          v.sourceLanguage.trim();
+        if (vSource && vSource !== normReq) return false;
+      }
+      return true;
+    })?.[1];
+  }
+  if (!entry) return null;
+  if (normReq) {
     const normEntry =
       normalizeTranslationLanguageTag(entry.sourceLanguage) ??
       entry.sourceLanguage.trim();
-    if (normReq !== normEntry) return null;
+    if (normEntry && normReq !== normEntry) return null;
   }
   return entry;
 }
@@ -429,17 +652,29 @@ export function upsertCachedTabTranslation(
   sourceId: string,
   activeSourceTrack: SubtitleTrack,
   entry: CachedTranslationPayload,
+  sessionIdentity?: string,
 ): Readonly<Record<string, CachedTranslationPayload>> {
   const sanitizedTrack = sanitizeTrackForSession(entry.translatedTrack);
   if (!sanitizedTrack) return existing;
   const revision = computeTrackContentRevision(activeSourceTrack);
-  const key = translationCacheKey(sourceId, revision, entry.targetLanguage);
+  const normSource = entry.sourceLanguage.trim()
+    ? (normalizeTranslationLanguageTag(entry.sourceLanguage) ??
+      entry.sourceLanguage.trim())
+    : "";
+  const normTarget =
+    normalizeTranslationLanguageTag(entry.targetLanguage) ??
+    entry.targetLanguage;
+  const key = translationCacheKey(
+    sourceId,
+    revision,
+    normTarget,
+    normSource,
+    sessionIdentity,
+  );
   const cleanEntry: CachedTranslationPayload = {
     sourceTrackRevision: revision,
-    sourceLanguage: entry.sourceLanguage,
-    targetLanguage:
-      normalizeTranslationLanguageTag(entry.targetLanguage) ??
-      entry.targetLanguage,
+    sourceLanguage: normSource || entry.sourceLanguage,
+    targetLanguage: normTarget,
     routeKind: entry.routeKind,
     status: entry.status,
     coveredThroughMs: entry.coveredThroughMs,
@@ -488,6 +723,21 @@ export function isStaleJobUpdate(
   return false;
 }
 
+export function hydrateTabPanelState(
+  raw: TabPanelState | null | undefined,
+): TabPanelState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const hydratedOriginal =
+    raw.originalTrack ??
+    raw.editedOriginalTrack ??
+    raw.recognizedOriginalTrack ??
+    null;
+  if (hydratedOriginal !== raw.originalTrack) {
+    return { ...raw, originalTrack: hydratedOriginal };
+  }
+  return raw;
+}
+
 export async function getTabPanelState(
   tabId: number,
 ): Promise<TabPanelState | null> {
@@ -495,8 +745,7 @@ export async function getTabPanelState(
     if (typeof chrome === "undefined" || !chrome.storage?.session) return null;
     const key = panelStateKey(tabId);
     const data = await chrome.storage.session.get(key);
-    const value = data[key];
-    return value && typeof value === "object" ? (value as TabPanelState) : null;
+    return hydrateTabPanelState(data[key] as TabPanelState | undefined);
   } catch {
     return null;
   }
@@ -506,6 +755,7 @@ export interface SaveTabPanelStateResult {
   readonly ok: boolean;
   readonly state: TabPanelState;
   readonly quotaFallback?: boolean;
+  readonly skippedUnchanged?: boolean;
 }
 
 export async function saveTabPanelState(
@@ -527,12 +777,26 @@ export async function saveTabPanelState(
     updatedAt: Date.now(),
   };
 
+  // Deduplicate `originalTrack` on disk (it is always `editedOriginalTrack ?? recognizedOriginalTrack`)
+  // so session storage writes stay ~33-50% smaller for long subtitle tracks.
+  const storageRecord: TabPanelState = {
+    ...sanitized,
+    originalTrack: null,
+  };
+  const signature = computeTabPanelStateSignature(sanitized);
+
   return enqueueStateWrite(async (): Promise<SaveTabPanelStateResult> => {
     if (typeof chrome === "undefined" || !chrome.storage?.session) {
       return { ok: true, state: sanitized };
     }
+    if (lastWrittenSignatureByTab.get(tabId) === signature) {
+      return { ok: true, state: sanitized, skippedUnchanged: true };
+    }
     try {
-      await chrome.storage.session.set({ [panelStateKey(tabId)]: sanitized });
+      await chrome.storage.session.set({
+        [panelStateKey(tabId)]: storageRecord,
+      });
+      lastWrittenSignatureByTab.set(tabId, signature);
       return { ok: true, state: sanitized };
     } catch {
       // Explicit quota fallback: drop secondary caches before retrying and report clearly.
@@ -540,8 +804,18 @@ export async function saveTabPanelState(
         ...sanitized,
         cachedTranslations: {},
       };
+      const minimalStorage: TabPanelState = {
+        ...minimal,
+        originalTrack: null,
+      };
       try {
-        await chrome.storage.session.set({ [panelStateKey(tabId)]: minimal });
+        await chrome.storage.session.set({
+          [panelStateKey(tabId)]: minimalStorage,
+        });
+        lastWrittenSignatureByTab.set(
+          tabId,
+          computeTabPanelStateSignature(minimal),
+        );
         return { ok: true, state: minimal, quotaFallback: true };
       } catch {
         return { ok: false, state: sanitized };
@@ -551,10 +825,74 @@ export async function saveTabPanelState(
 }
 
 export async function clearTabPanelState(tabId: number): Promise<void> {
+  lastWrittenSignatureByTab.delete(tabId);
   await enqueueStateWrite(async () => {
     if (typeof chrome === "undefined" || !chrome.storage?.session) return;
     await chrome.storage.session.remove(panelStateKey(tabId));
   });
+}
+
+export function resetTabPanelStateWriteCache(): void {
+  lastWrittenSignatureByTab.clear();
+}
+
+export function clampPanelDimensions(params: {
+  readonly width?: number | undefined;
+  readonly height?: number | undefined;
+  readonly viewportWidth?: number | undefined;
+  readonly viewportHeight?: number | undefined;
+  readonly margin?: number | undefined;
+}): { readonly width: number; readonly height?: number } {
+  const margin = params.margin ?? 8;
+  const maxW =
+    typeof params.viewportWidth === "number" &&
+    Number.isFinite(params.viewportWidth) &&
+    params.viewportWidth > 0
+      ? Math.max(
+          MIN_PANEL_WIDTH,
+          Math.min(
+            MAX_PANEL_WIDTH,
+            Math.floor(params.viewportWidth - margin * 2),
+          ),
+        )
+      : MAX_PANEL_WIDTH;
+  const rawW =
+    typeof params.width === "number" && Number.isFinite(params.width)
+      ? Math.round(params.width)
+      : DEFAULT_PANEL_WIDTH;
+  const width = Math.min(maxW, Math.max(MIN_PANEL_WIDTH, rawW));
+
+  if (
+    typeof params.height === "number" &&
+    Number.isFinite(params.height) &&
+    params.height > 0
+  ) {
+    const maxH =
+      typeof params.viewportHeight === "number" &&
+      Number.isFinite(params.viewportHeight) &&
+      params.viewportHeight > 0
+        ? Math.max(
+            MIN_PANEL_HEIGHT,
+            Math.min(MAX_PANEL_HEIGHT, Math.floor(params.viewportHeight * 0.6)),
+          )
+        : MAX_PANEL_HEIGHT;
+    const height = Math.min(
+      maxH,
+      Math.max(MIN_PANEL_HEIGHT, Math.round(params.height)),
+    );
+    return { width, height };
+  }
+  return { width };
+}
+
+export function clampPanelFontSize(fontSize: number | undefined): number {
+  if (typeof fontSize !== "number" || !Number.isFinite(fontSize)) {
+    return DEFAULT_PANEL_FONT_SIZE;
+  }
+  return Math.min(
+    MAX_PANEL_FONT_SIZE,
+    Math.max(MIN_PANEL_FONT_SIZE, Math.round(fontSize)),
+  );
 }
 
 export function clampPanelPosition(
@@ -568,7 +906,18 @@ export function clampPanelPosition(
     typeof pos?.yRatio === "number" && Number.isFinite(pos.yRatio)
       ? Math.min(1, Math.max(0, pos.yRatio))
       : DEFAULT_FLOATING_PANEL_POSITION.yRatio;
-  return { xRatio, yRatio };
+  const dims = clampPanelDimensions({
+    width: pos?.width,
+    height: pos?.height,
+  });
+  const fontSize = clampPanelFontSize(pos?.fontSize);
+  return {
+    xRatio,
+    yRatio,
+    width: dims.width,
+    ...(dims.height !== undefined ? { height: dims.height } : {}),
+    fontSize,
+  };
 }
 
 export async function getFloatingPanelPosition(): Promise<FloatingPanelPosition> {

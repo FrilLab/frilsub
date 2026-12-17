@@ -664,5 +664,20 @@
   },
   "translationUnsupportedBrowser": {
     "message": "이 브라우저에서는 로컬 Chrome 번역을 지원하지 않습니다."
+  },
+  "panelResizeHandle": {
+    "message": "자막 패널 크기 조절"
+  },
+  "fontSize": {
+    "message": "글자 크기"
+  },
+  "decreaseFontSize": {
+    "message": "글자 크기 줄이기"
+  },
+  "increaseFontSize": {
+    "message": "글자 크기 키우기"
+  },
+  "retry": {
+    "message": "다시 시도"
   }
 }

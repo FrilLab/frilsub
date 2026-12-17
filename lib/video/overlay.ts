@@ -26,6 +26,7 @@ export type PanelEmptyHintKind =
 
 export interface FloatingPanelLabels {
   readonly dragHandle: string;
+  readonly resizeHandle: string;
   readonly originalTab: string;
   readonly translationTab: string;
   readonly languageSettings: string;
@@ -36,6 +37,9 @@ export interface FloatingPanelLabels {
   readonly sourceLanguage: string;
   readonly targetLanguage: string;
   readonly autoLanguage: string;
+  readonly fontSize: string;
+  readonly decreaseFontSize: string;
+  readonly increaseFontSize: string;
   readonly videoPlayer: string;
   readonly hintDetectionOff: string;
   readonly hintCanGenerate: string;
@@ -275,6 +279,14 @@ export function mountFloatingSubtitlePanel(
   const MARGIN = 8;
   const KEYBOARD_STEP = 16;
   const KEYBOARD_STEP_LARGE = 48;
+  const MIN_W = 280;
+  const MAX_W = 760;
+  const DEFAULT_W = 420;
+  const MIN_H = 92;
+  const MAX_H = 420;
+  const MIN_FONT = 12;
+  const MAX_FONT = 28;
+  const DEFAULT_FONT = 16;
 
   let payload: FloatingPanelPayload = initialPayload;
   let popoverOpen = false;
@@ -287,6 +299,25 @@ export function mountFloatingSubtitlePanel(
   const nativeCueMap = new Map<string, VTTCue>();
   let posXRatio = Math.min(1, Math.max(0, payload.position.xRatio));
   let posYRatio = Math.min(1, Math.max(0, payload.position.yRatio));
+  let panelWidth =
+    typeof payload.position.width === "number" &&
+    Number.isFinite(payload.position.width)
+      ? Math.min(MAX_W, Math.max(MIN_W, Math.round(payload.position.width)))
+      : DEFAULT_W;
+  let panelHeight: number | undefined =
+    typeof payload.position.height === "number" &&
+    Number.isFinite(payload.position.height) &&
+    payload.position.height > 0
+      ? Math.min(MAX_H, Math.max(MIN_H, Math.round(payload.position.height)))
+      : undefined;
+  let panelFontSize =
+    typeof payload.position.fontSize === "number" &&
+    Number.isFinite(payload.position.fontSize)
+      ? Math.min(
+          MAX_FONT,
+          Math.max(MIN_FONT, Math.round(payload.position.fontSize)),
+        )
+      : DEFAULT_FONT;
   let destroyed = false;
 
   // Performance caches: avoid redundant DOM mutations & full-array scans per frame.
@@ -364,8 +395,7 @@ export function mountFloatingSubtitlePanel(
       pointer-events: auto;
       position: fixed;
       min-width: 280px;
-      max-width: min(560px, calc(100vw - 16px));
-      width: max-content;
+      max-width: min(760px, calc(100vw - 16px));
       background: rgba(23, 23, 23, 0.92);
       color: #f5f5f5;
       border: 1px solid rgba(255, 255, 255, 0.14);
@@ -379,6 +409,7 @@ export function mountFloatingSubtitlePanel(
       touch-action: none;
       font-size: 13px;
       line-height: 1.4;
+      overflow: hidden;
     }
     @media (prefers-color-scheme: light) {
       .panel {
@@ -419,7 +450,7 @@ export function mountFloatingSubtitlePanel(
       background: rgba(128, 128, 128, 0.18);
       color: inherit;
     }
-    .drag-handle:focus-visible, .tab:focus-visible, .icon-btn:focus-visible, select:focus-visible {
+    .drag-handle:focus-visible, .tab:focus-visible, .icon-btn:focus-visible, .resize-handle:focus-visible, .step-btn:focus-visible, select:focus-visible {
       outline: 2px solid #1186ce;
       outline-offset: 1px;
     }
@@ -447,14 +478,14 @@ export function mountFloatingSubtitlePanel(
       }
     }
     .tab[aria-selected="true"] {
-      color: #f5f5f5;
-      background: rgba(17, 134, 206, 0.24);
-      box-shadow: inset 0 -2px 0 #1186ce;
+      color: #38a3e6;
+      font-weight: 600;
+      background: transparent;
     }
     @media (prefers-color-scheme: light) {
       .tab[aria-selected="true"] {
-        color: #171717;
-        background: rgba(17, 134, 206, 0.12);
+        color: #1186ce;
+        background: transparent;
       }
     }
     .tab:disabled {
@@ -481,16 +512,48 @@ export function mountFloatingSubtitlePanel(
       padding: 0;
     }
     .icon-btn[aria-expanded="true"], .icon-btn[data-active="true"] {
-      color: #1186ce;
-      background: rgba(17, 134, 206, 0.16);
+      color: #38a3e6;
+      background: transparent;
+    }
+    @media (prefers-color-scheme: light) {
+      .icon-btn[aria-expanded="true"], .icon-btn[data-active="true"] {
+        color: #1186ce;
+      }
     }
     .icon-btn:disabled {
       opacity: 0.4;
       cursor: not-allowed;
     }
+    .progress-track {
+      display: none;
+      height: 2px;
+      width: 100%;
+      background: rgba(128, 128, 128, 0.22);
+      overflow: hidden;
+      flex: 0 0 auto;
+    }
+    .progress-track.active {
+      display: block;
+    }
+    .progress-fill {
+      height: 100%;
+      background: #1186ce;
+      transition: width 0.16s ease;
+    }
+    .progress-fill.indeterminate {
+      width: 38%;
+      animation: panel-slide 1.1s ease-in-out infinite;
+    }
+    @keyframes panel-slide {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(300%); }
+    }
     .body {
-      padding: 10px 14px;
+      position: relative;
+      padding: 10px 16px 12px;
       min-height: 48px;
+      flex: 1 1 auto;
+      overflow-y: auto;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -500,12 +563,63 @@ export function mountFloatingSubtitlePanel(
     }
     .subtitle-text {
       margin: 0;
+      width: 100%;
       font-size: 16px;
       font-weight: 500;
       line-height: 1.45;
       white-space: pre-wrap;
+      overflow-wrap: break-word;
       word-break: break-word;
       user-select: text;
+    }
+    .resize-handle {
+      position: absolute;
+      right: 2px;
+      bottom: 2px;
+      width: 16px;
+      height: 16px;
+      border: 0;
+      padding: 0;
+      background: transparent;
+      color: rgba(163, 163, 163, 0.65);
+      cursor: nwse-resize;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 3px;
+    }
+    .resize-handle:hover {
+      color: #38a3e6;
+    }
+    .stepper {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .step-btn {
+      border: 1px solid rgba(128, 128, 128, 0.35);
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .step-btn:hover:not(:disabled) {
+      border-color: #1186ce;
+      color: #38a3e6;
+    }
+    .step-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    .step-val {
+      min-width: 34px;
+      text-align: center;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
     }
     .subtitle-status {
       margin: 0;
@@ -687,6 +801,24 @@ export function mountFloatingSubtitlePanel(
   tgtSelect.id = "frilsub-panel-tgt";
   tgtField.append(tgtLabel, tgtSelect);
 
+  const fontField = document.createElement("div");
+  fontField.className = "field";
+  const fontLabel = document.createElement("label");
+  const fontStepper = document.createElement("div");
+  fontStepper.className = "stepper";
+  const fontDecBtn = document.createElement("button");
+  fontDecBtn.type = "button";
+  fontDecBtn.className = "step-btn";
+  fontDecBtn.textContent = "A-";
+  const fontValEl = document.createElement("span");
+  fontValEl.className = "step-val";
+  const fontIncBtn = document.createElement("button");
+  fontIncBtn.type = "button";
+  fontIncBtn.className = "step-btn";
+  fontIncBtn.textContent = "A+";
+  fontStepper.append(fontDecBtn, fontValEl, fontIncBtn);
+  fontField.append(fontLabel, fontStepper);
+
   const playerField = document.createElement("div");
   playerField.className = "field";
   const playerLabel = document.createElement("label");
@@ -695,7 +827,16 @@ export function mountFloatingSubtitlePanel(
   playerSelect.id = "frilsub-panel-player";
   playerField.append(playerLabel, playerSelect);
 
-  popover.append(srcField, tgtField, playerField);
+  popover.append(srcField, tgtField, fontField, playerField);
+
+  const progressTrack = document.createElement("div");
+  progressTrack.className = "progress-track";
+  progressTrack.setAttribute("role", "progressbar");
+  progressTrack.setAttribute("aria-valuemin", "0");
+  progressTrack.setAttribute("aria-valuemax", "100");
+  const progressFill = document.createElement("div");
+  progressFill.className = "progress-fill";
+  progressTrack.append(progressFill);
 
   const body = document.createElement("div");
   body.className = "body";
@@ -704,9 +845,13 @@ export function mountFloatingSubtitlePanel(
   const statusEl = document.createElement("p");
   statusEl.className = "subtitle-status";
   statusEl.setAttribute("role", "status");
-  body.append(subtitleTextEl, statusEl);
+  const resizeHandle = document.createElement("button");
+  resizeHandle.type = "button";
+  resizeHandle.className = "resize-handle";
+  resizeHandle.append(createSvg(["M21 15 15 21", "M21 9 9 21"], 11));
+  body.append(subtitleTextEl, statusEl, resizeHandle);
 
-  panel.append(bar, popover, body);
+  panel.append(bar, progressTrack, popover, body);
   shadow.append(panel);
 
   const stopBubble = (event: Event) => {
@@ -773,7 +918,7 @@ export function mountFloatingSubtitlePanel(
     return document.documentElement;
   };
 
-  const applyPosition = () => {
+  const getViewportDims = () => {
     const container = getMountContainer();
     const vw =
       container === document.documentElement
@@ -783,9 +928,40 @@ export function mountFloatingSubtitlePanel(
       container === document.documentElement
         ? window.innerHeight || document.documentElement.clientHeight || 480
         : (container as HTMLElement).clientHeight || window.innerHeight;
+    return { vw, vh };
+  };
+
+  const applyDimensions = () => {
+    const { vw, vh } = getViewportDims();
+    const maxAllowedW = Math.max(
+      MIN_W,
+      Math.min(MAX_W, Math.floor(vw - MARGIN * 2)),
+    );
+    panelWidth = Math.min(maxAllowedW, Math.max(MIN_W, panelWidth));
+    panel.style.width = `${panelWidth}px`;
+    if (panelHeight !== undefined) {
+      const maxAllowedH = Math.max(
+        MIN_H,
+        Math.min(MAX_H, Math.floor(vh * 0.6)),
+      );
+      panelHeight = Math.min(maxAllowedH, Math.max(MIN_H, panelHeight));
+      panel.style.height = `${panelHeight}px`;
+    } else {
+      panel.style.height = "";
+    }
+    panelFontSize = Math.min(MAX_FONT, Math.max(MIN_FONT, panelFontSize));
+    subtitleTextEl.style.fontSize = `${panelFontSize}px`;
+    fontValEl.textContent = `${panelFontSize}px`;
+    fontDecBtn.disabled = panelFontSize <= MIN_FONT;
+    fontIncBtn.disabled = panelFontSize >= MAX_FONT;
+  };
+
+  const applyPosition = () => {
+    applyDimensions();
+    const { vw, vh } = getViewportDims();
     const rect = panel.getBoundingClientRect();
-    const pw = rect.width || 300;
-    const ph = rect.height || 88;
+    const pw = rect.width || panelWidth;
+    const ph = rect.height || panelHeight || 88;
     const maxLeft = Math.max(MARGIN, vw - pw - MARGIN);
     const maxTop = Math.max(MARGIN, vh - ph - MARGIN);
     const left = Math.round(MARGIN + posXRatio * Math.max(0, maxLeft - MARGIN));
@@ -798,7 +974,13 @@ export function mountFloatingSubtitlePanel(
     void chrome.runtime
       .sendMessage({
         type: "PANEL_SET_POSITION",
-        position: { xRatio: posXRatio, yRatio: posYRatio },
+        position: {
+          xRatio: posXRatio,
+          yRatio: posYRatio,
+          width: panelWidth,
+          ...(panelHeight !== undefined ? { height: panelHeight } : {}),
+          fontSize: panelFontSize,
+        },
       })
       .catch(() => undefined);
   };
@@ -883,6 +1065,92 @@ export function mountFloatingSubtitlePanel(
       applyPosition();
       persistPosition();
     }
+  });
+
+  // User-controlled width/height resizing via corner handle (pointer + keyboard).
+  let resizing = false;
+  let resizeStartX = 0;
+  let resizeStartY = 0;
+  let resizeInitW = DEFAULT_W;
+  let resizeInitH = MIN_H;
+  resizeHandle.addEventListener("pointerdown", (event: PointerEvent) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const rect = panel.getBoundingClientRect();
+    resizing = true;
+    resizeStartX = event.clientX;
+    resizeStartY = event.clientY;
+    resizeInitW = rect.width || panelWidth;
+    resizeInitH = rect.height || panelHeight || MIN_H;
+    try {
+      resizeHandle.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignore synthetic events without pointer capture.
+    }
+  });
+  resizeHandle.addEventListener("pointermove", (event: PointerEvent) => {
+    if (!resizing) return;
+    const dx = event.clientX - resizeStartX;
+    const dy = event.clientY - resizeStartY;
+    panelWidth = Math.round(resizeInitW + dx);
+    panelHeight = Math.round(resizeInitH + dy);
+    applyPosition();
+  });
+  const endResize = (event: PointerEvent) => {
+    if (!resizing) return;
+    resizing = false;
+    try {
+      resizeHandle.releasePointerCapture(event.pointerId);
+    } catch {
+      // Ignore.
+    }
+    persistPosition();
+  };
+  resizeHandle.addEventListener("pointerup", endResize);
+  resizeHandle.addEventListener("pointercancel", endResize);
+  resizeHandle.addEventListener("keydown", (event: KeyboardEvent) => {
+    const stepW = event.shiftKey ? 48 : 20;
+    const stepH = event.shiftKey ? 48 : 16;
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      panelWidth += stepW;
+      applyPosition();
+      persistPosition();
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      panelWidth -= stepW;
+      applyPosition();
+      persistPosition();
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      const rect = panel.getBoundingClientRect();
+      panelHeight = Math.round((panelHeight ?? rect.height ?? MIN_H) + stepH);
+      applyPosition();
+      persistPosition();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      const rect = panel.getBoundingClientRect();
+      panelHeight = Math.round((panelHeight ?? rect.height ?? MIN_H) - stepH);
+      applyPosition();
+      persistPosition();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      panelWidth = DEFAULT_W;
+      panelHeight = undefined;
+      applyPosition();
+      persistPosition();
+    }
+  });
+
+  fontDecBtn.addEventListener("click", () => {
+    panelFontSize = Math.max(MIN_FONT, panelFontSize - 2);
+    applyPosition();
+    persistPosition();
+  });
+  fontIncBtn.addEventListener("click", () => {
+    panelFontSize = Math.min(MAX_FONT, panelFontSize + 2);
+    applyPosition();
+    persistPosition();
   });
 
   const clearNativeTrack = () => {
@@ -1124,13 +1392,25 @@ export function mountFloatingSubtitlePanel(
     }
   };
 
+  const onVideoSeeked = () => {
+    onVideoSyncEvent();
+    if (boundVideo && Number.isFinite(boundVideo.currentTime)) {
+      void chrome.runtime
+        .sendMessage({
+          type: "PANEL_PLAYHEAD_SEEK",
+          timeMs: Math.max(0, Math.round(boundVideo.currentTime * 1000)),
+        })
+        .catch(() => undefined);
+    }
+  };
+
   const detachVideo = () => {
     stopRaf();
     clearNativeTrack();
     if (!boundVideo) return;
     boundVideo.removeEventListener("timeupdate", onVideoSyncEvent);
     boundVideo.removeEventListener("seeking", onVideoSyncEvent);
-    boundVideo.removeEventListener("seeked", onVideoSyncEvent);
+    boundVideo.removeEventListener("seeked", onVideoSeeked);
     boundVideo.removeEventListener("play", onVideoSyncEvent);
     boundVideo.removeEventListener("pause", onVideoSyncEvent);
     boundVideo.removeEventListener("ratechange", onVideoSyncEvent);
@@ -1184,7 +1464,7 @@ export function mountFloatingSubtitlePanel(
     boundVideoSrc = boundVideo.currentSrc || boundVideo.src || "";
     boundVideo.addEventListener("timeupdate", onVideoSyncEvent);
     boundVideo.addEventListener("seeking", onVideoSyncEvent);
-    boundVideo.addEventListener("seeked", onVideoSyncEvent);
+    boundVideo.addEventListener("seeked", onVideoSeeked);
     boundVideo.addEventListener("play", onVideoSyncEvent);
     boundVideo.addEventListener("pause", onVideoSyncEvent);
     boundVideo.addEventListener("ratechange", onVideoSyncEvent);
@@ -1221,6 +1501,41 @@ export function mountFloatingSubtitlePanel(
     const { labels } = payload;
     dragHandle.title = labels.dragHandle;
     dragHandle.setAttribute("aria-label", labels.dragHandle);
+    resizeHandle.title = labels.resizeHandle;
+    resizeHandle.setAttribute("aria-label", labels.resizeHandle);
+    fontLabel.textContent = labels.fontSize;
+    fontDecBtn.title = labels.decreaseFontSize;
+    fontDecBtn.setAttribute("aria-label", labels.decreaseFontSize);
+    fontIncBtn.title = labels.increaseFontSize;
+    fontIncBtn.setAttribute("aria-label", labels.increaseFontSize);
+
+    const activeGenRunning =
+      payload.generationStatus.state === "extracting" ||
+      payload.generationStatus.state === "downloading" ||
+      payload.generationStatus.state === "generating";
+    const activeTrRunning =
+      payload.translationStatus.state === "detecting" ||
+      payload.translationStatus.state === "downloading" ||
+      payload.translationStatus.state === "translating";
+    const activeProg = activeGenRunning
+      ? payload.generationStatus.progress
+      : activeTrRunning
+        ? payload.translationStatus.progress
+        : undefined;
+    const showProgressBar = activeGenRunning || activeTrRunning;
+    progressTrack.classList.toggle("active", showProgressBar);
+    if (showProgressBar) {
+      const pct = activeProg?.percent;
+      if (typeof pct === "number" && Number.isFinite(pct)) {
+        progressFill.classList.remove("indeterminate");
+        progressFill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+        progressTrack.setAttribute("aria-valuenow", String(pct));
+      } else {
+        progressFill.classList.add("indeterminate");
+        progressFill.style.width = "";
+        progressTrack.removeAttribute("aria-valuenow");
+      }
+    }
     originalTab.textContent = labels.originalTab;
     originalTab.setAttribute(
       "aria-selected",
@@ -1248,7 +1563,6 @@ export function mountFloatingSubtitlePanel(
     );
     translateBtn.disabled = !isTranslating && !payload.hasOriginalTrack;
     translateBtn.setAttribute("data-active", String(isTranslating));
-    translateIcon.classList.toggle("spinning", isTranslating);
 
     closeBtn.title = labels.close;
     closeBtn.setAttribute("aria-label", labels.close);
@@ -1338,6 +1652,7 @@ export function mountFloatingSubtitlePanel(
         type: "PANEL_SET_LANGUAGES",
         sourceLanguage: nextSource,
         targetLanguage: payload.targetLanguage,
+        targetManual: false,
       })
       .catch(() => undefined);
   });
@@ -1351,6 +1666,7 @@ export function mountFloatingSubtitlePanel(
         type: "PANEL_SET_LANGUAGES",
         sourceLanguage: payload.sourceLanguage,
         targetLanguage: nextTarget,
+        targetManual: true,
       })
       .catch(() => undefined);
   });

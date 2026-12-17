@@ -664,5 +664,20 @@
   },
   "translationUnsupportedBrowser": {
     "message": "Local Chrome translation is not supported in this browser."
+  },
+  "panelResizeHandle": {
+    "message": "Resize subtitle panel"
+  },
+  "fontSize": {
+    "message": "Text size"
+  },
+  "decreaseFontSize": {
+    "message": "Decrease text size"
+  },
+  "increaseFontSize": {
+    "message": "Increase text size"
+  },
+  "retry": {
+    "message": "Retry"
   }
 }

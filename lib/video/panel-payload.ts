@@ -24,6 +24,7 @@ function i18n(key: string, fallback: string): string {
 export function buildFloatingPanelLabels(): FloatingPanelLabels {
   return {
     dragHandle: i18n("panelDragHandle", "Move subtitle panel"),
+    resizeHandle: i18n("panelResizeHandle", "Resize subtitle panel"),
     originalTab: i18n("viewOriginal", "Original"),
     translationTab: i18n("viewTranslated", "Translation"),
     languageSettings: i18n("languageSettings", "Language settings"),
@@ -34,6 +35,9 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     sourceLanguage: i18n("sourceLanguage", "Source"),
     targetLanguage: i18n("targetLanguage", "Target"),
     autoLanguage: i18n("languageAuto", "Auto"),
+    fontSize: i18n("fontSize", "Text size"),
+    decreaseFontSize: i18n("decreaseFontSize", "Decrease text size"),
+    increaseFontSize: i18n("increaseFontSize", "Increase text size"),
     videoPlayer: i18n("videoPlayer", "Video"),
     hintDetectionOff: i18n(
       "panelHintDetectionOff",

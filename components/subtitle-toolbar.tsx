@@ -16,7 +16,6 @@ import type { SubtitleViewMode } from "../lib/video/panel-state";
 import type { VideoPlayer } from "../lib/video/players";
 import type { SubtitleExportFormat } from "../types/subtitle";
 import { Button } from "./ui/button";
-import { Spinner } from "./ui/spinner";
 
 const message = (key: string, substitution?: string) =>
   chrome.i18n.getMessage(key, substitution);
@@ -311,13 +310,6 @@ export function SubtitleToolbar({
               </button>
             );
           })}
-        </div>
-      )}
-
-      {translating && (
-        <div className="inline-status" role="status">
-          <Spinner />
-          <span>{message("translatingSubtitles")}</span>
         </div>
       )}
     </div>

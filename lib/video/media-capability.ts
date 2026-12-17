@@ -31,6 +31,56 @@ export interface TabMediaCapability {
 }
 
 /**
+ * Excludes subtitle entries that are explicitly bound to a different video
+ * player than `selectedPlayer`. Tab-level entries without a `playerId` remain
+ * eligible.
+ */
+export function filterSubtitlesForPlayer(
+  subtitles: readonly SubtitleEntry[],
+  selectedPlayer?: VideoPlayer | null,
+): SubtitleEntry[] {
+  if (!selectedPlayer) return [...subtitles];
+  return subtitles.filter(
+    (entry) => !entry.playerId || entry.playerId === selectedPlayer.id,
+  );
+}
+
+/**
+ * Keeps only generated transcripts that belong to `selectedPlayer` (by matching
+ * audio resource identity) so another video's generated transcript is never
+ * attached to a different player on a multi-video page.
+ */
+export function filterGeneratedTranscriptsForPlayer(
+  records: readonly GeneratedTranscriptRecord[],
+  selectedPlayer: VideoPlayer | null | undefined,
+  audioResources: readonly AudioResourceSummary[],
+  playerCount: number,
+): GeneratedTranscriptRecord[] {
+  if (records.length === 0) return [];
+  if (!selectedPlayer) return [...records];
+
+  if (selectedPlayer.srcKind === "direct" && selectedPlayer.srcHash) {
+    const matchingAudioIds = new Set(
+      audioResources
+        .filter((resource) => resource.urlHash === selectedPlayer.srcHash)
+        .map((resource) => resource.id),
+    );
+    if (matchingAudioIds.size === 0) return [];
+    return records.filter((record) => {
+      const audioId =
+        record.cacheIdentity?.sourceAudioId ??
+        record.recognizedTrack.generated?.sourceAudioId;
+      return Boolean(audioId && matchingAudioIds.has(audioId));
+    });
+  }
+
+  // On multi-video pages without a verifiable direct-source match, do not
+  // assume a generated transcript belongs to a different player.
+  if (playerCount > 1) return [];
+  return [...records];
+}
+
+/**
  * Optional platform-specific fallback adapter interface.
  *
  * Platform adapters MUST only be consulted when standard HTML5 `<video>`,
@@ -73,9 +123,18 @@ export function resolveTabMediaCapability(params: {
   readonly adapters?: readonly MediaDiscoveryAdapter[];
 }): TabMediaCapability {
   const players = params.players ?? [];
-  const generatedCount = params.generatedTranscripts?.length ?? 0;
-  let subtitles = params.subtitles;
+  let subtitles = filterSubtitlesForPlayer(
+    params.subtitles,
+    params.selectedPlayer,
+  );
   let audioResources = params.audioResources;
+  const scopedGenerated = filterGeneratedTranscriptsForPlayer(
+    params.generatedTranscripts ?? [],
+    params.selectedPlayer,
+    audioResources,
+    players.length,
+  );
+  const generatedCount = scopedGenerated.length;
 
   // Only invoke optional platform adapters if standard discovery found neither
   // subtitles nor accessible audio resources.
@@ -97,7 +156,10 @@ export function resolveTabMediaCapability(params: {
         existingAudio: audioResources,
       });
       if (fallback?.additionalSubtitles?.length) {
-        subtitles = [...subtitles, ...fallback.additionalSubtitles];
+        subtitles = filterSubtitlesForPlayer(
+          [...subtitles, ...fallback.additionalSubtitles],
+          params.selectedPlayer,
+        );
       }
       if (fallback?.additionalAudio?.length) {
         audioResources = [...audioResources, ...fallback.additionalAudio];

@@ -12,6 +12,11 @@ import {
   createDerivedTimedTrack,
   createUntimedSubtitleTrack,
 } from "../lib/subtitles/serializer";
+import {
+  filterGeneratedTranscriptsForPlayer,
+  filterSubtitlesForPlayer,
+  resolveTabMediaCapability,
+} from "../lib/video/media-capability";
 import { buildOverlayCues } from "../lib/video/overlay";
 import { buildFloatingPanelPayload } from "../lib/video/panel-payload";
 import {
@@ -349,6 +354,141 @@ describe("meaningful player filtering and automatic audio fallback payload", () 
     );
     expect(pausedPayload.canGenerateAudio).toBe(false);
     expect(pausedPayload.primaryActionKind).toBe("none");
+  });
+
+  it("excludes subtitles and generated transcripts explicitly bound to another video player", () => {
+    const videoA: VideoPlayer = {
+      id: "doc:1",
+      duration: 120,
+      width: 1280,
+      height: 720,
+      paused: true,
+      visible: true,
+      srcKind: "direct",
+      srcHash: "hash-a",
+      frameId: 0,
+      frameOrigin: "https://video.example",
+    };
+    const videoB: VideoPlayer = {
+      id: "doc:2",
+      duration: 90,
+      width: 1280,
+      height: 720,
+      paused: false,
+      visible: true,
+      srcKind: "direct",
+      srcHash: "hash-b",
+      frameId: 0,
+      frameOrigin: "https://video.example",
+    };
+    const audioA = {
+      id: "aud-a",
+      name: "video-a.mp4",
+      format: "mp4" as const,
+      kind: "muxed" as const,
+      urlHash: "hash-a",
+      contentType: "video/mp4",
+      contentLength: 1024,
+      timelineOffsetMs: 0,
+      detectedAt: 10,
+    };
+    const audioB = {
+      id: "aud-b",
+      name: "video-b.mp4",
+      format: "mp4" as const,
+      kind: "muxed" as const,
+      urlHash: "hash-b",
+      contentType: "video/mp4",
+      contentLength: 2048,
+      timelineOffsetMs: 0,
+      detectedAt: 20,
+    };
+    const trackForA = {
+      id: "sub-a",
+      url: "https://video.example/a.vtt",
+      name: "English",
+      format: "vtt" as const,
+      contentType: "text/vtt",
+      detectedAt: 15,
+      playerId: "doc:1",
+    };
+    const untaggedTabTrack = {
+      id: "sub-tab",
+      url: "https://video.example/tab.vtt",
+      name: "Tab Track",
+      format: "vtt" as const,
+      contentType: "text/vtt",
+      detectedAt: 25,
+    };
+    const genBuilt = createDerivedTimedTrack({
+      id: "gen-a",
+      origin: "generated",
+      language: "en",
+      generated: {
+        engineId: "whisper-base-q8",
+        sourceAudioId: "aud-a",
+        sourceAudioName: "video-a.mp4",
+        sourceType: "detected-resource",
+        timingProvenance: "approximate",
+        timingBasis: "media-time",
+        timelineOffsetMs: 0,
+        partialFailureCount: 0,
+        generatedAt: 30,
+      },
+      cues: [{ id: "c1", startMs: 0, endMs: 2000, text: "Video A speech" }],
+    });
+    if (!genBuilt.ok) throw new Error(genBuilt.error);
+    const genRecordA = {
+      id: "gen-a",
+      filename: "video-a.vtt",
+      recognizedTrack: genBuilt.track,
+      createdAt: 30,
+      updatedAt: 30,
+      status: "complete" as const,
+      coveredThroughMs: 2000,
+    };
+
+    // Selecting captionless Video B must NOT pick Video A's track or generated transcript
+    expect(filterSubtitlesForPlayer([trackForA], videoB)).toEqual([]);
+    expect(
+      filterSubtitlesForPlayer([trackForA, untaggedTabTrack], videoB).map(
+        (s) => s.id,
+      ),
+    ).toEqual(["sub-tab"]);
+    expect(
+      filterGeneratedTranscriptsForPlayer(
+        [genRecordA],
+        videoB,
+        [audioA, audioB],
+        2,
+      ),
+    ).toEqual([]);
+
+    // Video B therefore resolves to its own direct_audio fallback instead of Video A's subtitles
+    const capForB = resolveTabMediaCapability({
+      origin: "https://video.example",
+      subtitles: [trackForA],
+      generatedTranscripts: [genRecordA],
+      audioResources: [audioA, audioB],
+      players: [videoA, videoB],
+      selectedPlayer: videoB,
+    });
+    expect(capForB.prioritizeSubtitles).toBe(false);
+    expect(capForB.primaryStrategy).toBe("direct_audio");
+    expect(capForB.mediaAvailability.kind).toBe("accessible");
+    if (capForB.mediaAvailability.kind === "accessible") {
+      expect(capForB.mediaAvailability.resource.id).toBe("aud-b");
+    }
+
+    // Video A still matches its own subtitle and generated transcript
+    expect(
+      filterGeneratedTranscriptsForPlayer(
+        [genRecordA],
+        videoA,
+        [audioA, audioB],
+        2,
+      ).map((r) => r.id),
+    ).toEqual(["gen-a"]);
   });
 });
 

@@ -230,6 +230,7 @@ export default function App() {
     "direct" | "pivot-en" | null
   >(null);
   const memoAbortRef = useRef<AbortController | null>(null);
+  const memoRevisionRef = useRef(0);
 
   const selectionRequestId = useRef(0);
   const accessRevision = useRef(0);
@@ -1416,12 +1417,20 @@ export default function App() {
   // Independent session memo handlers (strictly isolated from detected/generated tracks).
   const memoDisplayText = memoView === "translated" ? memoTranslatedText : memo;
 
-  const changeMemo = (text: string) => {
-    const clamped = text.slice(0, MAX_MEMO_LENGTH);
-    setMemo(clamped);
+  const invalidateMemoTranslation = () => {
+    memoRevisionRef.current += 1;
+    memoAbortRef.current?.abort();
+    memoAbortRef.current = null;
+    setMemoTranslating(false);
     setMemoTranslatedText("");
     setMemoNeedsConsent(false);
     setMemoPendingRouteKind(null);
+  };
+
+  const changeMemo = (text: string) => {
+    const clamped = text.slice(0, MAX_MEMO_LENGTH);
+    setMemo(clamped);
+    invalidateMemoTranslation();
     if (memoView !== "original") setMemoView("original");
     void saveSessionMemo(clamped).catch(() => {
       toast.error(message("memoSaveFailed"));
@@ -1430,9 +1439,7 @@ export default function App() {
 
   const handleChangeMemoSourceLanguage = async (nextSource: string) => {
     setMemoSourceLanguage(nextSource);
-    setMemoTranslatedText("");
-    setMemoNeedsConsent(false);
-    setMemoPendingRouteKind(null);
+    invalidateMemoTranslation();
     const resolvedSrc = nextSource || memoDetectedLanguage;
     if (resolvedSrc) {
       const prefs = await getTranslationPreferences().catch(() => ({
@@ -1453,9 +1460,7 @@ export default function App() {
 
   const handleChangeMemoTargetLanguage = async (nextTarget: string) => {
     setPreferredTarget(nextTarget);
-    setMemoTranslatedText("");
-    setMemoNeedsConsent(false);
-    setMemoPendingRouteKind(null);
+    invalidateMemoTranslation();
     const resolvedSrc = memoSourceLanguage || memoDetectedLanguage;
     await saveSourceTargetPreference(resolvedSrc, nextTarget).catch(
       () => undefined,
@@ -1466,10 +1471,14 @@ export default function App() {
   };
 
   const handleTranslateMemo = async (allowDownload = false) => {
-    if (!memo.trim() || memoTranslating) return;
+    const snapshotText = memo;
+    if (!snapshotText.trim() || memoTranslating) return;
     memoAbortRef.current?.abort();
     const controller = new AbortController();
     memoAbortRef.current = controller;
+    const requestRev = ++memoRevisionRef.current;
+    const isStale = () =>
+      controller.signal.aborted || requestRev !== memoRevisionRef.current;
     setMemoTranslating(true);
     setMemoNeedsConsent(false);
     setMemoPendingRouteKind(null);
@@ -1479,7 +1488,7 @@ export default function App() {
         : "";
       if (!resolvedSource) {
         const ldStatus = await checkLanguageDetectorCapability();
-        if (controller.signal.aborted) return;
+        if (isStale()) return;
         if (ldStatus.state === "downloadable" && !allowDownload) {
           setMemoNeedsConsent(true);
           setMemoPendingRouteKind("direct");
@@ -1492,10 +1501,10 @@ export default function App() {
           toast.error(message("languageUnavailable"));
           return;
         }
-        const detected = await detectSubtitleLanguage(memo, {
+        const detected = await detectSubtitleLanguage(snapshotText, {
           signal: controller.signal,
         });
-        if (controller.signal.aborted) return;
+        if (isStale()) return;
         if (detected) {
           resolvedSource =
             normalizeTranslationLanguageTag(detected) ?? detected;
@@ -1516,7 +1525,7 @@ export default function App() {
         sourceLanguage: resolvedSource,
         targetLanguage: effectiveTarget,
       });
-      if (controller.signal.aborted) return;
+      if (isStale()) return;
       if (plan.kind === "unsupported") {
         toast.error(message("translationUnsupportedBrowser"));
         return;
@@ -1541,7 +1550,7 @@ export default function App() {
 
       const untimedMemoTrack = createUntimedSubtitleTrack({
         id: "memo",
-        text: memo,
+        text: snapshotText,
         origin: "manual",
         language: resolvedSource,
       });
@@ -1554,11 +1563,11 @@ export default function App() {
           allowDownload,
         },
       );
-      if (controller.signal.aborted) return;
+      if (isStale()) return;
       setMemoTranslatedText(result.track.plainText);
       setMemoView("translated");
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (!isStale()) {
         toast.error(localizedError(error));
       }
     } finally {
@@ -2176,7 +2185,7 @@ export default function App() {
             translating={memoTranslating}
             canTranslate={Boolean(memo.trim())}
             onTranslate={() => void handleTranslateMemo(false)}
-            onCancelTranslate={() => memoAbortRef.current?.abort()}
+            onCancelTranslate={invalidateMemoTranslation}
             canCopy={Boolean(memoDisplayText)}
             onCopy={() => void copyMemo()}
             canExport={Boolean(memoDisplayText.trim())}
@@ -2202,7 +2211,7 @@ export default function App() {
                   variant="ghost"
                   size="sm"
                   className="h-6 shrink-0 px-2 text-xs"
-                  onClick={() => memoAbortRef.current?.abort()}
+                  onClick={invalidateMemoTranslation}
                 >
                   {message("cancelAi")}
                 </Button>

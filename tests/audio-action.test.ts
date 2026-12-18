@@ -248,6 +248,15 @@ describe("subtitle usability", () => {
         ),
       ),
     ).toBe("metadata");
+    // Sound descriptions in brackets are captions, not metadata.
+    expect(
+      statusForParsedSubtitle(
+        parseSubtitleTrack(
+          "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n[Music]\n\n00:00:02.000 --> 00:00:04.000\n[door closes]\n\n00:00:04.000 --> 00:00:06.000\n[Applause]\n",
+          "vtt",
+        ),
+      ),
+    ).toBe("valid");
   });
 
   it("treats only verified captions as usable, and unverified ones as candidates", () => {

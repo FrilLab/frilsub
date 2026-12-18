@@ -119,13 +119,25 @@ export function statusForParsedSubtitle(
   if (result.kind === "thumbnail") return "thumbnail";
   if (result.kind === "unreadable") return "empty";
   const cues = result.track.timing === "timed" ? result.track.cues : [];
-  if (
-    cues.length > 0 &&
-    cues.every((cue) => /^\s*[[{][\s\S]*[\]}]\s*$/.test(cue.text))
-  ) {
+  if (cues.length > 0 && cues.every((cue) => isStructuredData(cue.text))) {
     return "metadata";
   }
   return result.text.trim() ? "valid" : "empty";
+}
+
+/**
+ * Cue text that is a JSON object or array. Bracketed captions such as
+ * "[Music]" are not JSON, so they stay captions.
+ */
+function isStructuredData(text: string): boolean {
+  const trimmed = text.trim();
+  if (!/^[[{]/.test(trimmed)) return false;
+  try {
+    const value: unknown = JSON.parse(trimmed);
+    return typeof value === "object" && value !== null;
+  } catch {
+    return false;
+  }
 }
 
 /** Captions FrilSub has read, or that the player already holds in memory. */

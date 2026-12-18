@@ -11,6 +11,7 @@ import {
   MP4,
   MPEG_TS,
   OGG,
+  PCM_AUDIO_CODECS,
   QTFF,
   WAVE,
   WEBM,
@@ -46,10 +47,25 @@ const FORMATS = [
   FLAC,
 ];
 
+/**
+ * mediabunny waits for the WebCodecs `dequeue` event, which Chrome added in
+ * version 106. Older Chrome has `AudioDecoder` without it and fails mid-decode.
+ */
+function webCodecsDecodesAudio(): boolean {
+  return (
+    typeof AudioDecoder === "function" &&
+    typeof AudioDecoder.prototype.addEventListener === "function"
+  );
+}
+
 async function openAudioTrack(input: Input): Promise<InputAudioTrack> {
   if (!(await input.canRead())) throw new Error("audioUnsupportedCodec");
   const track = await input.getPrimaryAudioTrack();
   if (!track) throw new Error("audioEmpty");
+  const codec = await track.getCodec();
+  const decodedHere = (PCM_AUDIO_CODECS as readonly unknown[]).includes(codec);
+  if (!decodedHere && !webCodecsDecodesAudio())
+    throw new Error("audioUnsupportedCodec");
   if (!(await track.canDecode())) throw new Error("audioUnsupportedCodec");
   return track;
 }

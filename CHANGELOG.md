@@ -16,6 +16,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 ### Fixed
 
 - Keep background generation at full speed when the popup is closed.
+- Generate subtitles from files up to 50 MiB in Chrome 102–105, whose audio decoder lacks an event that mediabunny needs, instead of failing partway.
 - Identify the language of a tab being listened to from its sound only, so a silent opening is no longer taken for another language.
 - List every package bundled in the extension, and the exact source of mediabunny, in the licence notices.
 - Keep finished translations when a job is cancelled, and reuse the known language on resume.

@@ -18,6 +18,7 @@
 - The first use downloads a 76 MB speech model, after confirmation. Chrome may also download a translation model, after confirmation.
 - If captions were already on before FrilSub was turned on, some sites need them turned off and on again.
 - Translation needs a Chrome version and device that support the built-in Translator. Everything in 1.0.2 works without it.
+- In Chrome 102–105, subtitles can be generated only from video or audio files up to 50 MiB, not from larger files or HLS/DASH. Translation is not available there. Detecting, previewing and downloading subtitles work as in 1.0.2.
 - Recognition makes mistakes, especially with names and outside English. Cue times are estimates from the speech model.
 
 ## Store listing changes (approved 2026-12-18)
@@ -95,7 +96,22 @@ Chrome 159.0.8154.60, macOS (Darwin 27.2.0), Apple M2 with 8 GB, 2026-12-17 and 
 | YouTube with captions | BLOCKED | YouTube sent empty caption files to the automated browser, on three videos |
 | Fullscreen | BLOCKED | The automated window could not stay in fullscreen, with or without FrilSub |
 | Chrome's permission prompts, denial and revocation | NOT TESTED | Needs a person; covered by unit tests only |
-| Upgrade from 1.0.2, Windows, Linux, Chrome 102, other languages | NOT TESTED | |
+| Windows, Linux, Google Chrome 102, other languages | NOT TESTED | Chromium 102 results are in the #75 rows below |
+
+### #75 acceptance runs, 2026-12-18
+
+| Scenario | Browser | Result | Evidence |
+| --- | --- | --- | --- |
+| 1.0.2 features in old Chrome | Chromium 102.0.5005.0 (snapshot 992716, macOS arm64) | PASS | Fresh profile: subtitle file detected, every line previewed, TXT saved, VTT byte-identical to the original, cleared on navigation |
+| Translation in old Chrome | Chromium 102.0.5005.0 | PASS | Shows "Local Chrome translation is not supported in this browser." Nothing else breaks |
+| Generation in old Chrome | Chromium 102.0.5005.0 | FAIL, then PASS after fix | Before: WebM failed with `this.decoder.addEventListener is not a function` (mediabunny needs the WebCodecs `dequeue` event from Chrome 106). After: 5-minute Spanish WebM, 44 cues in 85 s, language detected; 60-second WAV, 14 cues |
+| Same paths in current Chrome after the fix | Chrome 159 | PASS | MP4 55 of 55 cues translated, HLS 54 of 54, WebM 45 cues |
+| Update from public 1.0.2 | Chrome 159 | PASS | 1.0.2 installed, detection turned on, then the release candidate installed over it in the same session as version 2.0.0: same extension ID, granted site access kept, `scripting` and `tabCapture` not granted until asked, subtitle preview and download work, no errors |
+| YouTube without captions, listening | Chrome 159 | PASS | The previously reported video: Korean detected, 21 cues while 53 s played, panel showing them |
+
+Not runnable here: MP4/AAC in Chromium 102 (the open-source build has no AAC decoder), Google Chrome 102 itself, and tab listening in Chromium 102 (the automation cannot press the toolbar button there).
+
+A restart-only file swap from 1.0.2 to the candidate, with both manifests at the same version, kept running the 1.0.2 background script. That is an artefact of replacing an unpacked folder on disk; a store update installs a new version and was simulated with an in-session update instead.
 
 Peak memory across all Chrome processes was 2.0 GB during the 30-minute run and 2.3 GB at most in the other runs. An idle Chrome with the test page used about 1.2 GB.
 

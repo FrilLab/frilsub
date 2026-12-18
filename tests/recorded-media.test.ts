@@ -192,6 +192,50 @@ describe("demuxed windowed source", () => {
     expect(window.samples.every((sample) => sample === 0)).toBe(true);
     source.releaseAll();
   });
+
+  it("leaves compressed audio to the full-file decoder before Chrome 106", async () => {
+    const bytes = new Uint8Array(
+      readFileSync(resolve("tests/fixtures/stt/en-short.mp3")),
+    );
+    const open = async () =>
+      createDemuxedWindowedSource(
+        await openAuthorizedByteReader("https://cdn.example/a.mp3", {
+          authorizeUrl: allow,
+          fetchImpl: asFetch(rangeServer(bytes)),
+        }),
+        {
+          id: "a",
+          sourceType: "detected-resource",
+          name: "a.mp3",
+          format: "mp3",
+          kind: "standalone",
+          timelineOffsetMs: 0,
+        },
+      );
+    const isConfigSupported = async (config: AudioDecoderConfig) => ({
+      supported: true,
+      config,
+    });
+    try {
+      // Chrome 102–105: WebCodecs exists but AudioDecoder is no EventTarget.
+      vi.stubGlobal(
+        "AudioDecoder",
+        Object.assign(function legacyDecoder() {}, { isConfigSupported }),
+      );
+      await expect(open()).rejects.toThrow("audioUnsupportedCodec");
+
+      vi.stubGlobal(
+        "AudioDecoder",
+        class extends EventTarget {
+          static isConfigSupported = isConfigSupported;
+        },
+      );
+      const { source } = await open();
+      source.releaseAll();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("media recovered from the page", () => {

@@ -4,7 +4,7 @@
 
 FrilSub is a local-first web-video subtitle downloader, generator, editor and translator, with transcription for recorded/on-demand sources. The single purpose is to work with subtitles and their language content. General web image and asset discovery belongs to FrilLens.
 
-The current source and store copy describe v1.0.2 behavior: detect subtitle request metadata on a site the user enables, fetch a selected resource on request, extract and edit supported text locally, copy or export that text, and download the original response bytes unchanged. Subtitle generation, batch transcription, translation and timed editing are planned; they are not features of v1.0.2. README and store claims must continue to describe only verified, shipped behavior.
+The current source and store copy describe v1.0.2 behavior: detect subtitle request metadata on a site the user enables, fetch a selected resource on request, extract and edit supported text locally, copy or export that text, and download the original response bytes unchanged. Subtitle generation, translation and timed editing are implemented in the source for v2.0 but not released; they are not features of v1.0.2. README and store claims must continue to describe only verified, shipped behavior.
 
 The project uses WXT's Manifest V3 structure, strict TypeScript, React, Tailwind, Chrome i18n and the existing pnpm toolchain. Keep the default WXT entrypoint/build flow and the current minimum Chrome version, 102.
 
@@ -15,6 +15,15 @@ The project uses WXT's Manifest V3 structure, strict TypeScript, React, Tailwind
 3. Candidate metadata is bounded and tab-scoped in chrome.storage.session. It is cleared on OFF, navigation, tab close or permission revocation.
 4. Only after the user selects or downloads a candidate does the extension make a bounded request to the registered original URL. The request does not reproduce cookies or credentials; redirects are rejected and response limits apply.
 5. The response bytes remain available for an unchanged original download. Supported text extraction and edits happen locally. Preview, copy and text export render subtitle content as text, never active markup.
+
+## Generation and translation flow (v2.0, unreleased)
+
+1. **Find.** When the user asks for subtitles, FrilSub uses existing captions first, then a subtitle already generated in this session, then the selected video's audio.
+2. **Run.** The service worker starts one job at a time in `runner.html`, a background extension tab. Closing the popup does not stop it, and the service worker finds the runner again after Chrome suspends it. The runner closes itself when idle and never closes other tabs.
+3. **Acquire.** Audio is read by byte range or by HLS/DASH segment, one window at a time, starting near the playhead. See [LOCAL_STT_ENGINE.md](LOCAL_STT_ENGINE.md).
+4. **Transcribe.** Whisper Base runs locally in a worker. Each finished window adds cues to the tab's state.
+5. **Translate.** Chrome's built-in Translator handles cues as they arrive, directly or through English. A missing model asks for consent without stopping transcription. Changing the target language keeps the recognized text.
+6. **Keep.** Results stay in `chrome.storage.session`, bounded per tab, and are cleared on OFF, navigation or tab close. Raw audio is never stored.
 
 Do not change this flow to upload subtitle text, original bytes, audio or derived content to a FrilSub service, analytics, an AI provider or another remote processor.
 

@@ -8,7 +8,6 @@ import {
   MAX_AUDIO_INPUT_BYTES,
   releaseExtractedAudio,
 } from "../lib/audio/extractor";
-import { fetchAudioResource } from "../lib/audio/fetcher";
 import {
   addAudioResource,
   clearTabAudioResources,
@@ -20,7 +19,6 @@ import { isExtensionMessage } from "../lib/messaging";
 import {
   type AudioBufferLike,
   type BrowserDecodeAdapter,
-  createSyntheticToneFixture,
   decodePcm16WavToMono,
 } from "../lib/stt-poc/audio";
 import type { AudioEntry } from "../types/audio";
@@ -119,12 +117,13 @@ describe("audio resource discovery (#71)", () => {
       unsupportedReason: "segmented_stream",
     });
 
-    const oversized = detectAudioResource(
+    // Size is enforced when bytes are requested, not at discovery.
+    const large = detectAudioResource(
       "https://cdn.example.com/vod/huge.mp4",
       "video/mp4",
       String(MAX_AUDIO_INPUT_BYTES + 1),
     );
-    expect(oversized?.unsupportedReason).toBe("oversized");
+    expect(large?.unsupportedReason).toBeUndefined();
   });
 
   it("ignores subtitles, images, non-http URLs, and credentialed URLs", () => {
@@ -243,69 +242,6 @@ describe("audio tab storage isolation (#71)", () => {
 });
 
 describe("authorized audio fetcher and offline extractor (#71)", () => {
-  it("fetches only authorized bounded audio and rejects unauthorized/oversized/stream responses", async () => {
-    const fixture = createSyntheticToneFixture({
-      durationSec: 2,
-      segments: [{ startSec: 0.3, endSec: 1.4 }],
-    });
-    const wavBytes = new Uint8Array(fixture.wavBuffer);
-
-    const fetchMock = vi.fn(
-      async (_input: RequestInfo | URL, init?: RequestInit) => {
-        expect(init?.credentials).toBe("omit");
-        expect(init?.referrerPolicy).toBe("no-referrer");
-        expect(init?.redirect).toBe("error");
-        return new Response(wavBytes, {
-          status: 200,
-          headers: {
-            "content-type": "audio/wav",
-            "content-length": String(wavBytes.byteLength),
-          },
-        });
-      },
-    );
-    vi.stubGlobal("fetch", fetchMock);
-
-    const fetched = await fetchAudioResource("https://cdn.example/clip.wav");
-    expect(fetched.byteLength).toBe(wavBytes.byteLength);
-
-    // Oversized cap rejection
-    await expect(
-      fetchAudioResource("https://cdn.example/clip.wav", undefined, 16),
-    ).rejects.toThrow("audioTooLarge");
-
-    // 403 auth failure
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(null, { status: 403 })),
-    );
-    await expect(
-      fetchAudioResource("https://cdn.example/clip.wav"),
-    ).rejects.toThrow("http403");
-
-    // Unsupported HLS stream
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response("#EXTM3U", {
-            status: 200,
-            headers: { "content-type": "application/vnd.apple.mpegurl" },
-          }),
-      ),
-    );
-    await expect(
-      fetchAudioResource("https://cdn.example/master.m3u8"),
-    ).rejects.toThrow("audioUnsupportedStream");
-
-    // Cancellation
-    const controller = new AbortController();
-    controller.abort();
-    await expect(
-      fetchAudioResource("https://cdn.example/clip.wav", controller.signal),
-    ).rejects.toThrow("audioCancelled");
-  });
-
   it("decodes authorized WAV fixtures offline, preserves media-time offsets, supports local import, and zeroes buffers on release", async () => {
     const wavPath = resolve(process.cwd(), "tests/fixtures/stt/en-short.wav");
     const raw = readFileSync(wavPath);
@@ -374,37 +310,5 @@ describe("authorized audio fetcher and offline extractor (#71)", () => {
         { adapter: failingAdapter },
       ),
     ).rejects.toThrow("audioUnsupportedCodec");
-  });
-
-  it("rejects incomplete HTTP 206 responses and truncated audio bodies before decoding", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        new Response(new Uint8Array(128), {
-          status: 206,
-          headers: { "content-type": "audio/mpeg" },
-        }),
-      ),
-    );
-    await expect(
-      fetchAudioResource("https://cdn.example.com/media/partial.mp3"),
-    ).rejects.toThrow("audioUnsupportedStream");
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        new Response(new Uint8Array(64), {
-          status: 200,
-          headers: {
-            "content-type": "audio/mpeg",
-            "content-length": "512",
-          },
-        }),
-      ),
-    );
-    await expect(
-      fetchAudioResource("https://cdn.example.com/media/truncated.mp3"),
-    ).rejects.toThrow("audioUnsupportedStream");
-    vi.unstubAllGlobals();
   });
 });

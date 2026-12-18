@@ -27,12 +27,12 @@ export interface FloatingPanelPosition {
 
 export const DEFAULT_PANEL_WIDTH = 420;
 export const MIN_PANEL_WIDTH = 280;
-export const MAX_PANEL_WIDTH = 760;
+export const MAX_PANEL_WIDTH = 1600;
 export const MIN_PANEL_HEIGHT = 94;
-export const MAX_PANEL_HEIGHT = 420;
+export const MAX_PANEL_HEIGHT = 900;
 export const DEFAULT_PANEL_FONT_SIZE = 16;
 export const MIN_PANEL_FONT_SIZE = 12;
-export const MAX_PANEL_FONT_SIZE = 42;
+export const MAX_PANEL_FONT_SIZE = 96;
 
 export type JobStage =
   | "idle"
@@ -394,6 +394,31 @@ export function createGenerationStartingState(
     translationStatus: params.withTranslation
       ? { state: "translating" }
       : { state: "idle" },
+  };
+}
+
+/**
+ * State after the user picks the spoken language as the target. A running
+ * generation keeps its job, otherwise its remaining cues would be rejected.
+ */
+export function sameLanguageState(existing: TabPanelState): TabPanelState {
+  const generating =
+    isActiveJobRunning(existing.activeJob) &&
+    existing.activeJob?.kind !== "translate";
+  return {
+    ...existing,
+    ...(generating
+      ? {
+          translatedTrack: null,
+          translationRouteKind: null,
+          translationFailedIds: [],
+          view: "original" as const,
+        }
+      : { activeJob: null }),
+    translationStatus: {
+      state: "error",
+      errorKey: "translationRouteSameLanguage",
+    },
   };
 }
 

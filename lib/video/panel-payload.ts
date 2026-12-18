@@ -53,7 +53,7 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     ),
     hintUnsupportedStream: i18n(
       "panelHintUnsupportedStream",
-      "No captions detected; this stream is unsupported for generation.",
+      "This player does not expose its audio. If it has captions, turn them off and on.",
     ),
     hintNoSubtitles: i18n(
       "panelHintNoSubtitles",
@@ -65,7 +65,7 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     ),
     consentNeededInTab: i18n(
       "panelConsentNeeded",
-      "Confirm local model download in the FrilSub tab.",
+      "A local model download is needed. Click Translate to review it.",
     ),
     untimedSubtitlesHint: i18n(
       "panelUntimedHint",

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -35,5 +35,22 @@ describe("Chrome i18n locale catalogs", () => {
         expect(catalog[key]?.message.trim().length).toBeGreaterThan(0);
       }
     }
+  });
+});
+
+describe("locale catalog usage", () => {
+  it("keeps every string referenced by the product", () => {
+    const files = ["entrypoints", "lib", "components"].flatMap((dir) =>
+      readdirSync(dir, { recursive: true, encoding: "utf8" })
+        .filter((name) => /\.(tsx?|html)$/.test(name))
+        .map((name) => resolve(dir, name)),
+    );
+    const source = [...files, "wxt.config.ts"]
+      .map((file) => readFileSync(file, "utf8"))
+      .join("\n");
+    const unused = Object.keys(loadCatalog("en")).filter(
+      (key) => !key.startsWith("cueIssue_") && !source.includes(key),
+    );
+    expect(unused).toEqual([]);
   });
 });

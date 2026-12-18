@@ -1,0 +1,83 @@
+# FrilSub 2.0 release preparation
+
+**Not released.** The version is still 1.0.2. Publish only after [#75](https://github.com/FrilLab/frilsub/issues/75) passes and a maintainer approves the exact package. Until then, the READMEs, [STORE_LISTING.md](STORE_LISTING.md) and [PRIVACY.md](../PRIVACY.md) keep describing 1.0.2.
+
+## Release notes (draft)
+
+- Generate subtitles for recorded web videos that have none. Speech recognition runs on your device.
+- Translate existing or generated subtitles with Chrome's built-in translator, also on your device.
+- Show the original or the translation over the video in a panel you can move and resize.
+- Edit cue text and times, undo edits, and export TXT, SRT or VTT.
+- Subtitles appear near the current position first, and keep coming with the popup closed. You can cancel and resume.
+
+### Known limits
+
+- Videos on YouTube and similar players without captions are not supported. See [TAB_CAPTURE_DECISION.md](TAB_CAPTURE_DECISION.md).
+- DRM, live streams and encrypted HLS/DASH are not supported. Generation is limited to videos of up to 2 hours.
+- The first use downloads a 76 MB speech model, after confirmation. Chrome may also download a translation model, after confirmation.
+- If captions were already on before FrilSub was turned on, some sites need them turned off and on again.
+- Translation needs a Chrome version and device that support the built-in Translator. Everything in 1.0.2 works without it.
+- Recognition makes mistakes, especially with names and outside English. Cue times are estimates from the speech model.
+
+## Store listing changes (draft)
+
+Add to the feature list:
+
+- **English:** Generate subtitles for recorded videos without captions, and translate subtitles, on your device. Not every site is supported.
+- **한국어:** 자막이 없는 녹화 동영상의 자막을 기기에서 직접 생성하고 번역합니다. 일부 사이트는 지원하지 않습니다.
+- **日本語:** 字幕のない録画動画の字幕を端末上で生成し、翻訳します。対応していないサイトもあります。
+
+Remove the sentence saying FrilSub does not generate or translate captions. Add this permission:
+
+| Permission | Why it is used |
+| --- | --- |
+| Optional `scripting` | Requested when the user asks for subtitles or opens the panel. Finds the video on the enabled page and shows subtitles over it. |
+
+## Privacy policy changes (draft)
+
+- After the user asks for subtitles, FrilSub reads the selected video's audio from its original server, without cookies or credentials. Audio is processed in memory and never saved or sent.
+- Generated and translated subtitles stay in session storage for the tab. They are cleared on navigation, tab close, OFF or revoked access.
+- The speech model comes from Hugging Face, only after confirmation, and is checked against a fixed SHA-256. Chrome downloads translation models itself.
+- Language choices and the panel's position and size are saved on the device. No site, video or subtitle data is saved with them.
+- `scripting` moves from the "not requested" list to the optional permissions.
+
+## Verification so far
+
+Chrome 159.0.8154.60, macOS (Darwin 27.2.0), Apple M2 with 8 GB, 2026-12-17. Local test pages with public-domain speech; the popup was closed and work was started from the panel unless noted. This is development evidence, not the #75 gate. Times are for one run each.
+
+| Scenario | Result | Evidence |
+| --- | --- | --- |
+| Direct MP4, 5 min | PASS | First cue 11.5 s |
+| Direct MP4, 30 min, 179 MB | PASS | First cue 11.7 s, first translation 20.3 s, all 334 cues translated in 8 min 52 s |
+| HLS, 5 min | PASS | First cue 16.5 s, 54 of 54 cues translated in 2 min 2 s |
+| HLS in a cross-origin frame | PASS | 54 of 54 cues translated in 2 min |
+| DASH, 5 min, Japanese | PASS | 57 cues in 3 min 10 s, language detected |
+| MP4, 5 min, Korean | PASS | 63 cues in 1 min 47 s, language detected; the wording has clear mistakes |
+| Page with several videos | PASS | Picked the main video, 55 of 55 cues translated |
+| Existing `<track>` captions | PASS | 54 of 54 cues translated in 1.8 s, no speech model used |
+| Missing translation model, asked from the panel | PASS | Japanese to Korean: consent tab, back to the video, 39 of 39 cues |
+| Seek, quality change, target change, cancel, resume | PASS | Started from the popup; no repeated cues, Resume continues after a quality change |
+| Target changed to the spoken language mid-job | PASS | Same job continued to 55 cues without a translation |
+| HLS cancelled, then resumed on an MP4 with other window lengths | PASS | 17 of 20 cues kept, the partly covered window recognized again, 56 cues, none repeated |
+| Chrome stops the service worker | PASS | During a job and when idle |
+| No network except the video server | PASS | Recognition and translation both worked after model setup |
+| Navigation, OFF, tab close | PASS | Job stopped, tab data cleared, background tab closed, other tabs kept |
+| Edit, revert, TXT/SRT/VTT export, separate memo | PASS | Files checked; the memo survived OFF and ON |
+| WebM, 5 min, Spanish | PASS | 45 cues in 1 min 59 s, language detected |
+| Redirected video, server without range support | PASS | 55 of 55 cues translated in 1 min 25 s each |
+| Late-loading video without a file extension | PARTIAL | First cue appeared; not run to the end |
+| YouTube without captions | UNSUPPORTED | No audio file or manifest is exposed |
+| YouTube with captions | BLOCKED | YouTube sent empty caption files to the automated browser, on three videos |
+| Fullscreen | BLOCKED | The automated window could not stay in fullscreen, with or without FrilSub |
+| Chrome's permission prompts, denial and revocation | NOT TESTED | Needs a person; covered by unit tests only |
+| Upgrade from 1.0.2, Windows, Linux, Chrome 102, other languages | NOT TESTED | |
+
+Peak memory across all Chrome processes was 2.0 GB during the 30-minute run and 2.3 GB at most in the other runs. An idle Chrome with the test page used about 1.2 GB.
+
+## Maintainer decisions before release
+
+1. Tab capture for captionless YouTube videos: [TAB_CAPTURE_DECISION.md](TAB_CAPTURE_DECISION.md). Recommended: ship without it.
+2. The silent audio output that keeps background transcription at full speed (`lib/stt/background-speed.ts`). The alternative is the `offscreen` permission.
+3. Downloading the speech model on first use instead of bundling it ([LOCAL_STT_ENGINE.md](LOCAL_STT_ENGINE.md)).
+4. The new bundled dependency `mediabunny` (MPL-2.0).
+5. The version bump, store and privacy text, tag and submission.

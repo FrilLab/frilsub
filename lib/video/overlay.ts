@@ -145,7 +145,7 @@ export function buildOverlayCues(
       !Number.isSafeInteger(cue.endMs) ||
       cue.endMs <= cue.startMs
     )
-      return null;
+      continue; // One cue without a usable range must not hide the others.
     const cleanPrimary = normalizeSubtitlePresentationText(cue.text);
     const cleanOther = other
       ? normalizeSubtitlePresentationText(other.text)
@@ -291,12 +291,12 @@ export function mountFloatingSubtitlePanel(
   const KEYBOARD_STEP = 16;
   const KEYBOARD_STEP_LARGE = 48;
   const MIN_W = 280;
-  const MAX_W = 760;
+  const MAX_W = 1600;
   const DEFAULT_W = 420;
   const MIN_H = 94;
-  const MAX_H = 420;
+  const MAX_H = 900;
   const MIN_FONT = 12;
-  const MAX_FONT = 42;
+  const MAX_FONT = 96;
   const DEFAULT_FONT = 16;
 
   // Keep aligned with computeResponsiveFontSize; this mount function is
@@ -413,7 +413,8 @@ export function mountFloatingSubtitlePanel(
       pointer-events: auto;
       position: fixed;
       min-width: 280px;
-      max-width: min(760px, calc(100vw - 16px));
+      max-width: calc(100vw - 16px);
+      max-height: calc(100vh - 16px);
       background: rgba(23, 23, 23, 0.92);
       color: #f5f5f5;
       border: 1px solid rgba(255, 255, 255, 0.14);
@@ -828,6 +829,7 @@ export function mountFloatingSubtitlePanel(
 
   const { select: srcSelect, shortLabel: srcShortLabel } =
     createLanguageControl("frilsub-panel-src");
+  languageControls.append(createSvg(["M5 12h14", "m12 5 7 7-7 7"], 10));
   const { select: tgtSelect, shortLabel: tgtShortLabel } =
     createLanguageControl("frilsub-panel-tgt");
 
@@ -1332,9 +1334,11 @@ export function mountFloatingSubtitlePanel(
       boundVideo && Number.isFinite(boundVideo.currentTime)
         ? Math.round(boundVideo.currentTime * 1000)
         : 0;
-    const activeText = boundVideo
-      ? lookupCueText(cues, timeMs, activeMaxDurForView())
-      : "";
+    // While a source swap is undecided, the cues may belong to other media.
+    const activeText =
+      boundVideo && !sourceBeforeSwap
+        ? lookupCueText(cues, timeMs, activeMaxDurForView())
+        : "";
 
     if (activeText !== lastRenderedSubtitle) {
       lastRenderedSubtitle = activeText;
@@ -1359,8 +1363,9 @@ export function mountFloatingSubtitlePanel(
     } else if (payload.errorMessage) {
       statusText = payload.errorMessage;
     } else if (
-      payload.translationStatus.state === "needs_consent" ||
-      payload.generationStatus.state === "needs_consent"
+      payload.generationStatus.state === "needs_consent" ||
+      (payload.translationStatus.state === "needs_consent" &&
+        (payload.view === "translated" || !payload.hasOriginalTrack))
     ) {
       statusText = payload.labels.consentNeededInTab;
     } else if (!isProcessing) {
@@ -1416,12 +1421,41 @@ export function mountFloatingSubtitlePanel(
   };
 
   const onVideoSyncEvent = () => {
+    rememberPlayback();
     renderSubtitle();
     if (boundVideo && !boundVideo.paused && !boundVideo.ended) {
       ensureRaf();
     } else {
       stopRaf();
     }
+  };
+
+  // A player that swaps `src` to change quality keeps the same recording: same
+  // length, same position. Decide once the new source reports both.
+  let sourceBeforeSwap: { durationMs: number; timeMs: number } | null = null;
+  let swapTimer: number | null = null;
+  let lastKnownTimeMs = 0;
+  let lastKnownDurationMs = 0;
+
+  const rememberPlayback = () => {
+    if (!boundVideo || sourceBeforeSwap) return;
+    if (Number.isFinite(boundVideo.duration) && boundVideo.duration > 0) {
+      lastKnownDurationMs = boundVideo.duration * 1000;
+      lastKnownTimeMs = boundVideo.currentTime * 1000;
+    }
+  };
+
+  const settleSourceSwap = () => {
+    swapTimer = null;
+    const before = sourceBeforeSwap;
+    sourceBeforeSwap = null;
+    if (!before || !boundVideo) return;
+    const sameRecording =
+      before.timeMs > 1_000 &&
+      Math.abs(boundVideo.duration * 1000 - before.durationMs) < 250 &&
+      Math.abs(boundVideo.currentTime * 1000 - before.timeMs) < 5_000;
+    if (sameRecording) renderSubtitle();
+    else clearSubtitlesForVideoReplacement();
   };
 
   const clearSubtitlesForVideoReplacement = () => {
@@ -1452,7 +1486,13 @@ export function mountFloatingSubtitlePanel(
     const nextSrc = boundVideo.currentSrc || boundVideo.src || "";
     if (boundVideoSrc && nextSrc && nextSrc !== boundVideoSrc) {
       boundVideoSrc = nextSrc;
-      clearSubtitlesForVideoReplacement();
+      sourceBeforeSwap ??= {
+        durationMs: lastKnownDurationMs,
+        timeMs: lastKnownTimeMs,
+      };
+      renderSubtitle();
+      if (swapTimer !== null) window.clearTimeout(swapTimer);
+      swapTimer = window.setTimeout(settleSourceSwap, 2_500);
     } else if (!boundVideoSrc && nextSrc) {
       boundVideoSrc = nextSrc;
       void chrome.runtime
@@ -1497,6 +1537,9 @@ export function mountFloatingSubtitlePanel(
       "webkitendfullscreen",
       syncFullscreenPresentation,
     );
+    if (swapTimer !== null) window.clearTimeout(swapTimer);
+    swapTimer = null;
+    sourceBeforeSwap = null;
     boundVideo = null;
     boundVideoSrc = "";
   };
@@ -1676,7 +1719,9 @@ export function mountFloatingSubtitlePanel(
     );
     const shortLanguage = (code: string) =>
       code ? (code.split("-")[0] ?? code).toUpperCase() : labels.autoLanguage;
-    srcShortLabel.textContent = shortLanguage(payload.sourceLanguage);
+    srcShortLabel.textContent = shortLanguage(
+      payload.sourceLanguage || payload.detectedSourceLanguage,
+    );
     tgtShortLabel.textContent = shortLanguage(payload.targetLanguage);
     srcSelect.title = srcSelect.selectedOptions[0]?.textContent ?? "";
     tgtSelect.title = tgtSelect.selectedOptions[0]?.textContent ?? "";

@@ -165,7 +165,7 @@ describe("Session-scoped generated subtitle and translation caching (#110)", () 
       cacheIdentity: identity,
       status: "complete",
       coveredThroughMs: 4_000,
-      completedChunkIndices: [0],
+      completedRanges: [[0, 25_000]],
       failedChunkIndices: [],
     });
     expect(saved).not.toBeNull();

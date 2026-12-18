@@ -119,18 +119,6 @@
   "sourceLanguage": {
     "message": "原文言語"
   },
-  "languageUnknown": {
-    "message": "未確認"
-  },
-  "languageEnglish": {
-    "message": "英語"
-  },
-  "languageKorean": {
-    "message": "韓国語"
-  },
-  "languageJapanese": {
-    "message": "日本語"
-  },
   "detectLanguage": {
     "message": "言語を検出"
   },
@@ -143,23 +131,8 @@
   "languageUnavailable": {
     "message": "言語検出は利用できません"
   },
-  "aiState_unsupported": {
-    "message": "未対応"
-  },
-  "aiState_unavailable": {
-    "message": "利用不可"
-  },
-  "aiState_downloadable": {
-    "message": "モデルをダウンロード可能"
-  },
   "aiState_downloading": {
     "message": "モデルをダウンロード中"
-  },
-  "aiState_ready": {
-    "message": "準備完了"
-  },
-  "aiState_failure": {
-    "message": "失敗"
   },
   "targetLanguage": {
     "message": "翻訳先"
@@ -179,65 +152,11 @@
   "viewTranslated": {
     "message": "訳文"
   },
-  "viewBilingual": {
-    "message": "二言語"
-  },
-  "translationPartial": {
-    "message": "字幕 $1 件の翻訳に失敗しました。"
-  },
-  "exportView": {
-    "message": "表示を出力"
-  },
   "timingUnavailable": {
     "message": "SRT/VTTには完全なタイムスタンプが必要です。"
   },
-  "findOverlayPlayer": {
-    "message": "字幕表示用の動画を探す"
-  },
-  "noPlayer": {
-    "message": "メインページにアクセス可能な動画がありません。"
-  },
   "videoPlayer": {
     "message": "動画"
-  },
-  "selectPlayer": {
-    "message": "動画を選択"
-  },
-  "unsupportedPlayer": {
-    "message": "ライブまたは長さ不明"
-  },
-  "startOverlay": {
-    "message": "動画に字幕を表示"
-  },
-  "updateOverlay": {
-    "message": "字幕を更新"
-  },
-  "stopOverlay": {
-    "message": "字幕表示を停止"
-  },
-  "overlayStarted": {
-    "message": "字幕を表示中"
-  },
-  "provenanceManual": {
-    "message": "手動入力"
-  },
-  "provenanceOriginal": {
-    "message": "オリジナル"
-  },
-  "provenanceEdited": {
-    "message": "編集済み"
-  },
-  "provenanceTranslated": {
-    "message": "翻訳済み"
-  },
-  "provenanceBilingual": {
-    "message": "二言語"
-  },
-  "editorModeText": {
-    "message": "テキスト"
-  },
-  "editorModeCues": {
-    "message": "キュー ($1)"
   },
   "revertEdits": {
     "message": "元に戻す"
@@ -290,77 +209,20 @@
   "cueIssue_overlap": {
     "message": "前のキューと時間が重なっています"
   },
-  "untimedTextEditNotice": {
-    "message": "テキストを直接編集すると時刻情報が解除されます。「元に戻す」で元の時刻を復元できます。"
-  },
-  "audioSectionLabel": {
-    "message": "録画音声"
-  },
-  "audioCount": {
-    "message": "音声リソース: $1"
-  },
-  "importLocalAudio": {
-    "message": "音声を読み込む"
-  },
-  "extractAudio": {
-    "message": "抽出"
-  },
-  "clearAudio": {
-    "message": "音声バッファを解放"
-  },
-  "audioKind_standalone": {
-    "message": "音声"
-  },
-  "audioKind_muxed": {
-    "message": "動画音声"
-  },
-  "audioKind_unsupported_stream": {
-    "message": "ストリーム"
-  },
-  "audioUnsupported_segmented_stream": {
-    "message": "分割ストリーム (HLS/DASH) は非対応です。"
-  },
-  "audioUnsupported_oversized": {
-    "message": "50 MB の音声サイズ上限を超えています。"
-  },
-  "audioUnsupported_unsupported_codec": {
-    "message": "未対応の音声コーデックです。"
-  },
   "audioStage_fetching": {
     "message": "選択した音声を取得中…"
-  },
-  "audioStage_decode": {
-    "message": "オフラインで音声をデコード中…"
-  },
-  "audioStage_resample": {
-    "message": "16 kHz モノラルへリサンプリング中…"
-  },
-  "audioStage_segment": {
-    "message": "発話・無音区間を解析中…"
-  },
-  "audioSourceLocal": {
-    "message": "ローカルファイル"
-  },
-  "audioSourceDetected": {
-    "message": "検出された音声"
-  },
-  "audioIntervalsSummary": {
-    "message": "発話/無音: $1"
-  },
-  "audioTimelineOffset": {
-    "message": "オフセット +$1"
   },
   "audioUnavailable": {
     "message": "この音声リソースは利用できなくなりました。"
   },
   "audioUnsupportedStream": {
-    "message": "分割ストリーム (HLS/DASH) は非対応です。"
+    "message": "このストリーム形式は字幕生成に利用できません。"
   },
   "audioUnsupportedCodec": {
     "message": "この音声形式またはコーデックをデコードできません。"
   },
   "audioTooLarge": {
-    "message": "音声ファイルが 50 MB の上限を超えています。"
+    "message": "このサーバーは部分ダウンロードに対応していないため、50 MBを超えるファイルは処理できません。"
   },
   "audioTooLong": {
     "message": "音声の長さが 30 分の上限を超えています。"
@@ -374,20 +236,8 @@
   "audioDecoderUnavailable": {
     "message": "このブラウザーではオフライン音声デコードを利用できません。"
   },
-  "audioExtracted": {
-    "message": "音声をローカルで抽出しました。"
-  },
-  "sttLanguage": {
-    "message": "音声言語"
-  },
   "generateSubtitles": {
     "message": "字幕を生成"
-  },
-  "sttProgressChunks": {
-    "message": "チャンクを文字起こし中: $1"
-  },
-  "sttEnginePending": {
-    "message": "オンデバイス STT エンジン承認 (#91) までローカル字幕生成は利用できません。"
   },
   "sttUnavailable": {
     "message": "このデバイスで利用できるローカル STT エンジンがありません。"
@@ -398,107 +248,11 @@
   "sttNoSpeech": {
     "message": "音声から認識できる発話がありませんでした。"
   },
-  "sttPartialFailure": {
-    "message": "$1 個のチャンクの変換に失敗しました。"
-  },
-  "sttGenerated": {
-    "message": "ローカル字幕トラックを生成しました。"
-  },
-  "provenanceGenerated": {
-    "message": "生成済み"
-  },
-  "provenanceGeneratedEdited": {
-    "message": "生成済み · 編集済み"
-  },
-  "provenanceGeneratedTranslated": {
-    "message": "生成済み · 翻訳済み"
-  },
-  "provenanceGeneratedBilingual": {
-    "message": "生成済み · 二言語"
-  },
-  "viewGenerated": {
-    "message": "生成テキスト"
-  },
-  "timingProvenance_accurate": {
-    "message": "正確なタイムスタンプ"
-  },
-  "timingProvenance_approximate": {
-    "message": "おおよそのタイムスタンプ"
-  },
-  "timingProvenance_unavailable": {
-    "message": "タイムスタンプなし"
-  },
-  "timingBasis_media_time": {
-    "message": "メディア時間軸"
-  },
-  "timingBasis_local_file_time": {
-    "message": "ローカルファイル時間軸"
-  },
-  "overlayApproximateNotice": {
-    "message": "オーバーレイには生成されたおおよそのタイムスタンプが使われます。"
-  },
-  "generatedHistoryLabel": {
-    "message": "生成された字幕履歴"
-  },
-  "generatedCount": {
-    "message": "生成された字幕: $1"
-  },
-  "removeGeneratedTranscript": {
-    "message": "生成された字幕 $1 を削除"
-  },
-  "exportApproximateNotice": {
-    "message": "SRT/VTT 出力には生成されたおおよそのタイムスタンプが使われます。"
-  },
-  "exportUntimedUseTxt": {
-    "message": "信頼できるタイムスタンプがないため、TXT で出力してください。"
-  },
-  "openWorkspaceTab": {
-    "message": "長時間の音声処理用にタブで開く"
-  },
-  "sttDownloadModel": {
-    "message": "モデルをダウンロード ($1)"
-  },
-  "sttRetryDownload": {
-    "message": "ダウンロードを再試行 ($1)"
-  },
-  "sttDeleteModel": {
-    "message": "キャッシュ済み音声モデルを削除"
-  },
-  "sttModelDeleted": {
-    "message": "キャッシュ済み音声モデルを削除しました。"
-  },
   "sttIntegrityFailed": {
     "message": "音声モデルのチェックサム検証に失敗しました。再試行してください。"
   },
-  "sttLanguageAuto": {
-    "message": "自動 (音声言語を検出)"
-  },
-  "sttDetectedLanguage": {
-    "message": "検出された音声: $1"
-  },
-  "sttLanguageUncertain": {
-    "message": "言語の判定が不確実または複数言語が混在しています。必要に応じて手動で選択してください。"
-  },
   "sttLanguageRequired": {
     "message": "音声言語を自動検出できませんでした。言語を手動で選択して再試行してください。"
-  },
-  "sttLanguageStaleNotice": {
-    "message": "音声言語が変更されました。抽出済み音声から再生成すると字幕が更新されます。"
-  },
-  "regenerateSubtitles": {
-    "message": "字幕を再生成"
-  },
-  "sttOutputLanguage": {
-    "message": "生成字幕: $1"
-  },
-  "sttRequestedLanguage": {
-    "message": "選択言語: $1"
-  },
-  "translationRouteDirect": {
-    "message": "直接翻訳: $1"
-  },
-  "translationRoutePivotEn": {
-    "message": "英語経由: $1"
   },
   "translationRouteUnavailable": {
     "message": "この言語ペアで利用できるローカル翻訳ルートがありません。"
@@ -509,56 +263,14 @@
   "translationDownloadAndRun": {
     "message": "モデルをダウンロードして翻訳"
   },
-  "translationDownloadPivotAndRun": {
-    "message": "英語経由モデルをダウンロードして翻訳"
-  },
   "generateAndTranslateSubtitles": {
     "message": "生成して翻訳"
   },
-  "regenerateAndTranslateSubtitles": {
-    "message": "再生成して翻訳"
-  },
-  "progressiveGeneratedCoverage": {
-    "message": "生成済み範囲: $1"
-  },
-  "progressiveTranslatedCoverage": {
-    "message": "翻訳済み範囲: $1"
-  },
-  "progressivePartialNotice": {
-    "message": "部分字幕 ($1) — 残りの音声は処理されていません。"
-  },
-  "progressiveCompleted": {
-    "message": "ローカル字幕の生成と翻訳が完了しました。"
-  },
-  "progressiveStrategySequential": {
-    "message": "安全順次モード"
-  },
-  "progressiveStrategyPipelined": {
-    "message": "段階的パイプラインモード"
-  },
-  "cacheReusedNotice": {
-    "message": "セッションキャッシュから再利用済み (再文字起こしなし)。"
-  },
   "cachePartialNotice": {
-    "message": "部分字幕がキャッシュ済み ($1) — 残りの音声を続けて処理できます。"
-  },
-  "cacheTranslationReused": {
-    "message": "キャッシュ済み翻訳を再利用しました。"
-  },
-  "clearSessionCache": {
-    "message": "セッションキャッシュを削除"
-  },
-  "sessionCacheCleared": {
-    "message": "タブのセッションキャッシュを削除しました。"
-  },
-  "retranslateSubtitles": {
-    "message": "再翻訳"
+    "message": "字幕は途中まで生成されています。再開すると残りを生成します。"
   },
   "resumeRemaining": {
     "message": "残りを再開"
-  },
-  "cachedTargetsSummary": {
-    "message": "キャッシュ: $1"
   },
   "showFloatingPanel": {
     "message": "フローティング字幕パネルを表示"
@@ -600,16 +312,13 @@
     "message": "字幕を生成するメディアを選択してください："
   },
   "mediaUnsupportedSegmented": {
-    "message": "分割ストリーム（HLS/DASH/MSE）はローカル字幕生成に対応していません。"
+    "message": "このプレーヤーは音声ファイルを公開していないため、字幕を生成できません。動画に字幕がある場合は、プレーヤーで字幕をオフにしてからオンにすると検出できます。"
   },
   "mediaUnsupportedDrm": {
     "message": "DRMで保護された動画音声にはアクセスできません。"
   },
   "mediaUnsupportedLive": {
     "message": "ライブストリームは字幕生成に対応していません。"
-  },
-  "mediaUnsupportedOversized": {
-    "message": "このメディアは 50 MB のローカル処理上限を超えています。"
   },
   "generatingSubtitles": {
     "message": "字幕を生成中…"
@@ -626,14 +335,8 @@
   "closePanel": {
     "message": "字幕パネルを閉じる"
   },
-  "panelWaitingSubtitles": {
-    "message": "字幕を待機中…"
-  },
   "panelNotTranslatedYet": {
     "message": "未翻訳です。翻訳をクリックしてください。"
-  },
-  "panelOpenPopupToTranslate": {
-    "message": "ローカル翻訳を実行するにはツールバーから FrilSub を開いてください。"
   },
   "panelUntimedHint": {
     "message": "同期再生に必要なタイムスタンプがありません。"
@@ -648,13 +351,13 @@
     "message": "字幕が検出されていません。翻訳をクリックしてローカルで生成できます。"
   },
   "panelHintUnsupportedStream": {
-    "message": "字幕が検出されず、このストリームはローカル生成に非対応です。"
+    "message": "このプレーヤーは音声を公開していません。字幕がある場合はオフにしてからオンにしてください。"
   },
   "panelHintNoSubtitles": {
     "message": "字幕が検出されていません。字幕を有効にして動画を再生してください。"
   },
   "panelConsentNeeded": {
-    "message": "FrilSub タブでローカルモデルのダウンロードを承認してください。"
+    "message": "ローカルモデルのダウンロードが必要です。翻訳を押して確認してください。"
   },
   "runnerActiveSubtitle": {
     "message": "ローカルで字幕を処理しています。動画タブに戻っても処理は継続されます。"
@@ -667,15 +370,6 @@
   },
   "panelResizeHandle": {
     "message": "字幕パネルのサイズを変更"
-  },
-  "fontSize": {
-    "message": "文字サイズ"
-  },
-  "decreaseFontSize": {
-    "message": "文字サイズを小さくする"
-  },
-  "increaseFontSize": {
-    "message": "文字サイズを大きくする"
   },
   "retry": {
     "message": "再試行"

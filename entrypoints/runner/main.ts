@@ -10,35 +10,37 @@ import {
   resolveTranslationRoute,
   type TranslationRoutePlan,
 } from "../../lib/ai/translation-route";
-import {
-  extractAudioFromBuffer,
-  releaseExtractedAudio,
-} from "../../lib/audio/extractor";
-import { fetchAudioResource } from "../../lib/audio/fetcher";
+import { openRecordedMediaSource } from "../../lib/audio/recorded-media";
 import { loadSegmentedVodWindowedSource } from "../../lib/audio/segmented-vod";
 import {
-  createPcmWindowedAudioSource,
-  createWavWindowedAudioSource,
+  completedWindowRanges,
   type WindowedAudioSource,
+  windowsWithinRanges,
 } from "../../lib/audio/windowed-decoder";
 import { hasHostAccess } from "../../lib/permissions";
+import { setBackgroundSpeed } from "../../lib/stt/background-speed";
 import { getDefaultLocalSttEngine } from "../../lib/stt/engine";
 import {
-  computeAudioFingerprint,
-  createAudioFingerprintBuilder,
   findMatchingCachedTranslation,
   findMatchingGeneratedCache,
+  findResumableGeneratedRecord,
   type GeneratedCacheIdentity,
   type GeneratedTranscriptRecord,
 } from "../../lib/stt/history";
 import { WHISPER_AUTO_LANGUAGE } from "../../lib/stt/languages";
 import {
+  type ProgressiveJobControls,
   type ProgressiveJobSnapshot,
+  type ProgressiveSubtitleJobResult,
   runProgressiveWindowedSubtitleJob,
 } from "../../lib/stt/progressive-pipeline";
 import { WHISPER_BASE_Q8_REVISION } from "../../lib/stt/whisper-model";
-import type { AudioEntry, ExtractedAudioSource } from "../../types/audio";
-import type { RunnerRuntimeMessage, SubtitleTrack } from "../../types/subtitle";
+import type { AudioEntry } from "../../types/audio";
+import type {
+  CancelledGeneration,
+  RunnerRuntimeMessage,
+  SubtitleTrack,
+} from "../../types/subtitle";
 
 type StartGenerationCommand = {
   type: "RUNNER_START_GENERATION";
@@ -54,6 +56,7 @@ type StartGenerationCommand = {
   allowTranslationDownload: boolean;
   priorityStartMs?: number;
   existingGeneratedRecords: readonly GeneratedTranscriptRecord[];
+  resumeRecordId?: string;
 };
 
 type StartTranslationCommand = {
@@ -82,11 +85,21 @@ type PlayheadSeekCommand = {
   timeMs: number;
 };
 
+type SetTranslationCommand = {
+  type: "RUNNER_SET_TRANSLATION";
+  tabId: number;
+  jobId: string;
+  /** `null` stops translating while recognition continues. */
+  targetLanguage: string | null;
+  allowTranslationDownload: boolean;
+};
+
 type RunnerCommand =
   | StartGenerationCommand
   | StartTranslationCommand
   | CancelJobCommand
   | PlayheadSeekCommand
+  | SetTranslationCommand
   | { type: "RUNNER_PING" };
 
 interface ActiveRunnerTask {
@@ -97,6 +110,10 @@ interface ActiveRunnerTask {
   readonly controller: AbortController;
   label: string;
   statusText: string;
+  /** Present while speech recognition runs; changes translation in place. */
+  setTranslation?: ProgressiveJobControls["setTranslationTarget"] | undefined;
+  /** Resolves with the finished cues once a cancelled recognition run stops. */
+  partialResult?: Promise<CancelledGeneration | null>;
   pendingConsent?:
     | {
         kind: "stt" | "translation";
@@ -106,6 +123,15 @@ interface ActiveRunnerTask {
         onCancel: () => void;
       }
     | undefined;
+}
+
+function reportConsentAnswered(tabId: number) {
+  void chrome.runtime
+    .sendMessage({
+      type: "RUNNER_CONSENT_ANSWERED",
+      tabId,
+    } satisfies RunnerRuntimeMessage)
+    .catch(() => undefined);
 }
 
 const activeTasks = new Map<number, ActiveRunnerTask>();
@@ -196,7 +222,28 @@ function scheduleIdleCloseCheck() {
   }, 4_000);
 }
 
+let renderedCards = "";
+const statusElements = new Map<string, HTMLElement>();
+
 function renderRunnerUi() {
+  setBackgroundSpeed(activeTasks.size > 0);
+  // Progress arrives several times a second. Rebuild only when the cards change
+  // so a button is never replaced in the middle of a click.
+  const cards = JSON.stringify(
+    [...activeTasks.values()].map((task) => [
+      task.jobId,
+      task.label,
+      task.pendingConsent?.promptText,
+    ]),
+  );
+  for (const task of activeTasks.values()) {
+    const status = statusElements.get(task.jobId);
+    if (status) status.textContent = task.statusText;
+  }
+  if (cards === renderedCards) return;
+  renderedCards = cards;
+  statusElements.clear();
+
   const subtitleEl = document.getElementById("runner-subtitle");
   const listEl = document.getElementById("runner-tasks");
   if (!subtitleEl || !listEl) return;
@@ -220,6 +267,7 @@ function renderRunnerUi() {
     const meta = document.createElement("p");
     meta.className = "task-meta";
     meta.textContent = task.statusText;
+    statusElements.set(task.jobId, meta);
 
     const actions = document.createElement("div");
     actions.className = "actions";
@@ -233,12 +281,16 @@ function renderRunnerUi() {
       confirmBtn.addEventListener("click", () => {
         // Direct user click supplies genuine Chrome user activation.
         consent.onConfirm();
+        reportConsentAnswered(task.tabId);
       });
 
       const cancelBtn = document.createElement("button");
       cancelBtn.type = "button";
       cancelBtn.textContent = msg("cancelAi");
-      cancelBtn.addEventListener("click", () => consent.onCancel());
+      cancelBtn.addEventListener("click", () => {
+        consent.onCancel();
+        reportConsentAnswered(task.tabId);
+      });
       actions.append(confirmBtn, cancelBtn);
     } else {
       const cancelBtn = document.createElement("button");
@@ -311,7 +363,6 @@ async function executeGenerationInsideTask(
   cmd: StartGenerationCommand,
 ) {
   const { controller } = task;
-  let extracted: ExtractedAudioSource | null = null;
   let windowedSource: WindowedAudioSource | null = null;
   const isCurrent = () =>
     activeTasks.get(cmd.tabId)?.jobId === cmd.jobId &&
@@ -320,8 +371,6 @@ async function executeGenerationInsideTask(
   const finishCleanup = () => {
     windowedSource?.releaseAll();
     windowedSource = null;
-    releaseExtractedAudio(extracted);
-    extracted = null;
     if (activeTasks.get(cmd.tabId)?.jobId === cmd.jobId) {
       activeTasks.delete(cmd.tabId);
     }
@@ -469,115 +518,47 @@ async function executeGenerationInsideTask(
       cmd.resource.kind === "hls-manifest" ||
       cmd.resource.kind === "dash-manifest"
     ) {
-      // Unencrypted on-demand HLS/DASH VOD pipeline: fetches & decodes strictly
-      // one bounded ~25s window at a time without downloading the full stream.
-      windowedSource = await loadSegmentedVodWindowedSource(
+      const opened = await loadSegmentedVodWindowedSource(
         cmd.resource.url,
         cmd.resource.kind,
         baseAudioMeta,
         { signal: controller.signal, authorizeUrl: hasHostAccess },
       );
-      if (!isCurrent()) {
-        finishCleanup();
-        return;
-      }
-      // Segmented media is fetched on demand. Skip transcript cache identity
-      // here rather than reading every segment up front or fingerprinting only
-      // a short prefix of the recording.
+      windowedSource = opened.source;
+      fingerprint = opened.fingerprint;
     } else {
-      let fetched: Awaited<ReturnType<typeof fetchAudioResource>> | null =
-        await fetchAudioResource(cmd.resource.url, controller.signal);
-      if (!isCurrent()) {
-        fetched = null;
-        finishCleanup();
-        return;
-      }
-
-      // Format-aware bounded decoding: RIFF/WAVE PCM-16 decodes strictly one 25s
-      // window at a time without allocating a full-duration decoded PCM buffer.
-      const wavWindowed = createWavWindowedAudioSource(
-        fetched.buffer,
+      const opened = await openRecordedMediaSource(
+        cmd.resource.url,
         baseAudioMeta,
+        { signal: controller.signal, authorizeUrl: hasHostAccess },
       );
-      if (wavWindowed) {
-        windowedSource = wavWindowed;
-        const fingerprintBuilder = createAudioFingerprintBuilder({
-          sourceType: wavWindowed.meta.sourceType,
-          format: wavWindowed.meta.format,
-          timelineOffsetMs: wavWindowed.meta.timelineOffsetMs,
-          ...(wavWindowed.meta.pageOrigin
-            ? { pageOrigin: wavWindowed.meta.pageOrigin }
-            : {}),
-          sampleRate: wavWindowed.meta.sampleRate,
-          durationMs: wavWindowed.meta.durationMs,
-          byteLength: wavWindowed.meta.byteLength,
-        });
-        if (fingerprintBuilder) {
-          // Hash the complete WAV content one decoded window at a time. This
-          // keeps warm-cache identity safe without allocating full-duration PCM.
-          for (const descriptor of wavWindowed.windows) {
-            if (!isCurrent()) {
-              finishCleanup();
-              return;
-            }
-            const window = await wavWindowed.decodeWindow(descriptor.index);
-            try {
-              fingerprintBuilder.update(window.samples);
-            } finally {
-              wavWindowed.releaseWindow(window);
-            }
-          }
-          fingerprint = fingerprintBuilder.finish();
-        }
-      } else {
-        extracted = await extractAudioFromBuffer(
-          fetched.buffer,
-          baseAudioMeta,
-          {
-            signal: controller.signal,
-            onStage: (stage) => {
-              if (!isCurrent()) return;
-              const progressText = msg(`audioStage_${stage}`);
-              task.statusText = progressText;
-              renderRunnerUi();
-              sendUpdate({
-                tabId: cmd.tabId,
-                tabRevision: cmd.tabRevision,
-                jobId: cmd.jobId,
-                playerId: cmd.playerId,
-                status: "extracting",
-                progressText,
-              });
-            },
-          },
-        );
-        // Immediately release compressed download buffer once decoded into mono PCM.
-        fetched = null;
-        if (!isCurrent()) {
-          finishCleanup();
-          return;
-        }
-        fingerprint = computeAudioFingerprint(extracted);
-        windowedSource = createPcmWindowedAudioSource(extracted);
-      }
+      windowedSource = opened.source;
+      fingerprint = opened.fingerprint;
     }
     if (!isCurrent()) {
       finishCleanup();
       return;
     }
 
-    const sourceMeta = windowedSource.meta;
-    const cachedMatch = fingerprint
-      ? findMatchingGeneratedCache(cmd.existingGeneratedRecords, {
-          sourceType: sourceMeta.sourceType,
-          pageOrigin: sourceMeta.pageOrigin,
-          audioFingerprint: fingerprint,
-          durationMs: sourceMeta.durationMs,
-          timelineOffsetMs: sourceMeta.timelineOffsetMs,
-          modelRevision: WHISPER_BASE_Q8_REVISION,
-          requestedLanguage: sttLang,
-        })
-      : null;
+    const { meta: sourceMeta, windows: mediaWindows } = windowedSource;
+    const cacheQuery = {
+      sourceType: sourceMeta.sourceType,
+      pageOrigin: sourceMeta.pageOrigin,
+      durationMs: sourceMeta.durationMs,
+      timelineOffsetMs: sourceMeta.timelineOffsetMs,
+      modelRevision: WHISPER_BASE_Q8_REVISION,
+      requestedLanguage: sttLang,
+    };
+    const cachedMatch =
+      findMatchingGeneratedCache(cmd.existingGeneratedRecords, {
+        ...cacheQuery,
+        audioFingerprint: fingerprint,
+      }) ??
+      findResumableGeneratedRecord(
+        cmd.existingGeneratedRecords,
+        cmd.resumeRecordId,
+        cacheQuery,
+      );
 
     const generatedFilename = `${sourceMeta.name}.vtt`;
 
@@ -626,8 +607,6 @@ async function executeGenerationInsideTask(
       // Translate the cached transcript without re-running Whisper STT.
       windowedSource.releaseAll();
       windowedSource = null;
-      releaseExtractedAudio(extracted);
-      extracted = null;
       await executeTranslationInsideTask(
         task,
         {
@@ -653,11 +632,14 @@ async function executeGenerationInsideTask(
       return;
     }
 
+    const finishedWindows = windowsWithinRanges(
+      mediaWindows,
+      cachedMatch?.completedRanges ?? [],
+    );
     const resumePartial =
       cachedMatch?.status === "partial" &&
       cachedMatch.recognizedTrack.timing === "timed" &&
-      Array.isArray(cachedMatch.completedChunkIndices) &&
-      cachedMatch.completedChunkIndices.length > 0
+      finishedWindows.length > 0
         ? cachedMatch
         : null;
     const partialTargetLanguage =
@@ -676,14 +658,54 @@ async function executeGenerationInsideTask(
           resumePartial.recognizedTrack.language,
         )
       : null;
+    // Cues of any window that will be recognized again would appear twice.
+    const initialCues =
+      resumePartial?.recognizedTrack.timing === "timed"
+        ? resumePartial.recognizedTrack.cues.filter((cue) =>
+            finishedWindows.some((window) => {
+              const atMs = cue.startMs - sourceMeta.timelineOffsetMs;
+              return atMs >= window.sourceStartMs && atMs < window.sourceEndMs;
+            }),
+          )
+        : [];
+    const initialCueIds = new Set(initialCues.map((cue) => cue.id));
     const initialTranslations =
       cachedPartialTr?.translatedTrack.timing === "timed"
         ? new Map(
             cachedPartialTr.translatedTrack.cues
-              .filter((c) => c.text.trim().length > 0)
+              .filter((c) => initialCueIds.has(c.id) && c.text.trim())
               .map((c) => [c.id, c.text]),
           )
         : undefined;
+
+    let targetLanguage = cmd.targetLanguage;
+    const offerTranslationDownload = (snap: ProgressiveJobSnapshot) => {
+      const needed = snap.translationStage === "download_required";
+      if (needed === (task.pendingConsent?.kind === "translation")) return;
+      if (!needed) {
+        task.pendingConsent = undefined;
+        return;
+      }
+      const dismiss = () => {
+        task.pendingConsent = undefined;
+        renderRunnerUi();
+      };
+      task.pendingConsent = {
+        kind: "translation",
+        promptText: msg(
+          snap.pendingTranslationPlan?.kind === "pivot-en"
+            ? "translationConsentPivotPrompt"
+            : "translationConsentPrompt",
+        ),
+        buttonText: msg("translationDownloadAndRun"),
+        onConfirm: () => {
+          dismiss();
+          // Runs inside the click, so Chrome allows the model download.
+          task.setTranslation?.(targetLanguage, true);
+        },
+        onCancel: dismiss,
+      };
+    };
 
     let lastSnapSentAt = 0;
     let lastReportedTrStage = "";
@@ -709,6 +731,7 @@ async function executeGenerationInsideTask(
       }
       lastSnapSentAt = nowMs;
       lastReportedTrStage = snap.translationStage;
+      if (stageChanged) offerTranslationDownload(snap);
 
       const genText = `${msg("generatingSubtitles")} · ${formatDuration(snap.completedAudioDurationMs)} / ${formatDuration(snap.totalDurationMs)}`;
       const progressText =
@@ -748,7 +771,9 @@ async function executeGenerationInsideTask(
         ...(snap.originalTrack ? { recognizedTrack: snap.originalTrack } : {}),
         ...(snap.translatedTrack
           ? { translatedTrack: snap.translatedTrack }
-          : {}),
+          : snap.translationStage === "skipped_same_language"
+            ? { translatedTrack: null }
+            : {}),
         ...(snap.routeKind ? { translationRouteKind: snap.routeKind } : {}),
         ...(snap.pendingTranslationPlan?.kind === "direct" ||
         snap.pendingTranslationPlan?.kind === "pivot-en"
@@ -760,23 +785,56 @@ async function executeGenerationInsideTask(
       });
     };
 
+    const cacheIdentityFor = (
+      result: Extract<ProgressiveSubtitleJobResult, { ok: true }>,
+    ): GeneratedCacheIdentity | undefined =>
+      fingerprint
+        ? {
+            sourceType: sourceMeta.sourceType,
+            ...(sourceMeta.pageOrigin
+              ? { pageOrigin: sourceMeta.pageOrigin }
+              : {}),
+            sourceAudioId: sourceMeta.id,
+            audioFingerprint: fingerprint,
+            timelineOffsetMs: sourceMeta.timelineOffsetMs,
+            durationMs: sourceMeta.durationMs,
+            engineId: result.track.generated?.engineId ?? "whisper-base-q8",
+            modelRevision: WHISPER_BASE_Q8_REVISION,
+            requestedLanguage: result.requestedLanguage,
+            outputLanguage: result.outputLanguage,
+          }
+        : undefined;
+
+    let settlePartial: (value: CancelledGeneration | null) => void = () =>
+      undefined;
+    task.partialResult = new Promise((resolve) => {
+      settlePartial = resolve;
+    });
     const result = await runProgressiveWindowedSubtitleJob(windowedSource, {
       jobId: cmd.jobId,
       mode: cmd.withTranslation ? "generate-and-translate" : "generate-only",
       sourceLanguage: sttLang,
       targetLanguage: cmd.targetLanguage,
-      resolveTargetLanguage: (sourceLanguage) =>
-        resolveTargetLanguageForJob(cmd, sourceLanguage),
+      resolveTargetLanguage: async (sourceLanguage) => {
+        targetLanguage = await resolveTargetLanguageForJob(cmd, sourceLanguage);
+        return targetLanguage;
+      },
+      onControls: (controls) => {
+        task.setTranslation = (target, allowDownload) => {
+          if (target !== null) targetLanguage = target;
+          controls.setTranslationTarget(target, allowDownload);
+        };
+      },
       allowTranslationDownload: cmd.allowTranslationDownload,
       ...(cmd.priorityStartMs !== undefined
         ? { priorityStartMs: cmd.priorityStartMs }
         : {}),
       getPriorityStartMs: () =>
         livePlayheadByTab.get(cmd.tabId) ?? cmd.priorityStartMs,
-      ...(resumePartial && resumePartial.recognizedTrack.timing === "timed"
+      ...(resumePartial
         ? {
-            initialCues: resumePartial.recognizedTrack.cues,
-            skipChunkIndices: new Set(resumePartial.completedChunkIndices),
+            initialCues,
+            skipChunkIndices: new Set(finishedWindows.map((w) => w.index)),
             ...(initialTranslations ? { initialTranslations } : {}),
           }
         : {}),
@@ -784,7 +842,30 @@ async function executeGenerationInsideTask(
       onSnapshot: pushProgressiveSnap,
     });
 
-    if (!isCurrent()) return;
+    if (!isCurrent()) {
+      const cancelledIdentity = result.ok
+        ? cacheIdentityFor(result)
+        : undefined;
+      settlePartial(
+        result.ok
+          ? {
+              recognizedTrack: result.track,
+              filename: generatedFilename,
+              ...(cancelledIdentity
+                ? { cacheIdentity: cancelledIdentity }
+                : {}),
+              generatedThroughMs: result.snapshot.generatedThroughMs,
+              completedRanges: completedWindowRanges(
+                mediaWindows,
+                result.completedChunkIndices,
+              ),
+              failedChunkIndices: result.failedSttChunkIndices,
+              ...(resumePartial ? { continuesId: resumePartial.id } : {}),
+            }
+          : null,
+      );
+      return;
+    }
 
     if (!result.ok) {
       const errorKey =
@@ -796,7 +877,7 @@ async function executeGenerationInsideTask(
               ? "sttUnavailable"
               : result.status === "cancelled"
                 ? undefined
-                : "sttFailed";
+                : mapKnownErrorKey(new Error(result.errorCode), "sttFailed");
       sendUpdate({
         tabId: cmd.tabId,
         tabRevision: cmd.tabRevision,
@@ -810,22 +891,7 @@ async function executeGenerationInsideTask(
       return;
     }
 
-    const cacheIdentity: GeneratedCacheIdentity | undefined = fingerprint
-      ? {
-          sourceType: sourceMeta.sourceType,
-          ...(sourceMeta.pageOrigin
-            ? { pageOrigin: sourceMeta.pageOrigin }
-            : {}),
-          sourceAudioId: sourceMeta.id,
-          audioFingerprint: fingerprint,
-          timelineOffsetMs: sourceMeta.timelineOffsetMs,
-          durationMs: sourceMeta.durationMs,
-          engineId: result.track.generated?.engineId ?? "whisper-base-q8",
-          modelRevision: WHISPER_BASE_Q8_REVISION,
-          requestedLanguage: result.requestedLanguage,
-          outputLanguage: result.outputLanguage,
-        }
-      : undefined;
+    const cacheIdentity = cacheIdentityFor(result);
 
     const finalTrErrorKey =
       result.translationStage === "unsupported"
@@ -866,12 +932,17 @@ async function executeGenerationInsideTask(
       failedUnits: result.failedSttChunkIndices.length,
       hasGaps: result.isPartial,
       ...(cacheIdentity ? { cacheIdentity } : {}),
-      completedChunkIndices: result.completedChunkIndices,
+      ...(resumePartial ? { continuesId: resumePartial.id } : {}),
+      completedRanges: completedWindowRanges(
+        mediaWindows,
+        result.completedChunkIndices,
+      ),
       failedChunkIndices: result.failedSttChunkIndices,
       isPartial: result.isPartial,
     });
     finishCleanup();
   } catch (error) {
+    task.partialResult = Promise.resolve(null);
     if (isCurrent()) {
       sendUpdate({
         tabId: cmd.tabId,
@@ -1233,6 +1304,16 @@ chrome.runtime.onMessage.addListener(
     }
     const cmd = message as RunnerCommand;
     if (cmd.type === "RUNNER_PING") {
+      void chrome.tabs
+        .getCurrent()
+        .then((tab) => sendResponse({ ok: true, tabId: tab?.id }));
+      return true;
+    }
+    if (cmd.type === "RUNNER_SET_TRANSLATION") {
+      const task = activeTasks.get(cmd.tabId);
+      if (task?.jobId === cmd.jobId) {
+        task.setTranslation?.(cmd.targetLanguage, cmd.allowTranslationDownload);
+      }
       sendResponse({ ok: true });
       return;
     }
@@ -1247,9 +1328,20 @@ chrome.runtime.onMessage.addListener(
       return;
     }
     if (cmd.type === "RUNNER_CANCEL_JOB") {
+      const task = activeTasks.get(cmd.tabId);
+      const cancels = task && (!cmd.jobId || cmd.jobId === task.jobId);
       cancelTask(cmd.tabId, cmd.jobId);
-      sendResponse({ ok: true });
-      return;
+      if (!cancels || !task.partialResult) {
+        sendResponse({ ok: true });
+        return;
+      }
+      void Promise.race([
+        task.partialResult,
+        new Promise<null>((resolve) =>
+          window.setTimeout(() => resolve(null), 4_000),
+        ),
+      ]).then((partial) => sendResponse({ ok: true, partial }));
+      return true;
     }
     if (cmd.type === "RUNNER_PLAYHEAD_SEEK") {
       livePlayheadByTab.set(cmd.tabId, cmd.timeMs);

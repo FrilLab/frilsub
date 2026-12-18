@@ -219,7 +219,12 @@ export async function translateBoundedText(
         length = Array.from(chunk).length;
       }
     }
-    const output = await translateText(translator, chunk, { signal });
+    let output = await translateText(translator, chunk, { signal });
+    if (chunk.trim() && !output.trim()) {
+      // Chrome returns nothing for some unfinished phrases, which subtitle cues
+      // often are. Ending the phrase is enough to get its translation.
+      output = await translateText(translator, `${chunk.trim()}.`, { signal });
+    }
     if (chunk.trim() && !output.trim()) throw new Error("empty translation");
     result.push(output);
     cursor += length;

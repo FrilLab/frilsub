@@ -76,7 +76,7 @@ export type ExtensionMessage =
       cacheIdentity?: GeneratedCacheIdentityPayload;
       status?: "complete" | "partial";
       coveredThroughMs?: number;
-      completedChunkIndices?: readonly number[];
+      completedRanges?: readonly (readonly [number, number])[];
       failedChunkIndices?: readonly number[];
     }
   | {
@@ -195,6 +195,11 @@ export type ExtensionMessage =
       playerId?: string | null;
     }
   | {
+      type: "START_TAB_PRIMARY_ACTION";
+      tabId: number;
+      revision: number;
+    }
+  | {
       type: "START_TAB_TRANSLATION";
       tabId: number;
       revision: number;
@@ -217,9 +222,22 @@ export type ExtensionMessage =
   | { type: "FINISH_ACTIVATION"; tabId: number; id: string }
   | { type: "CANCEL_ACTIVATION"; tabId: number; id: string };
 
+/** Finished part of a generation job, returned when the user cancels it. */
+export interface CancelledGeneration {
+  recognizedTrack: SubtitleTrack;
+  filename: string;
+  cacheIdentity?: GeneratedCacheIdentityPayload;
+  generatedThroughMs: number;
+  completedRanges: readonly (readonly [number, number])[];
+  failedChunkIndices: readonly number[];
+  continuesId?: string;
+}
+
 export type RunnerRuntimeMessage =
   | { type: "RUNNER_READY" }
   | { type: "RUNNER_IDLE_CLOSE" }
+  /** The user answered a consent card; return them to their video tab. */
+  | { type: "RUNNER_CONSENT_ANSWERED"; tabId: number }
   | {
       type: "RUNNER_RESOLVE_TARGET_LANGUAGE";
       tabId: number;
@@ -278,8 +296,9 @@ export type RunnerRuntimeMessage =
         | "skipped_same_language";
       translationErrorKey?: string;
       cacheIdentity?: GeneratedCacheIdentityPayload;
-      completedChunkIndices?: readonly number[];
+      completedRanges?: readonly (readonly [number, number])[];
       failedChunkIndices?: readonly number[];
+      continuesId?: string;
       isPartial?: boolean;
       pendingModelSizeBytes?: number;
       pendingRouteKind?: "direct" | "pivot-en";

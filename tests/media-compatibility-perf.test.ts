@@ -13,31 +13,12 @@ import {
   parseHlsManifest,
 } from "../lib/audio/segmented-vod";
 import {
-  type BrowserDecodeAdapter,
   createSyntheticToneFixture,
   decodePcm16WavToMono,
 } from "../lib/stt-poc/audio";
 import { createDerivedTimedTrack } from "../lib/subtitles/serializer";
 import { resolveTabMediaCapability } from "../lib/video/media-capability";
 import type { AudioResourceSummary } from "../types/audio";
-
-function makeWavAdapter(): BrowserDecodeAdapter {
-  return {
-    async decodeAudioData(buffer: ArrayBuffer) {
-      const dec = decodePcm16WavToMono(buffer);
-      return {
-        sampleRate: dec.sampleRate,
-        length: dec.samples.length,
-        duration: dec.samples.length / dec.sampleRate,
-        numberOfChannels: dec.channels,
-        getChannelData: () => dec.samples,
-      };
-    },
-    async resampleToMono(decoded) {
-      return new Float32Array(decoded.getChannelData(0));
-    },
-  };
-}
 
 describe("shared media capability resolution layer", () => {
   it("prioritizes existing subtitles over audio STT and resolves VOD HLS/DASH and iframe players", () => {
@@ -200,7 +181,8 @@ seg3.wav
       },
       {
         windowDurationMs: 20_000,
-        adapter: makeWavAdapter(),
+        decodeSegment: async (bytes) =>
+          decodePcm16WavToMono(bytes.buffer).samples,
         fetchImpl: mockFetch,
         authorizeUrl: async () => true,
       },
@@ -306,6 +288,55 @@ https://cdn.example/segment.wav
       "permissionDenied",
     );
     expect(derivedFetch).not.toHaveBeenCalled();
+  });
+
+  it("tells recordings apart when only the segment query names them", async () => {
+    const open = async (
+      video: string,
+      token: string,
+      { ranges = true, fail = false } = {},
+    ) => {
+      const playlist = `#EXTM3U
+#EXTINF:6.0,
+/segment?video=${video}&part=1&sig=${token}
+#EXTINF:6.0,
+/segment?video=${video}&part=2&sig=${token}
+#EXT-X-ENDLIST`;
+      const fetchImpl = (async (url: string, init?: RequestInit) => {
+        if (url.includes(".m3u8")) return new Response(playlist);
+        if (fail) return new Response(null, { status: 503 });
+        const query = new URL(url).searchParams;
+        const body = new TextEncoder().encode(
+          `${query.get("video")}:${query.get("part")}:`.repeat(40_000),
+        );
+        const range = /bytes=(\d+)-(\d+)/.exec(
+          new Headers(init?.headers).get("range") ?? "",
+        );
+        return ranges && range
+          ? new Response(body.slice(Number(range[1]), Number(range[2]) + 1), {
+              status: 206,
+            })
+          : new Response(body);
+      }) as typeof fetch;
+      const { fingerprint } = await loadSegmentedVodWindowedSource(
+        "https://vod.example/index.m3u8",
+        "hls-manifest",
+        { id: "vod", name: "index.m3u8", format: "m3u8" },
+        { fetchImpl, authorizeUrl: async () => true },
+      );
+      return fingerprint;
+    };
+
+    const first = await open("A", "one");
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(await open("B", "one")).not.toBe(first);
+    // A renewed signature, or a server ignoring Range, is the same recording.
+    expect(await open("A", "two")).toBe(first);
+    expect(await open("A", "one", { ranges: false })).toBe(first);
+    // Segments that cannot be sampled must never look like another recording.
+    expect(await open("A", "one", { fail: true })).not.toBe(
+      await open("B", "one", { fail: true }),
+    );
   });
 
   it("parses static unencrypted DASH MPD and rejects DRM or dynamic live manifests", () => {

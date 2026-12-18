@@ -14,7 +14,6 @@ export type MediaAvailabilityState =
   | { readonly kind: "unsupported_drm" }
   | { readonly kind: "unsupported_live" }
   | { readonly kind: "unsupported_segmented" }
-  | { readonly kind: "unsupported_oversized" }
   | { readonly kind: "no_media" };
 
 /**
@@ -61,9 +60,6 @@ export function assessTabMediaAvailability(params: {
       resource.kind === "unsupported-stream" ||
       resource.unsupportedReason === "segmented_stream",
   );
-  const hasOversized = audioResources.some(
-    (resource) => resource.unsupportedReason === "oversized",
-  );
 
   // An MSE `blob:` URL does not identify which detected manifest powers the
   // player. Require the user to choose among candidate VOD manifests.
@@ -86,14 +82,6 @@ export function assessTabMediaAvailability(params: {
         matchConfidence: "exact_player",
       };
     }
-    const oversizedExact = audioResources.some(
-      (resource) =>
-        resource.urlHash === selectedPlayer.srcHash &&
-        resource.unsupportedReason === "oversized",
-    );
-    if (oversizedExact) {
-      return { kind: "unsupported_oversized" };
-    }
     const segmentedExact = audioResources.some(
       (resource) =>
         resource.urlHash === selectedPlayer.srcHash &&
@@ -113,10 +101,6 @@ export function assessTabMediaAvailability(params: {
 
   if (hasSegmented) {
     return { kind: "unsupported_segmented" };
-  }
-
-  if (hasOversized) {
-    return { kind: "unsupported_oversized" };
   }
 
   return { kind: "no_media" };

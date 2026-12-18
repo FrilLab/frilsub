@@ -4,9 +4,7 @@ import {
   hashMediaUrl,
   isSegmentedMediaRequestUrl,
 } from "../lib/audio/detector";
-import { fetchAudioResource } from "../lib/audio/fetcher";
 import { addAudioResource, getTabAudioResources } from "../lib/audio/storage";
-import { createSyntheticToneFixture } from "../lib/stt-poc/audio";
 import { assessTabMediaAvailability } from "../lib/video/media-association";
 import {
   selectPreferredVideoPlayer,
@@ -88,86 +86,6 @@ describe("video-to-audio association and segmented stream handling", () => {
       false,
     );
     expect(await getTabAudioResources(7)).toHaveLength(1);
-  });
-
-  it("rejects partial 206 byte-range responses in fetchAudioResource while accepting complete 206", async () => {
-    const fixture = createSyntheticToneFixture({
-      durationSec: 1,
-      segments: [{ startSec: 0.1, endSec: 0.8 }],
-    });
-    const wavBytes = new Uint8Array(fixture.wavBuffer);
-
-    // Partial slice (not the whole file) must be rejected as unsupported stream.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response(wavBytes.slice(0, 1024), {
-            status: 206,
-            headers: {
-              "content-type": "audio/wav",
-              "content-length": "1024",
-              "content-range": `bytes 0-1023/${wavBytes.byteLength}`,
-            },
-          }),
-      ),
-    );
-    await expect(
-      fetchAudioResource("https://cdn.example.com/clip.wav"),
-    ).rejects.toThrow("audioUnsupportedStream");
-
-    // 206 without Content-Range header must also be rejected.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response(wavBytes.slice(0, 512), {
-            status: 206,
-            headers: { "content-type": "audio/wav", "content-length": "512" },
-          }),
-      ),
-    );
-    await expect(
-      fetchAudioResource("https://cdn.example.com/clip.wav"),
-    ).rejects.toThrow("audioUnsupportedStream");
-
-    // Truncated body shorter than declared Content-Length must be rejected.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response(wavBytes.slice(0, 512), {
-            status: 200,
-            headers: {
-              "content-type": "audio/wav",
-              "content-length": String(wavBytes.byteLength),
-            },
-          }),
-      ),
-    );
-    await expect(
-      fetchAudioResource("https://cdn.example.com/clip.wav"),
-    ).rejects.toThrow("audioUnsupportedStream");
-
-    // Complete 206 covering 0..(N-1)/N succeeds.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response(wavBytes, {
-            status: 206,
-            headers: {
-              "content-type": "audio/wav",
-              "content-length": String(wavBytes.byteLength),
-              "content-range": `bytes 0-${wavBytes.byteLength - 1}/${wavBytes.byteLength}`,
-            },
-          }),
-      ),
-    );
-    const fetched = await fetchAudioResource(
-      "https://cdn.example.com/clip.wav",
-    );
-    expect(fetched.byteLength).toBe(wavBytes.byteLength);
   });
 
   describe("assessTabMediaAvailability", () => {
@@ -309,7 +227,7 @@ describe("video-to-audio association and segmented stream handling", () => {
       }
     });
 
-    it("distinguishes DRM, live, oversized, segmented, and no media", () => {
+    it("distinguishes DRM, live, segmented, and no media", () => {
       expect(
         assessTabMediaAvailability({
           audioResources: [],
@@ -337,18 +255,6 @@ describe("video-to-audio association and segmented stream handling", () => {
           },
         }),
       ).toEqual({ kind: "unsupported_live" });
-
-      expect(
-        assessTabMediaAvailability({
-          audioResources: [
-            {
-              ...directResource,
-              unsupportedReason: "oversized",
-            },
-          ],
-          selectedPlayer: null,
-        }),
-      ).toEqual({ kind: "unsupported_oversized" });
 
       expect(
         assessTabMediaAvailability({

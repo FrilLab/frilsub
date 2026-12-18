@@ -4,17 +4,17 @@ import type {
 } from "../../types/audio";
 import { webOrigin } from "../permissions";
 import {
-  type BrowserDecodeAdapter,
   computeRms,
-  createOfflineAudioDecodeAdapter,
   DEFAULT_CHUNKING_OPTIONS,
   DEFAULT_TARGET_SAMPLE_RATE,
-  MAX_AUDIO_DURATION_MS,
   MAX_AUDIO_INPUT_BYTES,
 } from "../stt-poc/audio";
+import { decodeMediaSegment } from "./demuxed-source";
+import { canonicalMediaPath } from "./detector";
 import {
   DEFAULT_WINDOW_DURATION_MS,
   type DecodedAudioWindow,
+  MAX_WINDOWED_DURATION_MS,
   readSpokenProbeSamples,
   type WindowDescriptor,
   type WindowedAudioSource,
@@ -22,7 +22,8 @@ import {
 
 export const VOD_SEGMENT_TIMEOUT_MS = 20_000;
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024; // 2 MiB
-const MAX_SEGMENTS = 1_500;
+const MAX_SEGMENTS = 6_000;
+const FINGERPRINT_SAMPLE_BYTES = 64 * 1024;
 
 export interface VodSegmentItem {
   readonly index: number;
@@ -257,7 +258,7 @@ export function parseHlsManifest(
       reason: "HLS playlist contained no decodable segments.",
     };
   }
-  if (cursorMs > MAX_AUDIO_DURATION_MS) {
+  if (cursorMs > MAX_WINDOWED_DURATION_MS) {
     return {
       ok: false,
       errorKey: "audioTooLong",
@@ -697,7 +698,7 @@ export function parseDashManifest(
       reason: "DASH manifest contained no addressable audio segments.",
     };
   }
-  if (totalDurationMs > MAX_AUDIO_DURATION_MS) {
+  if (totalDurationMs > MAX_WINDOWED_DURATION_MS) {
     return {
       ok: false,
       errorKey: "audioTooLong",
@@ -751,21 +752,42 @@ async function fetchBoundedBytes(
       method: "GET",
       referrerPolicy: "no-referrer",
       credentials: "omit",
-      redirect: "error",
+      redirect: "follow",
       cache: "no-store",
       headers,
       signal: controller.signal,
     });
+    const finalUrl = resp.url || url;
+    if (
+      !webOrigin(finalUrl) ||
+      (finalUrl !== url && !(await options.authorizeUrl(finalUrl)))
+    ) {
+      await resp.body?.cancel();
+      throw new Error("permissionDenied");
+    }
     if (!resp.ok) throw new Error(`http${resp.status}`);
+    // A server that ignores Range returns the whole file: cut out the segment.
+    const slice = (bytes: Uint8Array): Uint8Array =>
+      options.byteRange && resp.status === 200
+        ? bytes.slice(options.byteRange.start, options.byteRange.end + 1)
+        : bytes;
     if (!resp.body) {
       const ab = await resp.arrayBuffer();
       if (ab.byteLength > options.maxBytes) throw new Error("audioTooLarge");
-      return new Uint8Array(ab);
+      return slice(new Uint8Array(ab));
     }
     const reader = resp.body.getReader();
     const parts: Uint8Array[] = [];
     let total = 0;
+    const neededBytes =
+      options.byteRange && resp.status === 200
+        ? options.byteRange.end + 1
+        : Number.POSITIVE_INFINITY;
     while (true) {
+      if (total >= neededBytes) {
+        await reader.cancel();
+        break;
+      }
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
@@ -781,7 +803,7 @@ async function fetchBoundedBytes(
       out.set(p, offset);
       offset += p.byteLength;
     }
-    return out;
+    return slice(out);
   } catch (error) {
     if (options.signal?.aborted) throw new Error("audioCancelled");
     if (timedOut) throw new Error("timeout");
@@ -856,7 +878,7 @@ export function createSegmentedVodWindowedSource(
     readonly windowDurationMs?: number;
     readonly targetSampleRate?: number;
     readonly silenceThresholdRms?: number;
-    readonly adapter?: BrowserDecodeAdapter;
+    readonly decodeSegment?: typeof decodeMediaSegment;
     readonly fetchImpl?: typeof fetch;
     readonly signal?: AbortSignal;
     readonly authorizeUrl: (url: string) => Promise<boolean>;
@@ -872,7 +894,6 @@ export function createSegmentedVodWindowedSource(
   const windows = groups.map((g) => g.descriptor);
 
   let initBytes: Uint8Array | null = null;
-  let cumulativeBytesFetched = 0;
   let released = false;
 
   const ensureInitBytes = async (): Promise<Uint8Array | null> => {
@@ -885,7 +906,6 @@ export function createSegmentedVodWindowedSource(
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       authorizeUrl: options.authorizeUrl,
     });
-    cumulativeBytesFetched += fetched.byteLength;
     initBytes = fetched;
     return initBytes;
   };
@@ -895,76 +915,40 @@ export function createSegmentedVodWindowedSource(
   ): Promise<Float32Array> => {
     if (released) return new Float32Array(0);
     const init = await ensureInitBytes();
-    const adapter = options.adapter ?? createOfflineAudioDecodeAdapter();
-    const segBuffers: Uint8Array[] = [];
-
-    try {
-      for (const seg of group.segments) {
-        const remainingBudget = MAX_AUDIO_INPUT_BYTES - cumulativeBytesFetched;
-        if (remainingBudget <= 0) throw new Error("audioTooLarge");
-        const bytes = await fetchBoundedBytes(seg.url, {
-          maxBytes: remainingBudget,
-          ...(options.signal ? { signal: options.signal } : {}),
-          ...(seg.byteRange ? { byteRange: seg.byteRange } : {}),
-          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-          authorizeUrl: options.authorizeUrl,
-        });
-        cumulativeBytesFetched += bytes.byteLength;
-        segBuffers.push(bytes);
-      }
-
-      if (init) {
-        // fMP4 / WebM with init segment: concatenate [init, ...segments] for clean decode.
-        const totalBytes =
-          init.byteLength + segBuffers.reduce((s, b) => s + b.byteLength, 0);
-        const combined = new Uint8Array(totalBytes);
-        combined.set(init, 0);
-        let offset = init.byteLength;
-        for (const b of segBuffers) {
-          combined.set(b, offset);
-          offset += b.byteLength;
-        }
-        try {
-          const decoded = await adapter.decodeAudioData(
-            combined.buffer.slice(
-              combined.byteOffset,
-              combined.byteOffset + combined.byteLength,
-            ),
-          );
-          return await adapter.resampleToMono(decoded, targetRate);
-        } finally {
-          combined.fill(0);
-        }
-      }
-
-      // Self-contained segments (e.g. AAC/MP3/WAV HLS segments): decode and join.
-      const pcmParts: Float32Array[] = [];
-      let totalSamples = 0;
-      for (const b of segBuffers) {
-        const copy = new Uint8Array(b.byteLength);
-        copy.set(b);
-        const decoded = await adapter.decodeAudioData(copy.buffer);
-        const mono = await adapter.resampleToMono(decoded, targetRate);
-        pcmParts.push(mono);
-        totalSamples += mono.length;
-      }
-      const joined = new Float32Array(totalSamples);
-      let cursor = 0;
-      for (const part of pcmParts) {
-        joined.set(part, cursor);
-        cursor += part.length;
-        part.fill(0);
-      }
-      return joined;
-    } finally {
-      for (const b of segBuffers) {
-        try {
-          b.fill(0);
-        } catch {
-          // Ignore detached buffers.
-        }
-      }
+    const decodeSegment = options.decodeSegment ?? decodeMediaSegment;
+    const { sourceStartMs, durationMs } = group.descriptor;
+    const joined = new Float32Array(
+      Math.round((durationMs / 1000) * targetRate),
+    );
+    let windowBytes = 0;
+    for (const seg of group.segments) {
+      const bytes = await fetchBoundedBytes(seg.url, {
+        maxBytes: MAX_AUDIO_INPUT_BYTES - windowBytes,
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(seg.byteRange ? { byteRange: seg.byteRange } : {}),
+        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+        authorizeUrl: options.authorizeUrl,
+      });
+      windowBytes += bytes.byteLength;
+      const media = new Uint8Array((init?.byteLength ?? 0) + bytes.byteLength);
+      if (init) media.set(init, 0);
+      media.set(bytes, init?.byteLength ?? 0);
+      const pcm = await decodeSegment(
+        media,
+        seg.durationMs,
+        targetRate,
+        options.signal,
+      );
+      // Place by playlist time so one short segment cannot shift later cues.
+      const at = Math.round(
+        ((seg.startMs - sourceStartMs) / 1000) * targetRate,
+      );
+      joined.set(pcm.subarray(0, Math.max(0, joined.length - at)), at);
+      pcm.fill(0);
+      media.fill(0);
+      bytes.fill(0);
     }
+    return joined;
   };
 
   return {
@@ -979,7 +963,7 @@ export function createSegmentedVodWindowedSource(
       durationMs: plan.totalDurationMs,
       sampleRate: targetRate,
       byteLength: 0,
-      decodingStrategy: "wav-windowed",
+      decodingStrategy: "demuxed-windowed",
     },
     windows,
     async decodeWindow(index: number): Promise<DecodedAudioWindow> {
@@ -997,7 +981,10 @@ export function createSegmentedVodWindowedSource(
         ownsSamples: true,
       };
     },
-    async readProbeSamples(maxSeconds = 30): Promise<Float32Array> {
+    async readProbeSamples(
+      maxSeconds = 30,
+      startMs = 0,
+    ): Promise<Float32Array> {
       return readSpokenProbeSamples(
         windows,
         async (index) => {
@@ -1021,6 +1008,7 @@ export function createSegmentedVodWindowedSource(
         targetRate,
         Math.max(1, maxSeconds),
         silenceThresholdRms,
+        startMs,
       );
     },
     releaseWindow(win: DecodedAudioWindow): void {
@@ -1045,10 +1033,151 @@ export function createSegmentedVodWindowedSource(
   };
 }
 
+interface VodLoadOptions {
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly authorizeUrl: (url: string) => Promise<boolean>;
+}
+
+/** Loads one manifest, following at most one HLS master -> media playlist hop. */
+async function loadVodPlan(
+  manifestUrl: string,
+  kind: AudioResourceKind,
+  options: VodLoadOptions,
+): Promise<{ plan: VodSegmentPlan; masterText: string | null }> {
+  const fetchText = async (url: string) =>
+    new TextDecoder().decode(
+      await fetchBoundedBytes(url, {
+        ...options,
+        maxBytes: MAX_MANIFEST_BYTES,
+      }),
+    );
+  const text = await fetchText(manifestUrl);
+  let parsed =
+    kind === "hls-manifest"
+      ? parseHlsManifest(text, manifestUrl)
+      : parseDashManifest(text, manifestUrl);
+  let masterText: string | null = null;
+  if (parsed.ok && parsed.kind === "master") {
+    masterText = text;
+    parsed = parseHlsManifest(
+      await fetchText(parsed.variantUrl),
+      parsed.variantUrl,
+    );
+  }
+  if (!parsed.ok) throw new Error(parsed.errorKey);
+  if (parsed.kind !== "media") throw new Error("audioUnsupportedStream");
+  return { plan: parsed.plan, masterText };
+}
+
+const MAX_MATCHED_MANIFESTS = 8;
+
 /**
- * Fetches and parses an authorized on-demand HLS (`.m3u8`) or DASH (`.mpd`)
- * manifest, following at most one HLS master -> media playlist hop, and returns
- * a bounded `WindowedAudioSource`.
+ * Returns the id of the only detected stream whose length matches the player,
+ * or null when none or several unrelated streams match. A media playlist listed
+ * in a matching master playlist is the same stream, not a second candidate.
+ */
+export async function matchManifestToDuration(
+  manifests: readonly {
+    readonly id: string;
+    readonly url: string;
+    readonly kind: AudioResourceKind;
+  }[],
+  playerDurationMs: number,
+  options: VodLoadOptions,
+): Promise<string | null> {
+  const toleranceMs = 1_500 + playerDurationMs * 0.005;
+  const loaded = await Promise.all(
+    manifests.slice(-MAX_MATCHED_MANIFESTS).map(async (manifest) => {
+      try {
+        const { plan, masterText } = await loadVodPlan(
+          manifest.url,
+          manifest.kind,
+          options,
+        );
+        if (Math.abs(plan.totalDurationMs - playerDurationMs) > toleranceMs) {
+          return null;
+        }
+        const children = new Set(
+          (masterText ?? "")
+            .split(/\r?\n/)
+            .flatMap((line) =>
+              line.startsWith("#")
+                ? [parseHlsAttributes(line).URI ?? ""]
+                : [line],
+            )
+            .filter((uri) => uri.trim())
+            .map((uri) => resolveHttpUrl(uri, manifest.url)),
+        );
+        return { manifest, children };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const matches = loaded.filter((entry) => entry !== null);
+  const roots = matches.filter(
+    ({ manifest }) =>
+      !matches.some(({ children }) => children.has(manifest.url)),
+  );
+  return roots.length === 1 ? (roots[0]?.manifest.id ?? null) : null;
+}
+
+/**
+ * Identifies a stream by its layout and by bytes sampled across it. The URLs
+ * alone cannot: their queries may carry either a signature or the video id.
+ */
+async function fingerprintVodPlan(
+  plan: VodSegmentPlan,
+  identity: readonly (string | undefined)[],
+  options: VodLoadOptions,
+): Promise<string> {
+  const last = plan.segments.length - 1;
+  const picks = new Set(
+    [0, 0.25, 0.5, 0.75, 1].map((fraction) => Math.round(last * fraction)),
+  );
+  const samples = await Promise.all(
+    plan.segments
+      .filter((_, index) => picks.has(index))
+      .map(async ({ url, byteRange }) => {
+        const start = byteRange?.start ?? 0;
+        const end = start + FINGERPRINT_SAMPLE_BYTES - 1;
+        try {
+          return await fetchBoundedBytes(url, {
+            ...options,
+            maxBytes: MAX_AUDIO_INPUT_BYTES,
+            byteRange: { start, end: Math.min(end, byteRange?.end ?? end) },
+          });
+        } catch {
+          // Unreadable here: the exact URL can only cause a miss, never a mix-up.
+          return new TextEncoder().encode(url);
+        }
+      }),
+  );
+  const layout = plan.segments.map(({ url, durationMs, byteRange }) => [
+    canonicalMediaPath(url),
+    durationMs,
+    byteRange?.start,
+  ]);
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    await new Blob([
+      JSON.stringify([
+        ...identity,
+        layout,
+        samples.map((sample) => sample.byteLength),
+      ]),
+      ...(samples as Uint8Array<ArrayBuffer>[]),
+    ]).arrayBuffer(),
+  );
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
+ * Opens an authorized on-demand HLS (`.m3u8`) or DASH (`.mpd`) stream as a
+ * bounded `WindowedAudioSource`.
  */
 export async function loadSegmentedVodWindowedSource(
   manifestUrl: string,
@@ -1060,47 +1189,17 @@ export async function loadSegmentedVodWindowedSource(
     readonly pageOrigin?: string;
     readonly timelineOffsetMs?: number;
   },
-  options: {
-    readonly signal?: AbortSignal;
-    readonly adapter?: BrowserDecodeAdapter;
-    readonly fetchImpl?: typeof fetch;
-    readonly authorizeUrl: (url: string) => Promise<boolean>;
+  options: VodLoadOptions & {
+    readonly decodeSegment?: typeof decodeMediaSegment;
   },
-): Promise<WindowedAudioSource> {
-  const decoder = new TextDecoder();
-  const rawBytes = await fetchBoundedBytes(manifestUrl, {
-    maxBytes: MAX_MANIFEST_BYTES,
-    ...(options.signal ? { signal: options.signal } : {}),
-    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    authorizeUrl: options.authorizeUrl,
-  });
-  const text = decoder.decode(rawBytes);
-
-  let parsed =
-    kind === "hls-manifest"
-      ? parseHlsManifest(text, manifestUrl)
-      : parseDashManifest(text, manifestUrl);
-
-  if (parsed.ok && parsed.kind === "master") {
-    const mediaBytes = await fetchBoundedBytes(parsed.variantUrl, {
-      maxBytes: MAX_MANIFEST_BYTES,
-      ...(options.signal ? { signal: options.signal } : {}),
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-      authorizeUrl: options.authorizeUrl,
-    });
-    parsed = parseHlsManifest(decoder.decode(mediaBytes), parsed.variantUrl);
-  }
-
-  if (!parsed.ok) {
-    throw new Error(parsed.errorKey);
-  }
-  if (parsed.kind !== "media") {
-    throw new Error("audioUnsupportedStream");
-  }
-
-  return createSegmentedVodWindowedSource(
-    parsed.plan,
-    { ...meta, kind },
-    options,
-  );
+): Promise<{ source: WindowedAudioSource; fingerprint: string }> {
+  const { plan } = await loadVodPlan(manifestUrl, kind, options);
+  return {
+    source: createSegmentedVodWindowedSource(plan, { ...meta, kind }, options),
+    fingerprint: await fingerprintVodPlan(
+      plan,
+      [meta.pageOrigin, kind],
+      options,
+    ),
+  };
 }

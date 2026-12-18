@@ -9,12 +9,16 @@ import { translateSubtitleTrack } from "../lib/ai/translation-job";
 import type { ChromeAIGlobalScope } from "../lib/ai/types";
 import {
   buildWindowDescriptors,
-  createWavWindowedAudioSource,
+  createPcmWindowedAudioSource,
   WindowedPlaybackScheduler,
+  type WindowSchedulingOptions,
 } from "../lib/audio/windowed-decoder";
 import { computeTrackContentRevision } from "../lib/stt/history";
 import { runProgressiveWindowedSubtitleJob } from "../lib/stt/progressive-pipeline";
-import { createSyntheticToneFixture } from "../lib/stt-poc/audio";
+import {
+  createSyntheticToneFixture,
+  decodePcm16WavToMono,
+} from "../lib/stt-poc/audio";
 import { createDerivedTimedTrack } from "../lib/subtitles/serializer";
 import {
   applyTranslatedCueDeltas,
@@ -31,12 +35,39 @@ import {
   saveTabPanelState,
   upsertCachedTabTranslation,
 } from "../lib/video/panel-state";
+import type { ExtractedAudioSource } from "../types/audio";
 import type { LocalSttEngine } from "../types/stt";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   resetTabPanelStateWriteCache();
 });
+
+function createWavSource(
+  wav: ArrayBuffer,
+  meta: Pick<
+    ExtractedAudioSource,
+    "id" | "sourceType" | "name" | "format" | "kind" | "timelineOffsetMs"
+  >,
+  options?: WindowSchedulingOptions,
+) {
+  const { samples, sampleRate, channels } = decodePcm16WavToMono(wav);
+  return createPcmWindowedAudioSource(
+    {
+      ...meta,
+      samples,
+      sampleRate,
+      originalChannels: channels,
+      durationMs: (samples.length / sampleRate) * 1000,
+      byteLength: wav.byteLength,
+      intervals: [],
+      speechIntervalCount: 0,
+      silenceIntervalCount: 0,
+      silenceRatio: 0,
+    },
+    options,
+  );
+}
 
 function stubChromeStorage() {
   const local = new Map<string, unknown>();
@@ -352,7 +383,7 @@ describe("generated subtitle translation consent, windowed decoding, and progres
         { startSec: 42, endSec: 50, frequencyHz: 440, amplitude: 0.25 },
       ],
     });
-    const source = createWavWindowedAudioSource(fixture.wavBuffer, {
+    const source = createWavSource(fixture.wavBuffer, {
       id: "audio-late-speech",
       sourceType: "detected-resource",
       name: "late-speech.wav",
@@ -360,7 +391,6 @@ describe("generated subtitle translation consent, windowed decoding, and progres
       kind: "standalone",
       timelineOffsetMs: 0,
     });
-    if (!source) throw new Error("expected windowed WAV source");
 
     const probe = await source.readProbeSamples(4);
     expect(probe.length).toBeGreaterThan(0);
@@ -376,7 +406,7 @@ describe("generated subtitle translation consent, windowed decoding, and progres
         { startSec: 1, endSec: 28, frequencyHz: 440, amplitude: 0.25 },
       ],
     });
-    const wavSource = createWavWindowedAudioSource(
+    const wavSource = createWavSource(
       fixture.wavBuffer,
       {
         id: "audio-wav-1",
@@ -388,7 +418,6 @@ describe("generated subtitle translation consent, windowed decoding, and progres
       },
       { windowDurationMs: 15_000, overlapMs: 500 },
     );
-    if (!wavSource) throw new Error("expected wav windowed source");
 
     const engine: LocalSttEngine = {
       id: "mock-stt",
@@ -505,7 +534,7 @@ describe("generated subtitle translation consent, windowed decoding, and progres
       }),
     ).toEqual({ width: 584, height: 300 });
     expect(clampPanelFontSize(4)).toBe(12);
-    expect(clampPanelFontSize(99)).toBe(42);
+    expect(clampPanelFontSize(120)).toBe(96);
 
     await saveFloatingPanelPosition({
       xRatio: 0.25,

@@ -13,7 +13,12 @@ import {
   resolveSourceLanguage,
   saveSourceTargetPreference,
 } from "../lib/ai/languages";
-import { detectAudioResource, isReplayableAudio } from "../lib/audio/detector";
+import {
+  describeVideoElementMedia,
+  detectAudioResource,
+  isReplayableAudio,
+} from "../lib/audio/detector";
+import { matchManifestToDuration } from "../lib/audio/segmented-vod";
 import {
   addAudioResource,
   clearTabAudioResources,
@@ -93,6 +98,7 @@ import {
   type PanelGenerationStatus,
   type PanelTranslationStatus,
   resolveRunnerUpdateTracks,
+  sameLanguageState,
   saveFloatingPanelPosition,
   saveTabPanelState,
   type TabActiveJob,
@@ -109,6 +115,7 @@ import {
 } from "../lib/video/players";
 import type {
   CachedTranslationPayload,
+  CancelledGeneration,
   ExtensionMessage,
   PanelRuntimeMessage,
   RunnerRuntimeMessage,
@@ -151,18 +158,15 @@ function invalidate(tabId?: number) {
 }
 
 async function isRunnerResponsive(): Promise<boolean> {
-  if (runnerTabId === null) return false;
-  const tab = await chrome.tabs.get(runnerTabId).catch(() => null);
-  if (!tab) {
+  // Ask the page itself: a restarted service worker has forgotten its tab ID.
+  const pong = (await chrome.runtime
+    .sendMessage({ type: "RUNNER_PING" })
+    .catch(() => null)) as { ok?: boolean; tabId?: number } | null;
+  if (!pong?.ok || typeof pong.tabId !== "number") {
     runnerTabId = null;
     return false;
   }
-  const pong = (await chrome.runtime
-    .sendMessage({ type: "RUNNER_PING" })
-    .catch(() => null)) as { ok?: boolean } | null;
-  if (!pong?.ok) {
-    return false;
-  }
+  runnerTabId = pong.tabId;
   return true;
 }
 
@@ -203,18 +207,20 @@ function notifyRunnerReady() {
   }
 }
 
-async function cancelRunnerJob(tabId?: number, jobId?: string) {
-  if (runnerTabId === null) return;
+async function cancelRunnerJob(
+  tabId?: number,
+  jobId?: string,
+): Promise<CancelledGeneration | null> {
   if (tabId !== undefined) {
     focusRunnerOnConsentTabs.delete(tabId);
-    await chrome.runtime
+    const reply = (await chrome.runtime
       .sendMessage({
         type: "RUNNER_CANCEL_JOB",
         tabId,
         ...(jobId ? { jobId } : {}),
       })
-      .catch(() => undefined);
-    return;
+      .catch(() => null)) as { partial?: CancelledGeneration | null } | null;
+    return reply?.partial ?? null;
   }
   focusRunnerOnConsentTabs.clear();
   const data = await chrome.storage.session.get(null).catch(() => ({}));
@@ -226,6 +232,53 @@ async function cancelRunnerJob(tabId?: number, jobId?: string) {
         .catch(() => undefined);
     }
   }
+  return null;
+}
+
+/** Stops a job the user cancelled, keeping the subtitles already finished. */
+async function cancelJobKeepingProgress(
+  tabId: number,
+  jobId?: string,
+): Promise<TabPanelState | null> {
+  const partial = await cancelRunnerJob(tabId, jobId);
+  const existing = await getTabPanelState(tabId);
+  if (!existing) return null;
+  const record = partial
+    ? await saveGeneratedTranscript(
+        tabId,
+        partial.recognizedTrack,
+        partial.filename,
+        {
+          status: "partial",
+          coveredThroughMs: partial.generatedThroughMs,
+          completedRanges: partial.completedRanges,
+          failedChunkIndices: partial.failedChunkIndices,
+          ...(partial.cacheIdentity
+            ? { cacheIdentity: partial.cacheIdentity }
+            : {}),
+          ...(partial.continuesId ? { continuesId: partial.continuesId } : {}),
+        },
+      )
+    : null;
+  return {
+    ...existing,
+    ...(record && partial
+      ? {
+          selectedSourceKind: "generated" as const,
+          selectedSourceId: record.id,
+          selectedFilename: record.filename,
+          recognizedOriginalTrack: partial.recognizedTrack,
+          originalTrack:
+            existing.editedOriginalTrack ?? partial.recognizedTrack,
+        }
+      : {}),
+    view: existing.translatedTrack ? existing.view : "original",
+    activeJob: null,
+    generationStatus: { state: "idle" },
+    translationStatus: existing.translatedTrack
+      ? { state: "ready" }
+      : { state: "idle" },
+  };
 }
 
 function i18nMessage(key: string, fallback: string): string {
@@ -291,8 +344,7 @@ async function computePanelHintAndCapability(
   if (
     avail.kind === "unsupported_segmented" ||
     avail.kind === "unsupported_drm" ||
-    avail.kind === "unsupported_live" ||
-    avail.kind === "unsupported_oversized"
+    avail.kind === "unsupported_live"
   ) {
     return {
       hintKind: "unsupported_stream",
@@ -531,6 +583,19 @@ async function reconcileCapture() {
   await refreshAllActions();
 }
 
+/** Accepts requests made by the page itself or by an iframe the user authorized. */
+async function isPageRequest(
+  details: { readonly initiator?: string; readonly frameId: number },
+  origin: string,
+): Promise<boolean> {
+  const initiator = webOrigin(details.initiator);
+  if (!initiator) return false;
+  return (
+    initiator === origin ||
+    (details.frameId > 0 && (await hasHostAccess(initiator)))
+  );
+}
+
 const capture = createCaptureListener((details): undefined => {
   if (details.tabId < 0) return;
   const headerValue = (name: string) =>
@@ -548,7 +613,7 @@ const capture = createCaptureListener((details): undefined => {
           const origin = await authorizedOrigin(details.tabId);
           if (
             !origin ||
-            webOrigin(details.initiator) !== origin ||
+            !(await isPageRequest(details, origin)) ||
             !(await hasHostAccess(details.url)) ||
             observedRevision !== revisionFor(details.tabId)
           )
@@ -589,7 +654,7 @@ const capture = createCaptureListener((details): undefined => {
       const origin = await authorizedOrigin(details.tabId);
       if (
         !origin ||
-        webOrigin(details.initiator) !== origin ||
+        !(await isPageRequest(details, origin)) ||
         !(await hasHostAccess(details.url)) ||
         observedRevision !== revisionFor(details.tabId)
       )
@@ -650,15 +715,19 @@ async function startTranslationForTab(
     effectiveSourceLang &&
     areSameTranslationLanguage(effectiveSourceLang, existing.targetLanguage)
   ) {
-    const sameLangState: TabPanelState = {
-      ...existing,
-      activeJob: null,
-      translationStatus: {
-        state: "error",
-        errorKey: "translationRouteSameLanguage",
-      },
-    };
-    const res = await persistAndPushPanelState(tabId, sameLangState);
+    const next = sameLanguageState(existing);
+    const res = await persistAndPushPanelState(tabId, next);
+    if (next.activeJob) {
+      await chrome.runtime
+        .sendMessage({
+          type: "RUNNER_SET_TRANSLATION",
+          tabId,
+          jobId: next.activeJob.jobId,
+          targetLanguage: null,
+          allowTranslationDownload: false,
+        })
+        .catch(() => undefined);
+    }
     return {
       ok: false,
       error: "translationRouteSameLanguage",
@@ -698,6 +767,52 @@ async function startTranslationForTab(
     };
     const res = await persistAndPushPanelState(tabId, next);
     return { ok: res.ok, fromCache: true, panelState: res.panelState };
+  }
+
+  // A running generation job changes its own translation, keeping its speech
+  // recognition progress instead of being replaced.
+  const running = existing.activeJob;
+  if (running && isActiveJobRunning(running) && running.kind !== "translate") {
+    if (
+      running.kind === "generate-and-translate" &&
+      running.targetLanguage === existing.targetLanguage &&
+      (existing.translationStatus.state === "translating" ||
+        existing.translationStatus.state === "downloading")
+    ) {
+      return {
+        ok: true,
+        deduplicated: true,
+        jobId: running.jobId,
+        panelState: existing,
+      };
+    }
+    if (options.focusRunnerForConsent) focusRunnerOnConsentTabs.add(tabId);
+    else focusRunnerOnConsentTabs.delete(tabId);
+    const res = await persistAndPushPanelState(tabId, {
+      ...existing,
+      activeJob: {
+        ...running,
+        kind: "generate-and-translate",
+        targetLanguage: existing.targetLanguage,
+      },
+      translatedTrack: null,
+      translationRouteKind: null,
+      translationFailedIds: [],
+      translationStatus: {
+        state: "translating",
+        progress: { stage: "preparing", percent: null },
+      },
+    });
+    await chrome.runtime
+      .sendMessage({
+        type: "RUNNER_SET_TRANSLATION",
+        tabId,
+        jobId: running.jobId,
+        targetLanguage: existing.targetLanguage,
+        allowTranslationDownload: Boolean(options.allowTranslationDownload),
+      })
+      .catch(() => undefined);
+    return { ok: res.ok, jobId: running.jobId, panelState: res.panelState };
   }
 
   // 2. Deduplicate identical in-flight translation requests across popup/panel/background.
@@ -816,9 +931,6 @@ async function startGenerationForTab(
   if (item.kind === "unsupported-stream") {
     throw new Error("audioUnsupportedStream");
   }
-  if (item.unsupportedReason === "oversized") {
-    throw new Error("audioTooLarge");
-  }
 
   const existing = await getOrCreatePanelState(tabId, origin);
   const requestedKind = params.withTranslation
@@ -903,6 +1015,10 @@ async function startGenerationForTab(
         ? { priorityStartMs: params.priorityStartMs }
         : {}),
       existingGeneratedRecords: existingGenerated,
+      ...(existing.selectedSourceKind === "generated" &&
+      existing.selectedSourceId
+        ? { resumeRecordId: existing.selectedSourceId }
+        : {}),
     })
     .catch(() => undefined);
 
@@ -1052,27 +1168,30 @@ async function registerDiscoveredMediaForTab(
       }
     }
 
-    // 4. Recover direct recorded <video> currentSrc URLs loaded before activation.
-    for (const media of discovered.directVideoMedia) {
-      const audioCand = detectAudioResource(media.url, "");
-      if (!audioCand || !webOrigin(media.url)) continue;
-      if (!(await hasHostAccess(media.url))) continue;
-      await addAudioResource(tabId, {
-        id: crypto.randomUUID(),
+    // 4. Recover media loaded before activation: each video's own source, and
+    //    HLS/DASH manifests requested by players that expose only a blob URL.
+    const recoveredMedia = [
+      ...discovered.directVideoMedia.map((media) => ({
         url: media.url,
-        urlHash: audioCand.urlHash,
-        canonicalPath: audioCand.canonicalPath,
-        name: audioCand.name,
-        format: audioCand.format,
-        kind: audioCand.kind,
+        candidate: describeVideoElementMedia(media.url),
+      })),
+      ...discovered.resourceUrls.flatMap((url) => {
+        const candidate = detectAudioResource(url);
+        return candidate?.kind === "hls-manifest" ||
+          candidate?.kind === "dash-manifest"
+          ? [{ url, candidate }]
+          : [];
+      }),
+    ];
+    for (const { url, candidate } of recoveredMedia) {
+      if (!candidate || !(await hasHostAccess(url))) continue;
+      await addAudioResource(tabId, {
+        ...candidate,
+        id: crypto.randomUUID(),
+        url,
         contentType: "",
-        contentLength: audioCand.contentLength,
-        timelineOffsetMs: audioCand.timelineOffsetMs,
         detectedAt: Date.now(),
         pageOrigin: authOrigin,
-        ...(audioCand.unsupportedReason
-          ? { unsupportedReason: audioCand.unsupportedReason }
-          : {}),
       });
     }
 
@@ -1224,8 +1343,59 @@ async function handlePanelPrimaryAction(
   });
 
   if (init.done) return init.reply;
-  const { authOrigin, requestRevision } = init;
+  return runPrimaryActionForTab(tabId, init.authOrigin, init.requestRevision, {
+    focusRunnerForConsent: true,
+  });
+}
 
+/**
+ * A `blob:` player does not name its stream. After the user asks for subtitles,
+ * identify the one detected manifest whose length matches the selected video.
+ */
+async function matchSelectedPlayerManifest(
+  tabId: number,
+  authOrigin: string,
+  revision: number,
+): Promise<string | null> {
+  const target = await serial(async () => {
+    if (revision !== revisionFor(tabId)) return null;
+    const panel = await getOrCreatePanelState(tabId, authOrigin);
+    const player = panel.players.find((p) => p.id === panel.selectedPlayerId);
+    if (
+      player?.srcKind !== "mse-blob" ||
+      !player.duration ||
+      player.isLive ||
+      player.drmProtected ||
+      (await getTabGeneratedTranscripts(tabId)).some(
+        (record) => record.status !== "partial",
+      )
+    ) {
+      return null;
+    }
+    const manifests = (await getTabAudioResources(tabId)).filter(
+      (entry) =>
+        entry.pageOrigin === authOrigin &&
+        (entry.kind === "hls-manifest" || entry.kind === "dash-manifest"),
+    );
+    return { manifests, durationMs: player.duration * 1000 };
+  });
+  if (!target?.manifests.length) return null;
+  return matchManifestToDuration(target.manifests, target.durationMs, {
+    authorizeUrl: hasHostAccess,
+  });
+}
+
+/**
+ * Single shared "get subtitles for this video" path for the popup and the
+ * floating panel: existing captions first, then a cached generated transcript,
+ * then local generation from the selected video's authorized audio.
+ */
+async function runPrimaryActionForTab(
+  tabId: number,
+  authOrigin: string,
+  requestRevision: number,
+  options: { readonly focusRunnerForConsent: boolean },
+): Promise<Record<string, unknown>> {
   // Refresh page media discovery outside the global serial queue so
   // executeScript does not block other tabs or cancellations.
   await discoverAndRegisterPageMediaOutsideSerial(
@@ -1338,7 +1508,7 @@ async function handlePanelPrimaryAction(
       });
       const trRes = await startTranslationForTab(tabId, {
         allowTranslationDownload: false,
-        focusRunnerForConsent: true,
+        focusRunnerForConsent: options.focusRunnerForConsent,
       });
       if (!trRes.ok && typeof trRes.error === "string") {
         return {
@@ -1498,7 +1668,7 @@ async function handlePanelPrimaryAction(
         });
         const trRes = await startTranslationForTab(tabId, {
           allowTranslationDownload: false,
-          focusRunnerForConsent: true,
+          focusRunnerForConsent: options.focusRunnerForConsent,
         });
         if (!trRes.ok && typeof trRes.error === "string") {
           return {
@@ -1533,6 +1703,12 @@ async function handlePanelPrimaryAction(
       if (registered) requests.delete(controller);
     }
   }
+
+  const matchedManifestId = await matchSelectedPlayerManifest(
+    tabId,
+    authOrigin,
+    requestRevision,
+  );
 
   // Final phase inside serial: reuse player-scoped generated transcript or fall
   // back automatically to accessible audio generation for the selected video.
@@ -1587,8 +1763,27 @@ async function handlePanelPrimaryAction(
       audioResources,
       meaningfulPlayers.length,
     );
-    if (eligibleGenerated.length > 0 && eligibleGenerated[0]) {
-      const record = eligibleGenerated[0];
+    const capability = resolveTabMediaCapability({
+      origin: authOrigin,
+      subtitles,
+      generatedTranscripts: generatedRecords,
+      audioResources,
+      players: meaningfulPlayers,
+      selectedPlayer,
+    });
+    const avail = capability.mediaAvailability;
+    const resourceId =
+      avail.kind === "accessible"
+        ? avail.resource.id
+        : avail.kind === "ambiguous"
+          ? avail.candidates.find((c) => c.id === matchedManifestId)?.id
+          : undefined;
+
+    // A partial transcript resumes generation when its media is still reachable.
+    const record = eligibleGenerated.find(
+      (entry) => entry.status !== "partial" || !resourceId,
+    );
+    if (record) {
       const activeTrack = record.editedTrack ?? record.recognizedTrack;
       const detectedLang = record.recognizedTrack.language
         ? (normalizeTranslationLanguageTag(record.recognizedTrack.language) ??
@@ -1622,7 +1817,7 @@ async function handlePanelPrimaryAction(
       });
       const trRes = await startTranslationForTab(tabId, {
         allowTranslationDownload: false,
-        focusRunnerForConsent: true,
+        focusRunnerForConsent: options.focusRunnerForConsent,
       });
       if (!trRes.ok && typeof trRes.error === "string") {
         return { ...trRes, error: i18nMessage(trRes.error, trRes.error) };
@@ -1630,26 +1825,16 @@ async function handlePanelPrimaryAction(
       return trRes;
     }
 
-    const capability = resolveTabMediaCapability({
-      origin: authOrigin,
-      subtitles,
-      generatedTranscripts: generatedRecords,
-      audioResources,
-      players: meaningfulPlayers,
-      selectedPlayer,
-    });
-
-    const avail = capability.mediaAvailability;
-    if (avail.kind === "accessible") {
+    if (resourceId) {
       try {
         const genRes = await startGenerationForTab(tabId, {
-          resourceId: avail.resource.id,
+          resourceId,
           sourceLanguage: latestState.sourceLanguage,
           targetLanguage: latestState.targetLanguage,
           withTranslation: true,
           allowSttModelDownload: false,
           allowTranslationDownload: false,
-          focusRunnerForConsent: true,
+          focusRunnerForConsent: options.focusRunnerForConsent,
           priorityStartMs: selectedPlayer?.currentTimeMs,
           playerId: selectedPlayer?.id ?? latestState.selectedPlayerId,
         });
@@ -1666,6 +1851,7 @@ async function handlePanelPrimaryAction(
     if (avail.kind === "ambiguous") {
       return {
         ok: false,
+        needsSource: true,
         error: i18nMessage(
           "mediaSelectSource",
           "Select media source to generate subtitles.",
@@ -1695,16 +1881,7 @@ async function handlePanelPrimaryAction(
         ok: false,
         error: i18nMessage(
           "mediaUnsupportedSegmented",
-          "Segmented streams (HLS/DASH/MSE) are not supported for local subtitle generation.",
-        ),
-      };
-    }
-    if (avail.kind === "unsupported_oversized") {
-      return {
-        ok: false,
-        error: i18nMessage(
-          "mediaUnsupportedOversized",
-          "This media exceeds the 50 MB local processing limit.",
+          "This player does not expose its audio, so subtitles can't be generated here. If the video has captions, turn them off and on in the player so FrilSub can find them.",
         ),
       };
     }
@@ -1741,6 +1918,19 @@ async function handleRunnerMessage(
           await chrome.tabs.remove(targetRunnerId).catch(() => undefined);
         }
       }
+    }
+    return { ok: true };
+  }
+
+  if (message.type === "RUNNER_CONSENT_ANSWERED") {
+    const runner =
+      runnerTabId === null
+        ? undefined
+        : await chrome.tabs.get(runnerTabId).catch(() => undefined);
+    if (runner?.active) {
+      await chrome.tabs
+        .update(message.tabId, { active: true })
+        .catch(() => undefined);
     }
     return { ok: true };
   }
@@ -2059,6 +2249,16 @@ async function handleRunnerMessage(
           ...(message.errorKey ? { errorKey: message.errorKey } : {}),
           progress: { stage: "failed", percent: null },
         };
+      } else if (
+        message.status === "generating" &&
+        message.translationStage !== "idle" &&
+        message.translationStage !== "skipped_same_language"
+      ) {
+        // Translation follows recognition, so it has no end point of its own yet.
+        nextTrStatus = {
+          state: "translating",
+          progress: { stage: "processing", percent: null },
+        };
       } else if (translatedTrack) {
         const partial =
           message.translationStage === "partially_completed" ||
@@ -2124,11 +2324,12 @@ async function handleRunnerMessage(
             ? { cacheIdentity: message.cacheIdentity }
             : {}),
           status: message.isPartial ? "partial" : "complete",
+          ...(message.continuesId ? { continuesId: message.continuesId } : {}),
           ...(message.generatedThroughMs !== undefined
             ? { coveredThroughMs: message.generatedThroughMs }
             : {}),
-          ...(message.completedChunkIndices
-            ? { completedChunkIndices: message.completedChunkIndices }
+          ...(message.completedRanges
+            ? { completedRanges: message.completedRanges }
             : {}),
           ...(message.failedChunkIndices
             ? { failedChunkIndices: message.failedChunkIndices }
@@ -2641,19 +2842,23 @@ async function handlePanelMessage(
         translationStatus: cached ? { state: "ready" } : { state: "idle" },
       };
       const res = await persistAndPushPanelState(tabId, next);
+      if (
+        res.ok &&
+        nextTarget !== existing.targetLanguage &&
+        existing.activeJob?.kind === "generate-and-translate" &&
+        isActiveJobRunning(existing.activeJob)
+      ) {
+        return startTranslationForTab(tabId, {
+          allowTranslationDownload: false,
+          focusRunnerForConsent: true,
+        });
+      }
       return { ok: res.ok, panelState: res.panelState };
     }
 
     if (message.type === "PANEL_CANCEL_JOB") {
-      await cancelRunnerJob(tabId);
-      const next: TabPanelState = {
-        ...existing,
-        activeJob: null,
-        generationStatus: { state: "idle" },
-        translationStatus: existing.translatedTrack
-          ? { state: "ready" }
-          : { state: "idle" },
-      };
+      const next = await cancelJobKeepingProgress(tabId);
+      if (!next) return { ok: true };
       const res = await persistAndPushPanelState(tabId, next);
       return { ok: res.ok, panelState: res.panelState };
     }
@@ -2965,6 +3170,17 @@ async function handle(
         translationStatus: cached ? { state: "ready" } : { state: "idle" },
       };
       const res = await persistAndPushPanelState(message.tabId, next);
+      if (
+        res.ok &&
+        nextTarget !== existing.targetLanguage &&
+        existing.activeJob?.kind === "generate-and-translate" &&
+        isActiveJobRunning(existing.activeJob)
+      ) {
+        return startTranslationForTab(message.tabId, {
+          allowTranslationDownload: false,
+          focusRunnerForConsent: false,
+        });
+      }
       return { ok: res.ok, panelState: res.panelState };
     });
   }
@@ -3100,6 +3316,18 @@ async function handle(
     });
   }
 
+  if (message.type === "START_TAB_PRIMARY_ACTION") {
+    const origin = await serial(() => authorizedOrigin(message.tabId));
+    if (!origin) return { ok: false, error: "permissionDenied" };
+    if (message.revision !== revisionFor(message.tabId)) {
+      return { ok: false, error: "staleRevision" };
+    }
+    // Consent stays in the popup, where the click supplies user activation.
+    return runPrimaryActionForTab(message.tabId, origin, message.revision, {
+      focusRunnerForConsent: false,
+    });
+  }
+
   if (message.type === "START_TAB_TRANSLATION") {
     return serial(async () => {
       if (message.revision !== revisionFor(message.tabId)) {
@@ -3114,17 +3342,8 @@ async function handle(
 
   if (message.type === "CANCEL_TAB_JOB") {
     return serial(async () => {
-      await cancelRunnerJob(message.tabId, message.jobId);
-      const existing = await getTabPanelState(message.tabId);
-      if (!existing) return { ok: true };
-      const next: TabPanelState = {
-        ...existing,
-        activeJob: null,
-        generationStatus: { state: "idle" },
-        translationStatus: existing.translatedTrack
-          ? { state: "ready" }
-          : { state: "idle" },
-      };
+      const next = await cancelJobKeepingProgress(message.tabId, message.jobId);
+      if (!next) return { ok: true };
       const res = await persistAndPushPanelState(message.tabId, next);
       return { ok: res.ok, panelState: res.panelState };
     });
@@ -3201,8 +3420,8 @@ async function handle(
           ...(message.coveredThroughMs !== undefined
             ? { coveredThroughMs: message.coveredThroughMs }
             : {}),
-          ...(message.completedChunkIndices
-            ? { completedChunkIndices: message.completedChunkIndices }
+          ...(message.completedRanges
+            ? { completedRanges: message.completedRanges }
             : {}),
           ...(message.failedChunkIndices
             ? { failedChunkIndices: message.failedChunkIndices }
@@ -3281,8 +3500,6 @@ async function handle(
       if (!(await hasHostAccess(item.url))) throw new Error("permissionDenied");
       if (item.kind === "unsupported-stream")
         throw new Error("audioUnsupportedStream");
-      if (item.unsupportedReason === "oversized")
-        throw new Error("audioTooLarge");
       return { ok: true, resource: item };
     });
   }

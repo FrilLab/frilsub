@@ -4,6 +4,18 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ## Unreleased
 
+### Added
+
+- Generate subtitles on the device from recorded MP4, WebM, HLS and DASH video, read in parts instead of as whole files.
+- Translate while generating, change the target language mid-job, and cancel and resume without losing finished cues.
+- Bundle third-party licence notices.
+
+### Fixed
+
+- Keep background generation at full speed when the popup is closed.
+- Keep subtitles when a player changes quality, and clear them when it loads another video.
+- Explain what a player blocks instead of saying HLS and DASH are unsupported.
+
 ### Changed
 
 - Document the recorded-video product scope, single v2.0 release strategy, on-device AI safeguards and staged Chrome verification gates.

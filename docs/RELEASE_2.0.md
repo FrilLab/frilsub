@@ -20,7 +20,7 @@
 - Translation needs a Chrome version and device that support the built-in Translator. Everything in 1.0.2 works without it.
 - Recognition makes mistakes, especially with names and outside English. Cue times are estimates from the speech model.
 
-## Store listing changes (draft)
+## Store listing changes (approved 2026-12-18)
 
 Add to the feature list:
 
@@ -35,7 +35,7 @@ Remove the sentence saying FrilSub does not generate or translate captions. Add 
 | Optional `tabCapture` | Requested only when the user presses "Listen to this tab" for a recorded video whose audio cannot be read directly. Hears that one tab to make subtitles on the device. |
 | Optional `scripting` | Requested when the user asks for subtitles or opens the panel. Finds the video on the enabled page and shows subtitles over it. |
 
-## Privacy policy changes (draft)
+## Privacy policy changes (approved 2026-12-18)
 
 - After the user asks for subtitles, FrilSub reads the selected video's audio from its original server, without cookies or credentials. Audio is processed in memory and never saved or sent.
 - If the user presses "Listen to this tab", FrilSub hears that one tab's sound while the video plays. The sound is held in memory until it is recognized, normally for seconds and never more than about five minutes, and is never saved or sent. Listening ends on stop, navigation, tab close, OFF or revoked access. The microphone and other tabs are never used.
@@ -89,10 +89,16 @@ Chrome 159.0.8154.60, macOS (Darwin 27.2.0), Apple M2 with 8 GB, 2026-12-17. Loc
 
 Peak memory across all Chrome processes was 2.0 GB during the 30-minute run and 2.3 GB at most in the other runs. An idle Chrome with the test page used about 1.2 GB.
 
-## Maintainer decisions before release
+## Maintainer decisions
 
-1. Tab listening was approved on 2026-12-18 ([TAB_CAPTURE_DECISION.md](TAB_CAPTURE_DECISION.md)). Its store and privacy text above still needs approval.
-2. The silent audio output that keeps background transcription at full speed (`lib/stt/background-speed.ts`). The alternative is the `offscreen` permission.
-3. Downloading the speech model on first use instead of bundling it ([LOCAL_STT_ENGINE.md](LOCAL_STT_ENGINE.md)).
-4. The new bundled dependency `mediabunny` (MPL-2.0).
-5. The version bump, store and privacy text, tag and submission.
+Approved on 2026-12-18:
+
+1. Tab listening for recorded video ([TAB_CAPTURE_DECISION.md](TAB_CAPTURE_DECISION.md)).
+2. Keeping the silent audio output that holds background transcription at full speed (`lib/stt/background-speed.ts`), instead of the `offscreen` permission.
+3. The store listing and privacy text above. Copy it into [STORE_LISTING.md](STORE_LISTING.md), [PRIVACY.md](../PRIVACY.md) and the READMEs only with the release, and only for features #75 confirms.
+
+Still open before release:
+
+1. Downloading the speech model on first use instead of bundling it ([LOCAL_STT_ENGINE.md](LOCAL_STT_ENGINE.md)).
+2. The new bundled dependency `mediabunny` (MPL-2.0).
+3. The version bump, tag and store submission.

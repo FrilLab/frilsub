@@ -142,6 +142,25 @@ describe("listening to a playing tab", () => {
     expect(window.sourceStartMs).toBe(0);
   });
 
+  it("identifies the language from sound, not from the silence before it", async () => {
+    const { source, play } = makeSource();
+    source.setAnchor(anchor());
+    let ready = false;
+    const probe = source.readProbeSamples().then((samples) => {
+      ready = true;
+      return samples;
+    });
+    play(0, 4_000, () => 0.0005);
+    play(4_000, 6_000);
+    await Promise.resolve();
+    // Six seconds have played, but only two of them carry sound.
+    expect(ready).toBe(false);
+    play(6_000, 10_000);
+    const samples = await probe;
+    expect(samples.length).toBe(5 * RATE);
+    expect(samples.every((value) => value === Math.fround(0.2))).toBe(true);
+  });
+
   it("is complete only when nearly all of the video was heard", async () => {
     const { source, play, spans } = makeSource(10_000);
     source.setAnchor(anchor({ durationMs: 10_000 }));

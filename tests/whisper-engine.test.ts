@@ -12,10 +12,12 @@ import {
   normalizeWhisperLanguage,
   resolvePinnedArtifactPath,
   sha256Hex,
+  storedWhisperModelBytes,
   verifyArtifactIntegrity,
   WHISPER_BASE_Q8_ARTIFACTS,
   WHISPER_BASE_Q8_CACHE_NAME,
   WHISPER_BASE_Q8_ENGINE_ID,
+  WHISPER_BASE_Q8_REMOTE_BASE,
   WHISPER_BASE_Q8_TOTAL_BYTES,
 } from "../lib/stt/whisper-model";
 import {
@@ -45,6 +47,9 @@ function createMemoryCacheStorage(): CacheStorage {
           store.set(key, res.clone());
         },
       } as unknown as Cache;
+    },
+    async has(name: string): Promise<boolean> {
+      return stores.has(name);
     },
     async delete(name: string): Promise<boolean> {
       return stores.delete(name);
@@ -136,8 +141,24 @@ describe("Whisper Base Q8 local STT model manifest and integrity (#91)", () => {
 
     // Deleting model cache clears local readiness cleanly.
     expect(await isWhisperModelCached(cacheStorage)).toBe(true);
+    expect(await storedWhisperModelBytes(cacheStorage)).toBe(
+      WHISPER_BASE_Q8_TOTAL_BYTES,
+    );
     await deleteWhisperModelCache(cacheStorage);
     expect(await isWhisperModelCached(cacheStorage)).toBe(false);
+    expect(await storedWhisperModelBytes(cacheStorage)).toBe(0);
+  });
+
+  it("downloads only data files that cannot run as code", () => {
+    for (const artifact of WHISPER_BASE_Q8_ARTIFACTS) {
+      expect(artifact.path).toMatch(/\.(json|onnx)$/);
+      expect(["application/json", "application/octet-stream"]).toContain(
+        artifact.contentType,
+      );
+    }
+    expect(WHISPER_BASE_Q8_REMOTE_BASE).toMatch(
+      /^https:\/\/huggingface\.co\/onnx-community\/whisper-base\/resolve\/[0-9a-f]{40}\/$/,
+    );
   });
 
   it("normalizes genuine Whisper segment timestamps accurately and handles approximate/unavailable cases", () => {

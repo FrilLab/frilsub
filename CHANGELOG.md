@@ -9,12 +9,15 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Generate subtitles on the device from recorded MP4, WebM, HLS and DASH video, read in parts instead of as whole files.
 - Generate subtitles for `<audio>` players, players inside open Shadow DOM, and MOV, MKV, OGV, MKA and M4B files.
 - Listen to the tab, after a separate start and optional permission, when a recorded video shares no captions, file or supported stream.
+- Show the stored speech model's size in the popup and let the user delete it.
 - Translate while generating, change the target language mid-job, and cancel and resume without losing finished cues.
 - Bundle third-party licence notices.
 
 ### Fixed
 
 - Keep background generation at full speed when the popup is closed.
+- Identify the language of a tab being listened to from its sound only, so a silent opening is no longer taken for another language.
+- List every package bundled in the extension, and the exact source of mediabunny, in the licence notices.
 - Keep finished translations when a job is cancelled, and reuse the known language on resume.
 - Keep subtitles when a player changes quality, and clear them when it loads another video.
 - Explain what a player blocks instead of saying HLS and DASH are unsupported.

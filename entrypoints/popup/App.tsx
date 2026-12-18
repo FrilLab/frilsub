@@ -50,6 +50,10 @@ import {
 } from "../../lib/editor";
 import type { GeneratedTranscriptRecord } from "../../lib/stt/history";
 import {
+  deleteWhisperModelCache,
+  storedWhisperModelBytes,
+} from "../../lib/stt/whisper-model";
+import {
   buildEditedTimedTrack,
   type CueEditorSession,
   createCueEditorSession,
@@ -401,6 +405,30 @@ export default function App() {
       return buildCueSessionFromTracks(recognized, activeTrack);
     });
   }, []);
+
+  // Only reads local storage; never starts a download.
+  const [storedModelBytes, setStoredModelBytes] = useState(0);
+  useEffect(() => {
+    if (isGenerating) return;
+    let mounted = true;
+    void storedWhisperModelBytes()
+      .then((bytes) => {
+        if (mounted) setStoredModelBytes(bytes);
+      })
+      .catch(() => undefined);
+    return () => {
+      mounted = false;
+    };
+  }, [isGenerating]);
+
+  const handleDeleteModel = async () => {
+    if (isGenerating) return;
+    await deleteWhisperModelCache().catch(() => false);
+    const left = await storedWhisperModelBytes().catch(() => 0);
+    setStoredModelBytes(left);
+    if (left === 0) toast.success(message("modelDeleted"));
+    else toast.error(message("requestFailed"));
+  };
 
   // Surface actual job errors truthfully via toast once per job error
   useEffect(() => {
@@ -2400,6 +2428,25 @@ export default function App() {
               : ""}
           </span>
         </footer>
+      )}
+
+      {storedModelBytes > 0 && !isGenerating && (
+        <div className="popup-footer">
+          <span>
+            {message(
+              "modelStored",
+              `${Math.max(1, Math.round(storedModelBytes / (1024 * 1024)))} MB`,
+            )}
+          </span>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-6 shrink-0 px-2 text-xs"
+            onClick={() => void handleDeleteModel()}
+          >
+            {message("modelDelete")}
+          </Button>
+        </div>
       )}
 
       <Toaster position="bottom-center" closeButton={false} duration={2400} />

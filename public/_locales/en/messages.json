@@ -400,5 +400,14 @@
   },
   "listenFailed": {
     "message": "Could not listen to this tab. Try again."
+  },
+  "modelStored": {
+    "message": "Speech model on this device: $1"
+  },
+  "modelDelete": {
+    "message": "Delete"
+  },
+  "modelDeleted": {
+    "message": "Speech model deleted. It is downloaded again only when you ask for subtitles."
   }
 }

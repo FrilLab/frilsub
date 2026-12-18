@@ -409,5 +409,53 @@
   },
   "modelDeleted": {
     "message": "Speech model deleted. It is downloaded again only when you ask for subtitles."
+  },
+  "stage_player": {
+    "message": "Finding the player"
+  },
+  "stage_acquisition": {
+    "message": "Getting the audio"
+  },
+  "stage_permission": {
+    "message": "Permission"
+  },
+  "stage_model": {
+    "message": "Speech model download"
+  },
+  "stage_decoding": {
+    "message": "Audio decoding"
+  },
+  "stage_recognition": {
+    "message": "Speech recognition"
+  },
+  "stage_translation": {
+    "message": "Translation"
+  },
+  "failedAtStage": {
+    "message": "$1 failed. $2"
+  },
+  "playerNotFound": {
+    "message": "No video or audio player was found on this page yet. Play the video, then try again."
+  },
+  "generateFromAudio": {
+    "message": "Make subtitles from audio"
+  },
+  "candidatesUnchecked": {
+    "message": "The files above may not be captions. FrilSub checks them first, then uses the audio."
+  },
+  "subtitleStatus_chapters": {
+    "message": "Chapters"
+  },
+  "subtitleStatus_metadata": {
+    "message": "Not captions"
+  },
+  "subtitleStatus_empty": {
+    "message": "Empty"
+  },
+  "subtitleStatus_inaccessible": {
+    "message": "Can't open"
+  },
+  "mediaServerRefused": {
+    "message": "The site's server did not share the media file."
   }
 }

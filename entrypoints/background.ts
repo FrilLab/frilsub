@@ -60,6 +60,7 @@ import {
   excludeSubtitle,
   findSubtitle,
   getTabSubtitles,
+  setSubtitleStatus,
 } from "../lib/storage";
 import {
   clearDetectedGeneratedTranscripts,
@@ -76,6 +77,14 @@ import { detectSubtitle } from "../lib/subtitles/detector";
 import { fetchSubtitle } from "../lib/subtitles/fetcher";
 import { parseSubtitleTrack } from "../lib/subtitles/parser";
 import { createDerivedTimedTrack } from "../lib/subtitles/serializer";
+import {
+  isFailureStage,
+  lastFailureStageOf,
+  mayBeCaptions,
+  panelHintForAudioAction,
+  resolveAudioAction,
+  statusForParsedSubtitle,
+} from "../lib/video/audio-action";
 import {
   filterGeneratedTranscriptsForPlayer,
   filterSubtitlesForPlayer,
@@ -332,39 +341,20 @@ async function computePanelHintAndCapability(
     players: meaningfulPlayers,
     selectedPlayer,
   });
-  const avail = capability.mediaAvailability;
   const effectiveOriginal =
     state.editedOriginalTrack ??
     state.originalTrack ??
     state.recognizedOriginalTrack;
-  const hasScopedSubtitles =
-    capability.subtitleCount > 0 || capability.generatedCount > 0;
-  const hasUndetectedOrActionableSource =
-    !effectiveOriginal &&
-    (hasScopedSubtitles ||
-      avail.kind === "accessible" ||
-      avail.kind === "ambiguous");
-
-  if (avail.kind === "accessible" || avail.kind === "ambiguous") {
-    return {
-      hintKind: "can_generate",
-      canGenerateAudio: hasUndetectedOrActionableSource,
-    };
-  }
-  if (
-    avail.kind === "unsupported_segmented" ||
-    avail.kind === "unsupported_drm" ||
-    avail.kind === "unsupported_live"
-  ) {
-    return {
-      hintKind: "unsupported_stream",
-      canGenerateAudio: !effectiveOriginal && hasScopedSubtitles,
-    };
-  }
-  return {
-    hintKind: "no_subtitles",
-    canGenerateAudio: hasUndetectedOrActionableSource,
-  };
+  const action = resolveAudioAction({
+    mediaAvailability: capability.mediaAvailability,
+    selectedPlayer,
+    lastFailureStage: lastFailureStageOf(state),
+  });
+  return panelHintForAudioAction(action, {
+    hasOriginal: Boolean(effectiveOriginal),
+    hasCandidates:
+      capability.subtitleCount > 0 || capability.generatedCount > 0,
+  });
 }
 
 async function persistAndPushPanelState(
@@ -929,6 +919,7 @@ function isListening(state: TabPanelState): boolean {
 /** Starts hearing the tab for a player whose media FrilSub cannot read. */
 async function startListeningForTab(
   tabId: number,
+  options: { readonly allowSttModelDownload?: boolean } = {},
 ): Promise<Record<string, unknown>> {
   const origin = await authorizedOrigin(tabId);
   if (!origin || !(await chrome.permissions.contains(TAB_AUDIO_PERMISSION))) {
@@ -938,7 +929,7 @@ async function startListeningForTab(
   const player = state.players.find(
     (candidate) => candidate.id === state.selectedPlayerId,
   );
-  if (!player) return { ok: false, error: "audioUnavailable" };
+  if (!player) return { ok: false, error: "playerNotFound" };
   if (!canListenToPlayer(player)) {
     return {
       ok: false,
@@ -951,8 +942,42 @@ async function startListeningForTab(
     sourceLanguage: state.sourceLanguage,
     targetLanguage: state.targetLanguage,
     withTranslation: true,
+    allowSttModelDownload: Boolean(options.allowSttModelDownload),
     focusRunnerForConsent: false,
     playerId: player.id,
+  });
+}
+
+/**
+ * Consent to the speech model for the job that asked for it. The waiting job
+ * goes on as it was: a listening job keeps listening to the same tab and is
+ * never turned into reading a media file.
+ */
+async function confirmSttConsentForTab(
+  tabId: number,
+  jobId: string,
+): Promise<Record<string, unknown>> {
+  const state = await getTabPanelState(tabId);
+  const job = state?.activeJob;
+  if (!job || job.jobId !== jobId || job.status !== "needs_stt_consent") {
+    return { ok: false, error: "staleRevision" };
+  }
+  const reply = (await chrome.runtime
+    .sendMessage({ type: "RUNNER_CONFIRM_STT_CONSENT", tabId, jobId })
+    .catch(() => null)) as { ok?: boolean } | null;
+  if (reply?.ok) return { ok: true, panelState: state };
+  // The background page lost the job (closed or reloaded): start it again.
+  if (job.sourceId.startsWith("tab-audio:")) {
+    return startListeningForTab(tabId, { allowSttModelDownload: true });
+  }
+  return startGenerationForTab(tabId, {
+    resourceId: job.sourceId,
+    sourceLanguage: job.sourceLanguage,
+    targetLanguage: job.targetLanguage,
+    withTranslation: job.kind === "generate-and-translate",
+    allowSttModelDownload: true,
+    focusRunnerForConsent: false,
+    playerId: job.playerId,
   });
 }
 
@@ -1042,15 +1067,24 @@ async function startGenerationForTab(
   if (runnerId === null) {
     const failedState: TabPanelState = {
       ...startingState,
-      activeJob: { ...job, status: "error", errorKey: "sttFailed" },
-      generationStatus: { state: "error", errorKey: "sttFailed" },
+      activeJob: {
+        ...job,
+        status: "error",
+        errorKey: "sttFailed",
+        failedStage: "model",
+      },
+      generationStatus: {
+        state: "error",
+        errorKey: "sttFailed",
+        failedStage: "model",
+      },
     };
     await persistAndPushPanelState(tabId, failedState);
-    return { ok: false, error: "sttFailed" };
+    return { ok: false, error: "sttFailed", failedStage: "model" };
   }
 
   const existingGenerated = await getTabGeneratedTranscripts(tabId);
-  await chrome.runtime
+  const accepted = (await chrome.runtime
     .sendMessage({
       type: "RUNNER_START_GENERATION",
       tabId,
@@ -1075,7 +1109,29 @@ async function startGenerationForTab(
         ? { resumeRecordId: existing.selectedSourceId }
         : {}),
     })
-    .catch(() => undefined);
+    .catch(() => null)) as { ok?: boolean } | null;
+  if (!accepted?.ok) {
+    // The page that runs the model never took the job: say so, not a spinner.
+    const current = await getTabPanelState(tabId);
+    if (current?.activeJob?.jobId === jobId) {
+      const failedState: TabPanelState = {
+        ...current,
+        activeJob: {
+          ...job,
+          status: "error",
+          errorKey: "sttFailed",
+          failedStage: "model",
+        },
+        generationStatus: {
+          state: "error",
+          errorKey: "sttFailed",
+          failedStage: "model",
+        },
+      };
+      await persistAndPushPanelState(tabId, failedState);
+    }
+    return { ok: false, error: "sttFailed", failedStage: "model" };
+  }
 
   return { ok: true, jobId, panelState: startingState };
 }
@@ -1127,6 +1183,13 @@ async function registerDiscoveredMediaForTab(
 
     // 1. Register `<track>` subtitle elements associated with discovered videos.
     for (const trackEl of discovered.trackElements) {
+      if (trackEl.kind === "chapters" || trackEl.kind === "metadata") {
+        // The page says what this file is; a request seen for it is not captions.
+        if (registeredSubtitleUrls.has(trackEl.src)) {
+          await setSubtitleStatus(tabId, { url: trackEl.src }, trackEl.kind);
+        }
+        continue;
+      }
       if (!webOrigin(trackEl.src) || registeredSubtitleUrls.has(trackEl.src)) {
         continue;
       }
@@ -1455,7 +1518,10 @@ async function runPrimaryActionForTab(
   tabId: number,
   authOrigin: string,
   requestRevision: number,
-  options: { readonly focusRunnerForConsent: boolean },
+  options: {
+    readonly focusRunnerForConsent: boolean;
+    readonly preferAudio?: boolean;
+  },
 ): Promise<Record<string, unknown>> {
   // Refresh page media discovery outside the global serial queue so
   // executeScript does not block other tabs or cancellations.
@@ -1523,6 +1589,10 @@ async function runPrimaryActionForTab(
       return a.detectedAt - b.detectedAt;
     });
 
+    if (options.preferAudio) {
+      return { done: false as const, expectedPlayerId, urlCandidates: [] };
+    }
+
     // If an eligible already-loaded native TextTrack exists, select and translate immediately.
     const nativeCandidate = sorted.find(
       (c) => c.sourceKind === "native-track" && c.nativeTrack,
@@ -1581,7 +1651,10 @@ async function runPrimaryActionForTab(
     }
 
     const urlCandidates = sorted.filter(
-      (c) => c.sourceKind !== "native-track" && Boolean(webOrigin(c.url)),
+      (c) =>
+        c.sourceKind !== "native-track" &&
+        mayBeCaptions(c) &&
+        Boolean(webOrigin(c.url)),
     );
     return {
       done: false as const,
@@ -1685,7 +1758,13 @@ async function runPrimaryActionForTab(
           await stateFor(tabId);
           return { status: "continue" as const };
         }
-        if (analysis.kind === "unreadable") {
+        const found = statusForParsedSubtitle(analysis);
+        await setSubtitleStatus(
+          tabId,
+          { id: candidate.id },
+          found === "thumbnail" ? "empty" : found,
+        );
+        if (analysis.kind === "unreadable" || found !== "valid") {
           return { status: "continue" as const };
         }
 
@@ -1760,6 +1839,8 @@ async function runPrimaryActionForTab(
           ),
         };
       }
+      // An unreachable file is not captions; go on to the next source.
+      await setSubtitleStatus(tabId, { id: candidate.id }, "inaccessible");
     } finally {
       if (registered) requests.delete(controller);
     }
@@ -1919,38 +2000,49 @@ async function runPrimaryActionForTab(
         ),
       };
     }
-    if (avail.kind === "unsupported_drm") {
-      return {
-        ok: false,
-        error: i18nMessage(
-          "mediaUnsupportedDrm",
-          "DRM-protected video audio cannot be accessed.",
-        ),
-      };
+    const action = resolveAudioAction({
+      mediaAvailability: avail,
+      selectedPlayer,
+    });
+    if (action.kind === "unsupported") {
+      return action.reason === "drm"
+        ? {
+            ok: false,
+            failedStage: "acquisition",
+            error: i18nMessage(
+              "mediaUnsupportedDrm",
+              "DRM-protected video audio cannot be accessed.",
+            ),
+          }
+        : {
+            ok: false,
+            failedStage: "acquisition",
+            error: i18nMessage(
+              "mediaUnsupportedLive",
+              "Live streams are not supported for subtitle generation.",
+            ),
+          };
     }
-    if (avail.kind === "unsupported_live") {
+    if (action.kind === "listen") {
+      // Listening needs its own consent and start from the popup.
       return {
         ok: false,
+        needsListening: true,
+        failedStage: "acquisition",
         error: i18nMessage(
-          "mediaUnsupportedLive",
-          "Live streams are not supported for subtitle generation.",
-        ),
-      };
-    }
-    if (avail.kind === "unsupported_segmented") {
-      return {
-        ok: false,
-        error: i18nMessage(
-          "mediaUnsupportedSegmented",
-          "This player does not expose its audio, so subtitles can't be generated here. If the video has captions, turn them off and on in the player so FrilSub can find them.",
+          "panelHintUnsupportedStream",
+          "This player does not share its media. Open FrilSub from the toolbar to make subtitles from the tab's sound.",
         ),
       };
     }
     return {
       ok: false,
+      failedStage: selectedPlayer ? "acquisition" : "player",
       error: i18nMessage(
-        "panelHintNoSubtitles",
-        "No subtitles detected yet. Play the video with captions enabled.",
+        selectedPlayer ? "mediaUnsupportedSegmented" : "playerNotFound",
+        selectedPlayer
+          ? "This player does not expose its audio."
+          : "No video or audio player was found on this page yet.",
       ),
     };
   });
@@ -2081,6 +2173,9 @@ async function handleRunnerMessage(
         ? { errorCode: message.errorCode }
         : {}),
       ...(message.errorKey !== undefined ? { errorKey: message.errorKey } : {}),
+      ...(message.status === "error" && isFailureStage(message.failedStage)
+        ? { failedStage: message.failedStage }
+        : {}),
       ...(message.noticeKey !== undefined
         ? { noticeKey: message.noticeKey }
         : {}),
@@ -2166,6 +2261,9 @@ async function handleRunnerMessage(
         nextGenStatus = {
           state: "error",
           ...(message.errorKey ? { errorKey: message.errorKey } : {}),
+          ...(isFailureStage(message.failedStage)
+            ? { failedStage: message.failedStage }
+            : {}),
           progress: { stage: "failed", percent: null },
         };
       } else {
@@ -3392,6 +3490,10 @@ async function handle(
     });
   }
 
+  if (message.type === "CONFIRM_STT_CONSENT") {
+    return serial(() => confirmSttConsentForTab(message.tabId, message.jobId));
+  }
+
   if (message.type === "START_TAB_PRIMARY_ACTION") {
     const origin = await serial(() => authorizedOrigin(message.tabId));
     if (!origin) return { ok: false, error: "permissionDenied" };
@@ -3401,6 +3503,7 @@ async function handle(
     // Consent stays in the popup, where the click supplies user activation.
     return runPrimaryActionForTab(message.tabId, origin, message.revision, {
       focusRunnerForConsent: false,
+      preferAudio: message.preferAudio === true,
     });
   }
 
@@ -3616,17 +3719,33 @@ async function handle(
       };
     }
 
-    const content = await fetchSubtitle(
-      entry.url,
-      entry.name,
-      entry.format,
-      controller.signal,
-    );
+    let content: Awaited<ReturnType<typeof fetchSubtitle>>;
+    try {
+      content = await fetchSubtitle(
+        entry.url,
+        entry.name,
+        entry.format,
+        controller.signal,
+      );
+    } catch (error) {
+      if (
+        !controller.signal.aborted &&
+        requestRevision === revisionFor(message.tabId)
+      ) {
+        await setSubtitleStatus(
+          message.tabId,
+          { id: entry.id },
+          "inaccessible",
+        );
+      }
+      throw error;
+    }
     const analysis = parseSubtitleTrack(content.text, entry.format, {
       trackId: entry.id,
       filename: content.filename,
       contentType: content.contentType,
     });
+    const status = statusForParsedSubtitle(analysis);
     return await serial(async () => {
       if (
         controller.signal.aborted ||
@@ -3640,6 +3759,9 @@ async function handle(
         await excludeSubtitle(message.tabId, entry.id);
         await stateFor(message.tabId);
         return { ok: false, error: "thumbnailExcluded" };
+      }
+      if (status !== "thumbnail") {
+        await setSubtitleStatus(message.tabId, { id: entry.id }, status);
       }
       return {
         ok: true,

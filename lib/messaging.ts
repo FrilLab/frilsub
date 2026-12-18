@@ -85,9 +85,16 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
         typeof message.withTranslation === "boolean"
       );
     case "START_TAB_PRIMARY_ACTION":
+      return (
+        validRevision(message.revision) &&
+        (message.preferAudio === undefined ||
+          typeof message.preferAudio === "boolean")
+      );
     case "START_TAB_LISTENING":
     case "START_TAB_TRANSLATION":
       return validRevision(message.revision);
+    case "CONFIRM_STT_CONSENT":
+      return validId(message.jobId);
     case "CANCEL_TAB_JOB":
       return (
         (message.revision === undefined || validRevision(message.revision)) &&

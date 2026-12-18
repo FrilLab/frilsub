@@ -1,7 +1,16 @@
 import { Check, Download } from "lucide-react";
-import type { SubtitleEntry } from "../types/subtitle";
+import type { SubtitleCandidateStatus, SubtitleEntry } from "../types/subtitle";
 import { Button } from "./ui/button";
 import { Spinner } from "./ui/spinner";
+
+const STATUS_LABEL_KEYS: Readonly<
+  Record<Exclude<SubtitleCandidateStatus, "valid">, string>
+> = {
+  chapters: "subtitleStatus_chapters",
+  metadata: "subtitleStatus_metadata",
+  empty: "subtitleStatus_empty",
+  inaccessible: "subtitleStatus_inaccessible",
+};
 
 export function SubtitleList({
   items,
@@ -20,7 +29,7 @@ export function SubtitleList({
     <ul className="subtitle-list">
       {items.map((item) => (
         <li
-          className={`subtitle-row ${selectedId === item.id ? "selected" : ""}`}
+          className={`subtitle-row ${selectedId === item.id ? "selected" : ""} ${item.status && item.status !== "valid" ? "unusable" : ""}`}
           key={item.id}
         >
           <button
@@ -34,6 +43,11 @@ export function SubtitleList({
               {selectedId === item.id && <Check size={14} aria-hidden="true" />}
             </span>
             <span className="subtitle-name">{item.name}</span>
+            {item.status && item.status !== "valid" && (
+              <span className="subtitle-status">
+                {chrome.i18n.getMessage(STATUS_LABEL_KEYS[item.status])}
+              </span>
+            )}
           </button>
           <Button
             variant="ghost"

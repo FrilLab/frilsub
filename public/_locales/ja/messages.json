@@ -409,5 +409,53 @@
   },
   "modelDeleted": {
     "message": "音声モデルを削除しました。字幕を求めたときにだけ再度ダウンロードします。"
+  },
+  "stage_player": {
+    "message": "プレーヤーの検出"
+  },
+  "stage_acquisition": {
+    "message": "音声の取得"
+  },
+  "stage_permission": {
+    "message": "権限"
+  },
+  "stage_model": {
+    "message": "音声モデルのダウンロード"
+  },
+  "stage_decoding": {
+    "message": "音声のデコード"
+  },
+  "stage_recognition": {
+    "message": "音声認識"
+  },
+  "stage_translation": {
+    "message": "翻訳"
+  },
+  "failedAtStage": {
+    "message": "$1に失敗しました。$2"
+  },
+  "playerNotFound": {
+    "message": "このページで動画または音声プレーヤーがまだ見つかりません。動画を再生してから、もう一度お試しください。"
+  },
+  "generateFromAudio": {
+    "message": "音声から字幕を作成"
+  },
+  "candidatesUnchecked": {
+    "message": "上のファイルは字幕ではない場合があります。FrilSub がまず確認し、字幕でなければ音声を使います。"
+  },
+  "subtitleStatus_chapters": {
+    "message": "チャプター"
+  },
+  "subtitleStatus_metadata": {
+    "message": "字幕ではありません"
+  },
+  "subtitleStatus_empty": {
+    "message": "内容なし"
+  },
+  "subtitleStatus_inaccessible": {
+    "message": "開けません"
+  },
+  "mediaServerRefused": {
+    "message": "サイトのサーバーがメディアファイルを提供しませんでした。"
   }
 }

@@ -2,6 +2,7 @@ import type { AudioResourceSummary } from "../../types/audio";
 import type { SubtitleEntry } from "../../types/subtitle";
 import { tabAudioId } from "../audio/tab-audio";
 import type { GeneratedTranscriptRecord } from "../stt/history";
+import { mayBeCaptions } from "./audio-action";
 import {
   assessTabMediaAvailability,
   type MediaAvailabilityState,
@@ -128,8 +129,9 @@ export function resolveTabMediaCapability(params: {
   readonly adapters?: readonly MediaDiscoveryAdapter[];
 }): TabMediaCapability {
   const players = params.players ?? [];
+  // Files shown to be something else (empty, chapters, unreachable) are not captions.
   let subtitles = filterSubtitlesForPlayer(
-    params.subtitles,
+    params.subtitles.filter(mayBeCaptions),
     params.selectedPlayer,
   );
   let audioResources = params.audioResources;

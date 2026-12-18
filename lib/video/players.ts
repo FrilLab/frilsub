@@ -30,6 +30,8 @@ export interface DiscoveredTrackElement {
   readonly label: string;
   readonly srclang: string;
   readonly isDefault: boolean;
+  /** Set for `<track>` files that are not captions; they are never listed as such. */
+  readonly kind?: "chapters" | "metadata";
 }
 
 export interface DiscoveredNativeCue {
@@ -371,15 +373,24 @@ export function discoverPageMediaInDocument(
     const tracks = Array.from(video.querySelectorAll("track")).slice(0, 30);
     for (const trackEl of tracks) {
       const kind = (trackEl.kind || "").toLowerCase();
-      if (kind && kind !== "subtitles" && kind !== "captions") continue;
       const src = (trackEl.src || "").trim();
       if (!src.startsWith("http://") && !src.startsWith("https://")) continue;
+      const nonCaption =
+        kind === "chapters"
+          ? "chapters"
+          : kind === "metadata" || kind === "descriptions"
+            ? "metadata"
+            : null;
+      if (kind && kind !== "subtitles" && kind !== "captions" && !nonCaption) {
+        continue;
+      }
       trackElements.push({
         playerId: id,
         src,
         label: (trackEl.label || "").trim().slice(0, 80),
         srclang: (trackEl.srclang || "").trim().slice(0, 32),
         isDefault: Boolean(trackEl.default),
+        ...(nonCaption ? { kind: nonCaption } : {}),
       });
     }
 

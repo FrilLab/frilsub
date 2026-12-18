@@ -19,6 +19,18 @@ export type SubtitleFormat =
   | "xml"
   | "unknown";
 
+/**
+ * What fetching (or the page's own `<track kind>`) showed about a detected
+ * file. A detected URL alone is not proof of captions, so `undefined` means
+ * unverified.
+ */
+export type SubtitleCandidateStatus =
+  | "valid"
+  | "chapters"
+  | "metadata"
+  | "empty"
+  | "inaccessible";
+
 export interface SubtitleEntry {
   id: string;
   url: string;
@@ -35,6 +47,7 @@ export interface SubtitleEntry {
   /** Present only for in-memory native HTMLVideoElement textTracks with no external URL. */
   nativeTrack?: SubtitleTrack;
   excluded?: true;
+  status?: SubtitleCandidateStatus;
 }
 
 export interface CachedTranslationPayload {
@@ -168,6 +181,8 @@ export type ExtensionMessage =
     }
   /** Separate start for hearing the tab; never begun by another action. */
   | { type: "START_TAB_LISTENING"; tabId: number; revision: number }
+  /** Consent to the speech model download for the job waiting on it. */
+  | { type: "CONFIRM_STT_CONSENT"; tabId: number; jobId: string }
   | {
       type: "SELECT_TAB_PLAYER";
       tabId: number;
@@ -200,6 +215,8 @@ export type ExtensionMessage =
       type: "START_TAB_PRIMARY_ACTION";
       tabId: number;
       revision: number;
+      /** Skip subtitle files: the user asked for subtitles from the audio. */
+      preferAudio?: boolean;
     }
   | {
       type: "START_TAB_TRANSLATION";
@@ -309,6 +326,8 @@ export type RunnerRuntimeMessage =
       pendingRouteKind?: "direct" | "pivot-en";
       errorCode?: string;
       errorKey?: string;
+      /** A `FailureStage`: where the job stopped. Checked by the background. */
+      failedStage?: string;
     };
 
 export type PanelRuntimeMessage =

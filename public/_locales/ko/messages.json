@@ -409,5 +409,53 @@
   },
   "modelDeleted": {
     "message": "음성 모델을 삭제했습니다. 자막을 요청할 때만 다시 내려받습니다."
+  },
+  "stage_player": {
+    "message": "플레이어 찾기"
+  },
+  "stage_acquisition": {
+    "message": "오디오 가져오기"
+  },
+  "stage_permission": {
+    "message": "권한"
+  },
+  "stage_model": {
+    "message": "음성 모델 다운로드"
+  },
+  "stage_decoding": {
+    "message": "오디오 디코딩"
+  },
+  "stage_recognition": {
+    "message": "음성 인식"
+  },
+  "stage_translation": {
+    "message": "번역"
+  },
+  "failedAtStage": {
+    "message": "$1 실패. $2"
+  },
+  "playerNotFound": {
+    "message": "이 페이지에서 아직 동영상이나 오디오 플레이어를 찾지 못했습니다. 영상을 재생한 뒤 다시 시도하세요."
+  },
+  "generateFromAudio": {
+    "message": "오디오로 자막 만들기"
+  },
+  "candidatesUnchecked": {
+    "message": "위 파일은 자막이 아닐 수 있습니다. FrilSub가 먼저 확인하고, 자막이 아니면 오디오를 사용합니다."
+  },
+  "subtitleStatus_chapters": {
+    "message": "챕터"
+  },
+  "subtitleStatus_metadata": {
+    "message": "자막 아님"
+  },
+  "subtitleStatus_empty": {
+    "message": "내용 없음"
+  },
+  "subtitleStatus_inaccessible": {
+    "message": "열 수 없음"
+  },
+  "mediaServerRefused": {
+    "message": "사이트 서버가 미디어 파일을 내주지 않았습니다."
   }
 }

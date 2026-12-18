@@ -1,6 +1,7 @@
 import {
   Captions,
   Check,
+  CircleAlert,
   Download,
   Ear,
   Globe,
@@ -36,10 +37,7 @@ import {
   prepareRouteTranslator,
   resolveTranslationRoute,
 } from "../../lib/ai/translation-route";
-import {
-  canListenToPlayer,
-  TAB_AUDIO_PERMISSION,
-} from "../../lib/audio/tab-audio";
+import { TAB_AUDIO_PERMISSION } from "../../lib/audio/tab-audio";
 import {
   editedTextExport,
   getSessionMemo,
@@ -71,7 +69,19 @@ import {
   serializeSubtitleTrack,
   subtitleExportFilename,
 } from "../../lib/subtitles/serializer";
-import { resolveTabMediaCapability } from "../../lib/video/media-capability";
+import {
+  failureStageFor,
+  isFailureStage,
+  isUsableSubtitle,
+  jobErrorMessageKey,
+  lastFailureStageOf,
+  panelHintForAudioAction,
+  resolveAudioAction,
+} from "../../lib/video/audio-action";
+import {
+  filterSubtitlesForPlayer,
+  resolveTabMediaCapability,
+} from "../../lib/video/media-capability";
 import {
   getFloatingPanelStatus,
   isGeneratedSubtitleTrack,
@@ -79,7 +89,10 @@ import {
   type PanelEmptyHintKind,
   stopVideoOverlay,
 } from "../../lib/video/overlay";
-import { buildFloatingPanelPayload } from "../../lib/video/panel-payload";
+import {
+  buildFloatingPanelPayload,
+  describeFailure,
+} from "../../lib/video/panel-payload";
 import {
   createEmptyTabPanelState,
   getFloatingPanelPosition,
@@ -153,12 +166,14 @@ const localizedError = (error: unknown) => {
       "sttIntegrityFailed",
       "listenNeedsClick",
       "listenFailed",
+      "playerNotFound",
       "mediaUnsupportedLive",
       "mediaUnsupportedDrm",
       "http403",
       "http404",
       "http429",
       "http500",
+      "mediaServerRefused",
     ].includes(key)
       ? key
       : "requestFailed",
@@ -238,8 +253,9 @@ export default function App() {
   const [preGenLangOpen, setPreGenLangOpen] = useState(false);
   const [consentBusy, setConsentBusy] = useState(false);
   const [primaryPending, setPrimaryPending] = useState(false);
+  // A compact "listen" button first opens the explanation and the real start.
+  const [listenDetailsOpen, setListenDetailsOpen] = useState(false);
   // Set only after automatic matching could not identify the video's stream.
-  const [needsSourcePick, setNeedsSourcePick] = useState(false);
 
   // Independent session memo state (never overwritten by detection or subtitle updates).
   const [memo, setMemo] = useState("");
@@ -338,19 +354,31 @@ export default function App() {
     ],
   );
   const mediaAvailability = mediaCapability.mediaAvailability;
-  // Without a discovered player nothing is known about the page's media yet, so
-  // offer the action instead of claiming there is nothing to work with.
-  const canRunPrimaryAction =
-    mediaAvailability.kind === "accessible" ||
-    ((mediaAvailability.kind === "ambiguous" || players.length === 0) &&
-      !needsSourcePick);
-
-  // Offered when the media itself cannot be read, or reading it just failed.
-  const canListen =
-    canListenToPlayer(selectedPlayer) &&
-    (mediaAvailability.kind === "unsupported_segmented" ||
-      mediaAvailability.kind === "no_media" ||
-      panelState?.generationStatus.state === "error");
+  const generationFailed = panelState?.generationStatus.state === "error";
+  const failedStage = lastFailureStageOf(panelState);
+  // One decision shared with the panel and the background: read the media,
+  // or listen to the tab when it cannot be read. Subtitle files never hide it.
+  const audioAction = resolveAudioAction({
+    mediaAvailability,
+    selectedPlayer,
+    lastFailureStage: failedStage,
+  });
+  // Captions FrilSub has read (or the player holds) are preferred; audio stays
+  // one compact click away.
+  const hasUsableSubtitles = filterSubtitlesForPlayer(
+    items,
+    selectedPlayer,
+  ).some(isUsableSubtitle);
+  // Listening only moves while the video plays with its sound on; say why it waits.
+  const listenNotice =
+    activeJob?.noticeKey === "listenMuted"
+      ? "listenMuted"
+      : activeJob?.noticeKey === "listenWaiting"
+        ? "listenWaiting"
+        : null;
+  useEffect(() => {
+    if (audioAction.kind !== "listen") setListenDetailsOpen(false);
+  }, [audioAction.kind]);
 
   const sortedItems = useMemo(
     () => sortSubtitlesByLanguagePreference(items),
@@ -434,6 +462,7 @@ export default function App() {
   useEffect(() => {
     if (
       activeJob?.status === "error" &&
+      activeJob.kind === "translate" &&
       activeJob.errorKey &&
       lastToastedErrorJobRef.current !==
         `${activeJob.jobId}:${activeJob.errorKey}`
@@ -988,25 +1017,24 @@ export default function App() {
         players: foundPlayers,
         selectedPlayer: chosen,
       });
-      const mountHintKind: PanelEmptyHintKind = !active
-        ? "detection_off"
-        : latestCap.mediaAvailability.kind === "accessible" ||
-            latestCap.mediaAvailability.kind === "ambiguous"
-          ? "can_generate"
-          : latestCap.mediaAvailability.kind === "unsupported_segmented" ||
-              latestCap.mediaAvailability.kind === "unsupported_drm" ||
-              latestCap.mediaAvailability.kind === "unsupported_live"
-            ? "unsupported_stream"
-            : "no_subtitles";
-      const canGenerateAudio = Boolean(
-        active &&
-          !mountState.originalTrack &&
-          !mountState.recognizedOriginalTrack &&
-          (latestSubtitles.length > 0 ||
-            latestGenerated.length > 0 ||
-            latestCap.mediaAvailability.kind === "accessible" ||
-            latestCap.mediaAvailability.kind === "ambiguous"),
+      const mountHint = panelHintForAudioAction(
+        resolveAudioAction({
+          mediaAvailability: latestCap.mediaAvailability,
+          selectedPlayer: chosen,
+          lastFailureStage: lastFailureStageOf(mountState),
+        }),
+        {
+          hasOriginal: Boolean(
+            mountState.originalTrack ?? mountState.recognizedOriginalTrack,
+          ),
+          hasCandidates:
+            latestCap.subtitleCount > 0 || latestCap.generatedCount > 0,
+        },
       );
+      const mountHintKind: PanelEmptyHintKind = active
+        ? mountHint.hintKind
+        : "detection_off";
+      const canGenerateAudio = active && mountHint.canGenerateAudio;
 
       const mounted = await openOrUpdateFloatingPanel(
         tabId,
@@ -1225,7 +1253,36 @@ export default function App() {
       panelState?: TabPanelState;
     }>;
     if (!res.ok) {
-      toast.error(localizedError(new Error(res.error ?? "sttFailed")));
+      const key = res.error ?? "sttFailed";
+      toast.error(
+        describeFailure(localizedError(new Error(key)), failureStageFor(key)),
+      );
+    } else if (res.panelState) {
+      setPanelState(res.panelState);
+    }
+  };
+
+  // Answers the speech model prompt for the job that asked. A job listening to
+  // the tab goes on listening; it is not restarted as another kind of job.
+  const handleConfirmSttConsent = async () => {
+    if (tabId === null || !activeJob) return;
+    const res = (await chrome.runtime
+      .sendMessage({
+        type: "CONFIRM_STT_CONSENT",
+        tabId,
+        jobId: activeJob.jobId,
+      })
+      .catch(() => ({ ok: false, error: "sttFailed" }))) as Reply<{
+      panelState?: TabPanelState;
+    }>;
+    if (!res.ok) {
+      const key = res.error ?? "sttFailed";
+      toast.error(
+        describeFailure(
+          localizedError(new Error(key)),
+          failureStageFor(key, "model"),
+        ),
+      );
     } else if (res.panelState) {
       setPanelState(res.panelState);
     }
@@ -1234,7 +1291,7 @@ export default function App() {
   // One action for "get subtitles for this video". The page can only be
   // inspected for its <video> with the optional scripting permission, so it is
   // requested here, inside the click that needs it.
-  const handlePrimaryAction = async () => {
+  const handlePrimaryAction = async (preferAudio = false) => {
     if (tabId === null || primaryPending) return;
     setPrimaryPending(true);
     setPreGenLangOpen(false);
@@ -1247,16 +1304,34 @@ export default function App() {
         type: "START_TAB_PRIMARY_ACTION",
         tabId,
         revision: tabRevisionRef.current,
+        ...(preferAudio ? { preferAudio: true } : {}),
       })) as Reply<{ panelState?: TabPanelState }> & {
         needsSource?: boolean;
+        needsListening?: boolean;
+        failedStage?: string;
       };
-      setNeedsSourcePick(res.needsSource === true);
       if (res.ok && res.panelState) setPanelState(res.panelState);
-      else if (!res.ok && res.error && !res.needsSource)
-        toast.error(message(res.error) || res.error);
+      else if (
+        !res.ok &&
+        res.error &&
+        !res.needsSource &&
+        !res.needsListening
+      ) {
+        const text = message(res.error) || res.error;
+        toast.error(
+          describeFailure(
+            text,
+            failureStageFor(
+              res.error,
+              isFailureStage(res.failedStage) ? res.failedStage : undefined,
+            ),
+          ),
+        );
+      }
       await refresh(tabId);
     } catch (error) {
-      toast.error(localizedError(error));
+      const key = error instanceof Error ? error.message : "requestFailed";
+      toast.error(describeFailure(localizedError(error), failureStageFor(key)));
     } finally {
       setPrimaryPending(false);
     }
@@ -1280,7 +1355,13 @@ export default function App() {
       if (res.panelState) setPanelState(res.panelState);
       if (!res.panelState?.panelOpen) await toggleFloatingPanel();
     } catch (error) {
-      toast.error(localizedError(error));
+      const key = error instanceof Error ? error.message : "listenFailed";
+      toast.error(
+        describeFailure(
+          localizedError(error),
+          failureStageFor(key, "acquisition"),
+        ),
+      );
     } finally {
       setPrimaryPending(false);
     }
@@ -1533,6 +1614,10 @@ export default function App() {
       record.id === selectedGeneratedId && record.status === "partial",
   );
   const showMediaActions = !hasActiveSubtitle || Boolean(partialRecord);
+  // With usable captions, audio stays one explicit click away, even while they show.
+  const offerCompactAudio =
+    hasUsableSubtitles &&
+    (audioAction.kind === "generate" || audioAction.kind === "listen");
 
   // Independent session memo handlers (strictly isolated from detected/generated tracks).
   const memoDisplayText = memoView === "translated" ? memoTranslatedText : memo;
@@ -1722,17 +1807,8 @@ export default function App() {
 
   // Strict ambiguous handling: NEVER auto-select the first candidate.
   const selectedAmbiguousResource =
-    mediaAvailability.kind === "ambiguous"
-      ? (mediaAvailability.candidates.find((c) => c.id === selectedMediaId) ??
-        null)
-      : null;
-
-  const pendingSttResource =
-    needsSttConsent && activeJob?.sourceId
-      ? (audioItems.find((a) => a.id === activeJob.sourceId) ??
-        (mediaAvailability.kind === "accessible"
-          ? mediaAvailability.resource
-          : selectedAmbiguousResource))
+    audioAction.kind === "select"
+      ? (audioAction.candidates.find((c) => c.id === selectedMediaId) ?? null)
       : null;
 
   const extraSource =
@@ -1804,131 +1880,266 @@ export default function App() {
             </Button>
           )}
         </section>
-      ) : sortedItems.length > 0 ? (
-        <SubtitleList
-          items={sortedItems}
-          selectedId={selected}
-          busyId={busyId}
-          onSelect={(entry) => void selectEntry(entry)}
-          onDownload={(entry, mode) => void downloadEntry(entry, mode)}
-        />
       ) : (
-        <section className="contextual-media">
-          {generatedRecords.length > 0 && (
-            <ul className="subtitle-list">
-              {generatedRecords.map((record) => {
-                const isSelected = selectedGeneratedId === record.id;
-                const label =
-                  record.recognizedTrack.generated?.sourceAudioName ??
-                  record.filename;
-                return (
-                  <li
-                    key={record.id}
-                    className={`subtitle-row ${isSelected ? "selected" : ""}`}
-                  >
-                    <button
-                      type="button"
-                      className="subtitle-select"
-                      aria-pressed={isSelected}
-                      title={label}
-                      onClick={() => void selectGeneratedRecord(record)}
-                    >
-                      <span className="check-slot">
-                        {isSelected && <Check size={14} aria-hidden="true" />}
-                      </span>
-                      <span className="subtitle-name">{label}</span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+        <>
+          {sortedItems.length > 0 && (
+            <SubtitleList
+              items={sortedItems}
+              selectedId={selected}
+              busyId={busyId}
+              onSelect={(entry) => void selectEntry(entry)}
+              onDownload={(entry, mode) => void downloadEntry(entry, mode)}
+            />
           )}
+          <section className="contextual-media">
+            {generatedRecords.length > 0 && (
+              <ul className="subtitle-list">
+                {generatedRecords.map((record) => {
+                  const isSelected = selectedGeneratedId === record.id;
+                  const label =
+                    record.recognizedTrack.generated?.sourceAudioName ??
+                    record.filename;
+                  return (
+                    <li
+                      key={record.id}
+                      className={`subtitle-row ${isSelected ? "selected" : ""}`}
+                    >
+                      <button
+                        type="button"
+                        className="subtitle-select"
+                        aria-pressed={isSelected}
+                        title={label}
+                        onClick={() => void selectGeneratedRecord(record)}
+                      >
+                        <span className="check-slot">
+                          {isSelected && <Check size={14} aria-hidden="true" />}
+                        </span>
+                        <span className="subtitle-name">{label}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
 
-          {isGenerating ? (
-            <div className="progress-block" role="status">
-              <div className="progress-meta">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <Spinner />
-                  <span className="truncate">
-                    {activeJob?.progressText ||
-                      panelState?.generationStatus.progressText ||
-                      message("generatingSubtitles")}
-                  </span>
+            {isGenerating ? (
+              <div className="progress-block" role="status">
+                <div className="progress-meta">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <Spinner />
+                    <span className="truncate">
+                      {activeJob?.progressText ||
+                        panelState?.generationStatus.progressText ||
+                        message("generatingSubtitles")}
+                    </span>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 shrink-0 px-2 text-xs"
+                    onClick={() => void handleCancelJob()}
+                  >
+                    {message("cancelAi")}
+                  </Button>
                 </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 shrink-0 px-2 text-xs"
-                  onClick={() => void handleCancelJob()}
-                >
-                  {message("cancelAi")}
-                </Button>
-              </div>
-              <div
-                className="progress-track"
-                role="progressbar"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={activeGenProgress?.percent ?? undefined}
-              >
                 <div
-                  className={`progress-fill ${activeGenProgress?.percent === null || activeGenProgress?.percent === undefined ? "indeterminate" : ""}`}
-                  style={
-                    activeGenProgress?.percent !== null &&
-                    activeGenProgress?.percent !== undefined
-                      ? { width: `${activeGenProgress.percent}%` }
-                      : undefined
-                  }
-                />
-              </div>
-            </div>
-          ) : needsSttConsent && pendingSttResource ? (
-            <div className="consent-banner" role="status">
-              <p className="m-0 text-xs">
-                {message(
-                  "sttConsentPrompt",
-                  activeJob?.pendingModelSizeBytes
-                    ? `${Math.round(activeJob.pendingModelSizeBytes / (1024 * 1024))} MB`
-                    : "76 MB",
-                )}
-              </p>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  size="sm"
-                  className="h-7 gap-1 px-2.5 text-xs"
-                  onClick={() =>
-                    void handleStartGeneration(pendingSttResource, {
-                      allowSttModelDownload: true,
-                    })
-                  }
+                  className="progress-track"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={activeGenProgress?.percent ?? undefined}
                 >
-                  <Download size={12} aria-hidden="true" />
-                  {message("downloadAndGenerate")}
-                </Button>
+                  <div
+                    className={`progress-fill ${activeGenProgress?.percent === null || activeGenProgress?.percent === undefined ? "indeterminate" : ""}`}
+                    style={
+                      activeGenProgress?.percent !== null &&
+                      activeGenProgress?.percent !== undefined
+                        ? { width: `${activeGenProgress.percent}%` }
+                        : undefined
+                    }
+                  />
+                </div>
+                {listenNotice && (
+                  <p className="failure-note" role="alert">
+                    <CircleAlert size={12} aria-hidden="true" />
+                    {message(listenNotice)}
+                  </p>
+                )}
+              </div>
+            ) : needsSttConsent && activeJob ? (
+              <div className="consent-banner" role="status">
+                <p className="m-0 text-xs">
+                  {message(
+                    "sttConsentPrompt",
+                    activeJob?.pendingModelSizeBytes
+                      ? `${Math.round(activeJob.pendingModelSizeBytes / (1024 * 1024))} MB`
+                      : "76 MB",
+                  )}
+                </p>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    className="h-7 gap-1 px-2.5 text-xs"
+                    onClick={() => void handleConfirmSttConsent()}
+                  >
+                    <Download size={12} aria-hidden="true" />
+                    {message("downloadAndGenerate")}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => void handleCancelJob()}
+                  >
+                    {message("cancelAi")}
+                  </Button>
+                </div>
+              </div>
+            ) : !showMediaActions &&
+              !offerCompactAudio ? null : offerCompactAudio &&
+              !listenDetailsOpen ? (
+              <div className="contextual-row justify-end">
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-7 px-2 text-xs"
-                  onClick={() => void handleCancelJob()}
+                  className="h-7 gap-1.5 px-2 text-xs"
+                  disabled={primaryPending}
+                  onClick={() => {
+                    if (audioAction.kind === "listen") {
+                      setListenDetailsOpen(true);
+                    } else if (audioAction.resource) {
+                      void handleStartGeneration(audioAction.resource);
+                    } else {
+                      void handlePrimaryAction(true);
+                    }
+                  }}
                 >
-                  {message("cancelAi")}
+                  {audioAction.kind === "listen" ? (
+                    <Ear size={12} aria-hidden="true" />
+                  ) : (
+                    <Sparkles size={12} aria-hidden="true" />
+                  )}
+                  {message(
+                    audioAction.kind === "listen"
+                      ? "listenStart"
+                      : "generateFromAudio",
+                  )}
                 </Button>
               </div>
-            </div>
-          ) : !showMediaActions ? null : canRunPrimaryAction && !canListen ? (
-            <div className="contextual-stack">
-              <div className="contextual-row">
-                <p className="m-0 text-xs text-muted">
-                  {partialRecord
-                    ? message("cachePartialNotice")
-                    : message(
-                        mediaAvailability.kind === "accessible" ||
-                          mediaAvailability.kind === "ambiguous"
-                          ? "mediaReadyToGenerate"
-                          : "emptyTitle",
+            ) : audioAction.kind === "generate" ? (
+              <div className="contextual-stack">
+                <div className="contextual-row">
+                  <p className="m-0 text-xs text-muted">
+                    {partialRecord
+                      ? message("cachePartialNotice")
+                      : message(
+                          sortedItems.some(
+                            (entry) => entry.status === undefined,
+                          )
+                            ? "candidatesUnchecked"
+                            : audioAction.resource
+                              ? "mediaReadyToGenerate"
+                              : "emptyTitle",
+                        )}
+                  </p>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className={`toolbar-icon-btn ${preGenLangOpen ? "active" : ""}`}
+                      aria-label={message("languageSettings")}
+                      aria-expanded={preGenLangOpen}
+                      title={message("languageSettings")}
+                      onClick={() => setPreGenLangOpen((prev) => !prev)}
+                    >
+                      <Globe size={14} aria-hidden="true" />
+                    </Button>
+                    <Button
+                      size="sm"
+                      className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+                      disabled={primaryPending}
+                      onClick={() => void handlePrimaryAction()}
+                    >
+                      <Sparkles size={12} aria-hidden="true" />
+                      {message(
+                        partialRecord ? "resumeRemaining" : "generateSubtitles",
                       )}
+                    </Button>
+                  </div>
+                </div>
+                {preGenLangOpen && (
+                  <div
+                    className="toolbar-popover"
+                    role="dialog"
+                    aria-label={message("languageSettings")}
+                  >
+                    <label className="popover-field">
+                      <span>{message("sourceLanguage")}</span>
+                      <select
+                        value={sourceLanguage}
+                        onChange={(e) =>
+                          void handleChangeLanguages(
+                            e.target.value,
+                            targetLanguage,
+                            false,
+                          )
+                        }
+                      >
+                        <option value="">{message("languageAuto")}</option>
+                        {[...TRANSLATION_CATALOG_LANGUAGES, ...extraSource].map(
+                          (tag) => (
+                            <option key={tag} value={tag}>
+                              {formatTranslationLanguageLabel(tag)}
+                            </option>
+                          ),
+                        )}
+                      </select>
+                    </label>
+                    <label className="popover-field">
+                      <span>{message("targetLanguage")}</span>
+                      <select
+                        value={targetLanguage}
+                        onChange={(e) =>
+                          void handleChangeLanguages(
+                            sourceLanguage,
+                            e.target.value,
+                            true,
+                          )
+                        }
+                      >
+                        {[...TRANSLATION_CATALOG_LANGUAGES, ...extraTarget].map(
+                          (tag) => (
+                            <option key={tag} value={tag}>
+                              {formatTranslationLanguageLabel(tag)}
+                            </option>
+                          ),
+                        )}
+                      </select>
+                    </label>
+                  </div>
+                )}
+              </div>
+            ) : audioAction.kind === "select" ? (
+              <div className="contextual-stack">
+                <p className="m-0 text-xs text-muted">
+                  {message("mediaSelectSource")}
                 </p>
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex items-center gap-1.5">
+                  <select
+                    className="media-select"
+                    aria-label={message("mediaSelectSource")}
+                    value={selectedMediaId}
+                    onChange={(event) => setSelectedMediaId(event.target.value)}
+                  >
+                    <option value="">
+                      {message("mediaSelectPlaceholder")}
+                    </option>
+                    {audioAction.candidates.map((cand) => (
+                      <option key={cand.id} value={cand.id}>
+                        {cand.name}
+                      </option>
+                    ))}
+                  </select>
                   <Button
                     variant="ghost"
                     size="icon"
@@ -1942,198 +2153,124 @@ export default function App() {
                   </Button>
                   <Button
                     size="sm"
-                    className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
-                    disabled={primaryPending}
-                    onClick={() => void handlePrimaryAction()}
+                    className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+                    disabled={!selectedAmbiguousResource}
+                    onClick={() => {
+                      if (selectedAmbiguousResource) {
+                        void handleStartGeneration(selectedAmbiguousResource);
+                      }
+                    }}
                   >
                     <Sparkles size={12} aria-hidden="true" />
-                    {message(
-                      partialRecord ? "resumeRemaining" : "generateSubtitles",
-                    )}
+                    {message("generateSubtitles")}
                   </Button>
                 </div>
+                {preGenLangOpen && (
+                  <div
+                    className="toolbar-popover"
+                    role="dialog"
+                    aria-label={message("languageSettings")}
+                  >
+                    <label className="popover-field">
+                      <span>{message("sourceLanguage")}</span>
+                      <select
+                        value={sourceLanguage}
+                        onChange={(e) =>
+                          void handleChangeLanguages(
+                            e.target.value,
+                            targetLanguage,
+                            false,
+                          )
+                        }
+                      >
+                        <option value="">{message("languageAuto")}</option>
+                        {[...TRANSLATION_CATALOG_LANGUAGES, ...extraSource].map(
+                          (tag) => (
+                            <option key={tag} value={tag}>
+                              {formatTranslationLanguageLabel(tag)}
+                            </option>
+                          ),
+                        )}
+                      </select>
+                    </label>
+                    <label className="popover-field">
+                      <span>{message("targetLanguage")}</span>
+                      <select
+                        value={targetLanguage}
+                        onChange={(e) =>
+                          void handleChangeLanguages(
+                            sourceLanguage,
+                            e.target.value,
+                            true,
+                          )
+                        }
+                      >
+                        {[...TRANSLATION_CATALOG_LANGUAGES, ...extraTarget].map(
+                          (tag) => (
+                            <option key={tag} value={tag}>
+                              {formatTranslationLanguageLabel(tag)}
+                            </option>
+                          ),
+                        )}
+                      </select>
+                    </label>
+                  </div>
+                )}
               </div>
-              {preGenLangOpen && (
-                <div
-                  className="toolbar-popover"
-                  role="dialog"
-                  aria-label={message("languageSettings")}
-                >
-                  <label className="popover-field">
-                    <span>{message("sourceLanguage")}</span>
-                    <select
-                      value={sourceLanguage}
-                      onChange={(e) =>
-                        void handleChangeLanguages(
-                          e.target.value,
-                          targetLanguage,
-                          false,
-                        )
-                      }
-                    >
-                      <option value="">{message("languageAuto")}</option>
-                      {[...TRANSLATION_CATALOG_LANGUAGES, ...extraSource].map(
-                        (tag) => (
-                          <option key={tag} value={tag}>
-                            {formatTranslationLanguageLabel(tag)}
-                          </option>
-                        ),
-                      )}
-                    </select>
-                  </label>
-                  <label className="popover-field">
-                    <span>{message("targetLanguage")}</span>
-                    <select
-                      value={targetLanguage}
-                      onChange={(e) =>
-                        void handleChangeLanguages(
-                          sourceLanguage,
-                          e.target.value,
-                          true,
-                        )
-                      }
-                    >
-                      {[...TRANSLATION_CATALOG_LANGUAGES, ...extraTarget].map(
-                        (tag) => (
-                          <option key={tag} value={tag}>
-                            {formatTranslationLanguageLabel(tag)}
-                          </option>
-                        ),
-                      )}
-                    </select>
-                  </label>
-                </div>
-              )}
-            </div>
-          ) : mediaAvailability.kind === "ambiguous" ? (
-            <div className="contextual-stack">
-              <p className="m-0 text-xs text-muted">
-                {message("mediaSelectSource")}
-              </p>
-              <div className="flex items-center gap-1.5">
-                <select
-                  className="media-select"
-                  aria-label={message("mediaSelectSource")}
-                  value={selectedMediaId}
-                  onChange={(event) => setSelectedMediaId(event.target.value)}
-                >
-                  <option value="">{message("mediaSelectPlaceholder")}</option>
-                  {mediaAvailability.candidates.map((cand) => (
-                    <option key={cand.id} value={cand.id}>
-                      {cand.name}
-                    </option>
-                  ))}
-                </select>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className={`toolbar-icon-btn ${preGenLangOpen ? "active" : ""}`}
-                  aria-label={message("languageSettings")}
-                  aria-expanded={preGenLangOpen}
-                  title={message("languageSettings")}
-                  onClick={() => setPreGenLangOpen((prev) => !prev)}
-                >
-                  <Globe size={14} aria-hidden="true" />
-                </Button>
+            ) : audioAction.kind === "listen" ? (
+              <section className="empty-state">
+                <p>
+                  {message(
+                    partialRecord ? "cachePartialNotice" : "listenTitle",
+                  )}
+                </p>
+                <p>{message("listenBody")}</p>
                 <Button
                   size="sm"
-                  className="h-7 shrink-0 gap-1 px-2.5 text-xs"
-                  disabled={!selectedAmbiguousResource}
-                  onClick={() => {
-                    if (selectedAmbiguousResource) {
-                      void handleStartGeneration(selectedAmbiguousResource);
-                    }
-                  }}
+                  className="mt-2 h-7 gap-1.5 px-2.5 text-xs"
+                  disabled={primaryPending}
+                  onClick={() => void handleStartListening()}
                 >
-                  <Sparkles size={12} aria-hidden="true" />
-                  {message("generateSubtitles")}
+                  <Ear size={12} aria-hidden="true" />
+                  {message(partialRecord ? "listenResume" : "listenStart")}
                 </Button>
-              </div>
-              {preGenLangOpen && (
-                <div
-                  className="toolbar-popover"
-                  role="dialog"
-                  aria-label={message("languageSettings")}
-                >
-                  <label className="popover-field">
-                    <span>{message("sourceLanguage")}</span>
-                    <select
-                      value={sourceLanguage}
-                      onChange={(e) =>
-                        void handleChangeLanguages(
-                          e.target.value,
-                          targetLanguage,
-                          false,
-                        )
-                      }
-                    >
-                      <option value="">{message("languageAuto")}</option>
-                      {[...TRANSLATION_CATALOG_LANGUAGES, ...extraSource].map(
-                        (tag) => (
-                          <option key={tag} value={tag}>
-                            {formatTranslationLanguageLabel(tag)}
-                          </option>
+              </section>
+            ) : audioAction.kind === "unsupported" ? (
+              <section className="empty-state">
+                {!hasUsableSubtitles && <p>{message("emptyTitle")}</p>}
+                <p>
+                  {message(
+                    audioAction.reason === "drm"
+                      ? "mediaUnsupportedDrm"
+                      : "mediaUnsupportedLive",
+                  )}
+                </p>
+              </section>
+            ) : generatedRecords.length === 0 && sortedItems.length === 0 ? (
+              <section className="empty-state">
+                <p>{message("emptyTitle")}</p>
+                <p>{message("emptyBody")}</p>
+              </section>
+            ) : null}
+            {generationFailed && !isGenerating && !needsSttConsent && (
+              <p className="failure-note" role="alert">
+                <CircleAlert size={13} aria-hidden="true" />
+                <span>
+                  {describeFailure(
+                    localizedError(
+                      new Error(
+                        jobErrorMessageKey(
+                          panelState?.generationStatus.errorKey ?? "sttFailed",
                         ),
-                      )}
-                    </select>
-                  </label>
-                  <label className="popover-field">
-                    <span>{message("targetLanguage")}</span>
-                    <select
-                      value={targetLanguage}
-                      onChange={(e) =>
-                        void handleChangeLanguages(
-                          sourceLanguage,
-                          e.target.value,
-                          true,
-                        )
-                      }
-                    >
-                      {[...TRANSLATION_CATALOG_LANGUAGES, ...extraTarget].map(
-                        (tag) => (
-                          <option key={tag} value={tag}>
-                            {formatTranslationLanguageLabel(tag)}
-                          </option>
-                        ),
-                      )}
-                    </select>
-                  </label>
-                </div>
-              )}
-            </div>
-          ) : canListen ? (
-            <section className="empty-state">
-              <p>
-                {message(partialRecord ? "cachePartialNotice" : "listenTitle")}
+                      ),
+                    ),
+                    failedStage,
+                  )}
+                </span>
               </p>
-              <p>{message("listenBody")}</p>
-              <Button
-                size="sm"
-                className="mt-2 h-7 gap-1.5 px-2.5 text-xs"
-                disabled={primaryPending}
-                onClick={() => void handleStartListening()}
-              >
-                <Ear size={12} aria-hidden="true" />
-                {message(partialRecord ? "listenResume" : "listenStart")}
-              </Button>
-            </section>
-          ) : mediaAvailability.kind === "unsupported_drm" ? (
-            <section className="empty-state">
-              <p>{message("emptyTitle")}</p>
-              <p>{message("mediaUnsupportedDrm")}</p>
-            </section>
-          ) : mediaAvailability.kind === "unsupported_live" ? (
-            <section className="empty-state">
-              <p>{message("emptyTitle")}</p>
-              <p>{message("mediaUnsupportedLive")}</p>
-            </section>
-          ) : generatedRecords.length === 0 ? (
-            <section className="empty-state">
-              <p>{message("emptyTitle")}</p>
-              <p>{message("emptyBody")}</p>
-            </section>
-          ) : null}
-        </section>
+            )}
+          </section>
+        </>
       )}
 
       {/* 3 & 4. Subtitle toolbar + content OR independent session memo editor */}

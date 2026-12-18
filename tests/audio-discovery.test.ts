@@ -126,6 +126,18 @@ describe("audio resource discovery (#71)", () => {
     expect(large?.unsupportedReason).toBeUndefined();
   });
 
+  it("detects QuickTime, Matroska and Ogg media the bundled demuxer reads", () => {
+    const kindOf = (name: string, mime = "") =>
+      detectAudioResource(`https://media.example/${name}`, mime)?.kind;
+    expect(kindOf("talk.mov")).toBe("muxed");
+    expect(kindOf("talk.mkv")).toBe("muxed");
+    expect(kindOf("talk.ogv")).toBe("muxed");
+    expect(kindOf("book.m4b")).toBe("standalone");
+    expect(kindOf("stream", "video/quicktime")).toBe("muxed");
+    expect(kindOf("stream", "video/x-matroska")).toBe("muxed");
+    expect(kindOf("stream", "audio/x-matroska")).toBe("standalone");
+  });
+
   it("ignores subtitles, images, non-http URLs, and credentialed URLs", () => {
     expect(
       detectAudioResource("https://cdn.example.com/sub.vtt", "text/vtt"),

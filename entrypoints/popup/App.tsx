@@ -322,8 +322,8 @@ export default function App() {
   // offer the action instead of claiming there is nothing to work with.
   const canRunPrimaryAction =
     mediaAvailability.kind === "accessible" ||
-    (mediaAvailability.kind === "ambiguous" && !needsSourcePick) ||
-    players.length === 0;
+    ((mediaAvailability.kind === "ambiguous" || players.length === 0) &&
+      !needsSourcePick);
 
   const sortedItems = useMemo(
     () => sortSubtitlesByLanguagePreference(items),

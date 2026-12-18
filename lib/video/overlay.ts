@@ -277,9 +277,11 @@ export function mountFloatingSubtitlePanel(
   if (location.origin !== initialPayload.frameOrigin) return false;
 
   const scope = globalThis as typeof globalThis & {
-    __frilsubPlayers?: { ids: WeakMap<HTMLVideoElement, string> };
+    __frilsubPlayers?: {
+      elements: Map<string, WeakRef<HTMLMediaElement>>;
+    };
     __frilsubFloatingPanel?: FloatingPanelController;
-    __frilsubNativeTracks?: WeakMap<HTMLVideoElement, Map<string, TextTrack>>;
+    __frilsubNativeTracks?: WeakMap<HTMLMediaElement, Map<string, TextTrack>>;
   };
 
   if (scope.__frilsubFloatingPanel) {
@@ -317,7 +319,7 @@ export function mountFloatingSubtitlePanel(
   let payload: FloatingPanelPayload = initialPayload;
   let inlineNotice: string | null = null;
   let rafId: number | null = null;
-  let boundVideo: HTMLVideoElement | null = null;
+  let boundVideo: HTMLMediaElement | null = null;
   let boundVideoSrc = "";
   let nativeTrackActive = false;
   let nativeTrack: TextTrack | null = null;
@@ -1243,7 +1245,7 @@ export function mountFloatingSubtitlePanel(
       return;
     }
     scope.__frilsubNativeTracks ??= new WeakMap<
-      HTMLVideoElement,
+      HTMLMediaElement,
       Map<string, TextTrack>
     >();
     let tracksByLabel = scope.__frilsubNativeTracks.get(boundVideo);
@@ -1301,7 +1303,7 @@ export function mountFloatingSubtitlePanel(
     const webkitFs = Boolean(
       boundVideo &&
         (
-          boundVideo as HTMLVideoElement & {
+          boundVideo as HTMLMediaElement & {
             webkitDisplayingFullscreen?: boolean;
           }
         ).webkitDisplayingFullscreen,
@@ -1548,16 +1550,15 @@ export function mountFloatingSubtitlePanel(
   // fall back to an unrelated video when an explicitly selected player is gone.
   const resolveVideoElement = (
     targetPlayerId: string | null,
-  ): HTMLVideoElement | null => {
-    const videos = Array.from(document.querySelectorAll("video"));
+  ): HTMLMediaElement | null => {
     if (targetPlayerId) {
-      if (!scope.__frilsubPlayers?.ids) return null;
       return (
-        videos.find(
-          (el) => scope.__frilsubPlayers?.ids.get(el) === targetPlayerId,
-        ) ?? null
+        scope.__frilsubPlayers?.elements.get(targetPlayerId)?.deref() ?? null
       );
     }
+    const videos = Array.from(
+      document.querySelectorAll<HTMLMediaElement>("video, audio"),
+    );
     const visiblePlaying = videos.find((v) => {
       const r = v.getBoundingClientRect();
       return r.width > 0 && r.height > 0 && !v.paused;

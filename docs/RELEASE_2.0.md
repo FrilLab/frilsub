@@ -64,6 +64,11 @@ Chrome 159.0.8154.60, macOS (Darwin 27.2.0), Apple M2 with 8 GB, 2026-12-17. Loc
 | Navigation, OFF, tab close | PASS | Job stopped, tab data cleared, background tab closed, other tabs kept |
 | Edit, revert, TXT/SRT/VTT export, separate memo | PASS | Files checked; the memo survived OFF and ON |
 | WebM, 5 min, Spanish | PASS | 45 cues in 1 min 59 s, language detected |
+| `<audio>` player with MP3 | PASS | 56 of 56 cues translated, panel in sync |
+| Hidden `<audio>` with Opus | PASS | 57 of 57 cues translated, panel in sync |
+| Player inside open Shadow DOM | PASS | 55 of 55 cues translated, panel in sync |
+| MOV and MKV | PASS | 55 and 57 cues, all translated |
+| Audio played without a page element | PASS | The user picks the file; run to the first cues only |
 | Redirected video, server without range support | PASS | 55 of 55 cues translated in 1 min 25 s each |
 | Late-loading video without a file extension | PARTIAL | First cue appeared; not run to the end |
 | YouTube without captions | UNSUPPORTED | No audio file or manifest is exposed |

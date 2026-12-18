@@ -1,0 +1,112 @@
+/** Where the player was at one wall-clock moment, reported by the page. */
+export interface PlaybackAnchor {
+  /** `Date.now()` in the page; the same clock as in extension pages. */
+  readonly at: number;
+  readonly timeMs: number;
+  readonly rate: number;
+  readonly playing: boolean;
+  readonly ended: boolean;
+  /** Zero while muted. The captured level follows the player's own volume. */
+  readonly volume: number;
+  /** `null` for a live stream or before the length is known. */
+  readonly durationMs: number | null;
+  readonly live: boolean;
+  readonly drm: boolean;
+}
+
+export interface PlaybackAnchorMessage {
+  readonly type: "PLAYBACK_ANCHOR";
+  readonly jobId: string;
+  readonly anchor: PlaybackAnchor;
+}
+
+export function isPlaybackAnchorMessage(
+  value: unknown,
+): value is PlaybackAnchorMessage {
+  const message = value as PlaybackAnchorMessage | null;
+  const anchor = message?.anchor;
+  return (
+    message?.type === "PLAYBACK_ANCHOR" &&
+    typeof message.jobId === "string" &&
+    typeof anchor === "object" &&
+    [anchor.at, anchor.timeMs, anchor.rate, anchor.volume].every(
+      (number) => Number.isFinite(number) && number >= 0,
+    ) &&
+    (anchor.durationMs === null || Number.isFinite(anchor.durationMs))
+  );
+}
+
+/**
+ * Reports playback changes of one discovered player. Serialized by Chrome, so
+ * it must stay self-contained. `jobId === null` stops an earlier report.
+ */
+export function reportPlaybackInDocument(
+  playerId: string,
+  jobId: string | null,
+): boolean {
+  const scope = globalThis as typeof globalThis & {
+    __frilsubPlayers?: {
+      elements: Map<string, WeakRef<HTMLMediaElement>>;
+    };
+    __frilsubStopPlaybackReport?: () => void;
+  };
+  scope.__frilsubStopPlaybackReport?.();
+  delete scope.__frilsubStopPlaybackReport;
+  if (jobId === null) return true;
+  const media = scope.__frilsubPlayers?.elements.get(playerId)?.deref();
+  if (!media) return false;
+
+  let lastSentAt = 0;
+  const send = () => {
+    lastSentAt = Date.now();
+    void chrome.runtime
+      .sendMessage({
+        type: "PLAYBACK_ANCHOR",
+        jobId,
+        anchor: {
+          at: lastSentAt,
+          timeMs: media.currentTime * 1000,
+          rate: media.playbackRate,
+          playing:
+            !media.paused &&
+            !media.ended &&
+            !media.seeking &&
+            media.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA,
+          ended: media.ended,
+          volume: media.muted ? 0 : media.volume,
+          durationMs:
+            Number.isFinite(media.duration) && media.duration > 0
+              ? media.duration * 1000
+              : null,
+          live: media.duration === Number.POSITIVE_INFINITY,
+          drm: Boolean(media.mediaKeys),
+        },
+      })
+      .catch(() => undefined);
+  };
+  // State changes are sent at once; steady playback only needs a check-in.
+  const tick = () => {
+    if (Date.now() - lastSentAt >= 1_000) send();
+  };
+  const events = [
+    "play",
+    "playing",
+    "pause",
+    "waiting",
+    "seeking",
+    "seeked",
+    "ratechange",
+    "volumechange",
+    "durationchange",
+    "emptied",
+    "ended",
+  ];
+  for (const event of events) media.addEventListener(event, send);
+  media.addEventListener("timeupdate", tick);
+  scope.__frilsubStopPlaybackReport = () => {
+    for (const event of events) media.removeEventListener(event, send);
+    media.removeEventListener("timeupdate", tick);
+  };
+  send();
+  return true;
+}

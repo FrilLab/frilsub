@@ -43,7 +43,7 @@ export default defineConfig({
     minimum_chrome_version: "102",
     default_locale: "en",
     permissions: ["storage", "activeTab"],
-    optional_permissions: ["webRequest", "scripting"],
+    optional_permissions: ["webRequest", "scripting", "tabCapture"],
     optional_host_permissions: ["http://*/*", "https://*/*"],
     content_security_policy: {
       extension_pages:

@@ -50,6 +50,13 @@ export interface WindowedAudioSourceMeta {
 
 export interface WindowedAudioSource {
   readonly meta: WindowedAudioSourceMeta;
+  /** Present when windows appear while the media plays, in playing order. */
+  readonly live?: {
+    /** Resolves with the next window's index, or null once no more will come. */
+    next(): Promise<number | null>;
+    coveredMs(): number;
+    isComplete(): boolean;
+  };
   readonly windows: readonly WindowDescriptor[];
   decodeWindow(index: number): Promise<DecodedAudioWindow>;
   /** Collects speech for language detection, searching from `startMs` onward. */
@@ -124,20 +131,29 @@ export interface WindowSchedulingOptions {
 
 const WINDOW_EDGE_TOLERANCE_MS = 50;
 
+/** A span of media time in milliseconds. */
+export type TimeRange = readonly [startMs: number, endMs: number];
+
 /** Merges finished windows into media time spans that outlive their indices. */
 export function completedWindowRanges(
   windows: readonly WindowDescriptor[],
   completed: readonly number[],
-): (readonly [number, number])[] {
+  earlier: readonly TimeRange[] = [],
+): TimeRange[] {
   const done = new Set(completed);
+  const spans = [
+    ...earlier,
+    ...windows
+      .filter((window) => done.has(window.index))
+      .map((window): TimeRange => [window.sourceStartMs, window.sourceEndMs]),
+  ].sort((a, b) => a[0] - b[0]);
   const ranges: [number, number][] = [];
-  for (const window of windows) {
-    if (!done.has(window.index)) continue;
+  for (const [start, end] of spans) {
     const last = ranges.at(-1);
-    if (last && window.sourceStartMs <= last[1] + WINDOW_EDGE_TOLERANCE_MS) {
-      last[1] = Math.max(last[1], window.sourceEndMs);
+    if (last && start <= last[1] + WINDOW_EDGE_TOLERANCE_MS) {
+      last[1] = Math.max(last[1], end);
     } else {
-      ranges.push([window.sourceStartMs, window.sourceEndMs]);
+      ranges.push([start, end]);
     }
   }
   return ranges;
@@ -146,7 +162,7 @@ export function completedWindowRanges(
 /** Windows whose whole span was already recognized, whatever their layout. */
 export function windowsWithinRanges(
   windows: readonly WindowDescriptor[],
-  ranges: readonly (readonly [number, number])[],
+  ranges: readonly TimeRange[],
 ): WindowDescriptor[] {
   return windows.filter((window) =>
     ranges.some(

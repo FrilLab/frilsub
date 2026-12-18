@@ -166,6 +166,8 @@ export type ExtensionMessage =
       revision: number;
       view: "original" | "translated";
     }
+  /** Separate start for hearing the tab; never begun by another action. */
+  | { type: "START_TAB_LISTENING"; tabId: number; revision: number }
   | {
       type: "SELECT_TAB_PLAYER";
       tabId: number;
@@ -231,6 +233,7 @@ export interface CancelledGeneration {
   completedRanges: readonly (readonly [number, number])[];
   failedChunkIndices: readonly number[];
   continuesId?: string;
+  translation?: CachedTranslationPayload;
 }
 
 export type RunnerRuntimeMessage =
@@ -264,6 +267,8 @@ export type RunnerRuntimeMessage =
         | "cancelled"
         | "error";
       progressText?: string;
+      /** What the user must do for the job to go on; `null` clears it. */
+      noticeKey?: string | null;
       generatedThroughMs?: number;
       translatedThroughMs?: number;
       completedDurationMs?: number;

@@ -7,19 +7,20 @@
 - Generate subtitles for recorded web videos that have none. Speech recognition runs on your device.
 - Translate existing or generated subtitles with Chrome's built-in translator, also on your device.
 - Show the original or the translation over the video in a panel you can move and resize.
+- When a recorded video shares no audio file, FrilSub can listen to the tab while you play it, after you allow it.
 - Edit cue text and times, undo edits, and export TXT, SRT or VTT.
 - Subtitles appear near the current position first, and keep coming with the popup closed. You can cancel and resume.
 
 ### Known limits
 
-- Videos on YouTube and similar players without captions are not supported. See [TAB_CAPTURE_DECISION.md](TAB_CAPTURE_DECISION.md).
+- Videos that share no audio file, such as YouTube without captions, only get subtitles by listening to the tab. That runs at playback speed, subtitles appear several seconds late the first time, and only played parts get them. The video's sound must be on.
 - DRM, live streams and encrypted HLS/DASH are not supported. Generation is limited to videos of up to 2 hours.
 - The first use downloads a 76 MB speech model, after confirmation. Chrome may also download a translation model, after confirmation.
 - If captions were already on before FrilSub was turned on, some sites need them turned off and on again.
 - Translation needs a Chrome version and device that support the built-in Translator. Everything in 1.0.2 works without it.
 - Recognition makes mistakes, especially with names and outside English. Cue times are estimates from the speech model.
 
-## Store listing changes (draft)
+## Store listing changes (approved 2026-12-18)
 
 Add to the feature list:
 
@@ -31,15 +32,17 @@ Remove the sentence saying FrilSub does not generate or translate captions. Add 
 
 | Permission | Why it is used |
 | --- | --- |
+| Optional `tabCapture` | Requested only when the user presses "Listen to this tab" for a recorded video whose audio cannot be read directly. Hears that one tab to make subtitles on the device. |
 | Optional `scripting` | Requested when the user asks for subtitles or opens the panel. Finds the video on the enabled page and shows subtitles over it. |
 
-## Privacy policy changes (draft)
+## Privacy policy changes (approved 2026-12-18)
 
 - After the user asks for subtitles, FrilSub reads the selected video's audio from its original server, without cookies or credentials. Audio is processed in memory and never saved or sent.
+- If the user presses "Listen to this tab", FrilSub hears that one tab's sound while the video plays. The sound is held in memory until it is recognized, normally for seconds and never more than about five minutes, and is never saved or sent. Listening ends on stop, navigation, tab close, OFF or revoked access. The microphone and other tabs are never used.
 - Generated and translated subtitles stay in session storage for the tab. They are cleared on navigation, tab close, OFF or revoked access.
 - The speech model comes from Hugging Face, only after confirmation, and is checked against a fixed SHA-256. Chrome downloads translation models itself.
 - Language choices and the panel's position and size are saved on the device. No site, video or subtitle data is saved with them.
-- `scripting` moves from the "not requested" list to the optional permissions.
+- `scripting` and `tabCapture` move from the "not requested" list to the optional permissions.
 
 ## Verification so far
 
@@ -71,7 +74,14 @@ Chrome 159.0.8154.60, macOS (Darwin 27.2.0), Apple M2 with 8 GB, 2026-12-17. Loc
 | Audio played without a page element | PASS | The user picks the file; run to the first cues only |
 | Redirected video, server without range support | PASS | 55 of 55 cues translated in 1 min 25 s each |
 | Late-loading video without a file extension | PARTIAL | First cue appeared; not run to the end |
-| YouTube without captions | UNSUPPORTED | No audio file or manifest is exposed |
+| Listening: player without a file or manifest, 5 min | PASS | Run for 70 s of playback. First cue 13 s after start, later cues 3–4 s after a sentence ended, translations shown |
+| Listening: accuracy across pause, mute, seek and 1.5x speed | PASS | 16 cues in the right places, none repeated; 97% of words found in the reference text |
+| Listening: pause and mute | PASS | The panel says what to do |
+| Listening: cancel, then keep listening | PASS | Earlier cues and translations back at once, parts already heard skipped |
+| Listening: OFF, navigation, tab close | PASS | Chrome reports the capture stopped each time |
+| Listening: advert before the video | PASS | The advert was left out, also on YouTube |
+| Listening: YouTube without captions | PASS | One Korean video, 11 cues in 51 s; translation not needed there |
+| Listening: a whole video from start to end, `tabCapture` prompt | NOT TESTED | |
 | YouTube with captions | BLOCKED | YouTube sent empty caption files to the automated browser, on three videos |
 | Fullscreen | BLOCKED | The automated window could not stay in fullscreen, with or without FrilSub |
 | Chrome's permission prompts, denial and revocation | NOT TESTED | Needs a person; covered by unit tests only |
@@ -79,10 +89,16 @@ Chrome 159.0.8154.60, macOS (Darwin 27.2.0), Apple M2 with 8 GB, 2026-12-17. Loc
 
 Peak memory across all Chrome processes was 2.0 GB during the 30-minute run and 2.3 GB at most in the other runs. An idle Chrome with the test page used about 1.2 GB.
 
-## Maintainer decisions before release
+## Maintainer decisions
 
-1. Tab capture for captionless YouTube videos: [TAB_CAPTURE_DECISION.md](TAB_CAPTURE_DECISION.md). Recommended: ship without it.
-2. The silent audio output that keeps background transcription at full speed (`lib/stt/background-speed.ts`). The alternative is the `offscreen` permission.
-3. Downloading the speech model on first use instead of bundling it ([LOCAL_STT_ENGINE.md](LOCAL_STT_ENGINE.md)).
-4. The new bundled dependency `mediabunny` (MPL-2.0).
-5. The version bump, store and privacy text, tag and submission.
+Approved on 2026-12-18:
+
+1. Tab listening for recorded video ([TAB_CAPTURE_DECISION.md](TAB_CAPTURE_DECISION.md)).
+2. Keeping the silent audio output that holds background transcription at full speed (`lib/stt/background-speed.ts`), instead of the `offscreen` permission.
+3. The store listing and privacy text above. Copy it into [STORE_LISTING.md](STORE_LISTING.md), [PRIVACY.md](../PRIVACY.md) and the READMEs only with the release, and only for features #75 confirms.
+
+Still open before release:
+
+1. Downloading the speech model on first use instead of bundling it ([LOCAL_STT_ENGINE.md](LOCAL_STT_ENGINE.md)).
+2. The new bundled dependency `mediabunny` (MPL-2.0).
+3. The version bump, tag and store submission.

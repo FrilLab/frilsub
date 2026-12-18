@@ -1,5 +1,6 @@
 import type { AudioResourceSummary } from "../../types/audio";
 import type { SubtitleEntry } from "../../types/subtitle";
+import { tabAudioId } from "../audio/tab-audio";
 import type { GeneratedTranscriptRecord } from "../stt/history";
 import {
   assessTabMediaAvailability,
@@ -58,24 +59,29 @@ export function filterGeneratedTranscriptsForPlayer(
   if (records.length === 0) return [];
   if (!selectedPlayer) return [...records];
 
+  const audioIdOf = (record: GeneratedTranscriptRecord) =>
+    record.cacheIdentity?.sourceAudioId ??
+    record.recognizedTrack.generated?.sourceAudioId;
+  // Heard while this very player was playing.
+  const heardId = tabAudioId(selectedPlayer.id);
+
   if (selectedPlayer.srcKind === "direct" && selectedPlayer.srcHash) {
-    const matchingAudioIds = new Set(
-      audioResources
+    const matchingAudioIds = new Set([
+      heardId,
+      ...audioResources
         .filter((resource) => resource.urlHash === selectedPlayer.srcHash)
         .map((resource) => resource.id),
+    ]);
+    return records.filter((record) =>
+      matchingAudioIds.has(audioIdOf(record) ?? ""),
     );
-    if (matchingAudioIds.size === 0) return [];
-    return records.filter((record) => {
-      const audioId =
-        record.cacheIdentity?.sourceAudioId ??
-        record.recognizedTrack.generated?.sourceAudioId;
-      return Boolean(audioId && matchingAudioIds.has(audioId));
-    });
   }
 
   // On multi-video pages without a verifiable direct-source match, do not
   // assume a generated transcript belongs to a different player.
-  if (playerCount > 1) return [];
+  if (playerCount > 1) {
+    return records.filter((record) => audioIdOf(record) === heardId);
+  }
   return [...records];
 }
 

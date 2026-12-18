@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const BUILD_ONLY = new Set(["tailwindcss", "wxt"]);
@@ -16,5 +16,41 @@ describe("bundled licence notices", () => {
       ) as { version: string };
       expect(notices).toContain(`- ${name} ${version} (`);
     }
+  });
+
+  it("lists packages that other dependencies pull into the build", () => {
+    const notices = readFileSync("public/THIRD_PARTY_NOTICES.txt", "utf8");
+    // Found from a source-map build of the extension; update both together.
+    const bundled = [
+      "scheduler",
+      "onnxruntime-common",
+      "@radix-ui/react-compose-refs",
+      "@radix-ui/utils",
+      "@wxt-dev/browser",
+      "tailwindcss",
+      "wxt",
+    ];
+    const installed = readdirSync("node_modules/.pnpm");
+    for (const name of bundled) {
+      const prefix = `${name.replace("/", "+")}@`;
+      const versions = installed
+        .filter((dir) => dir.startsWith(prefix))
+        .map((dir) => dir.slice(prefix.length).split("_")[0]);
+      expect(
+        versions.some((version) => notices.includes(`${name} ${version} (`)),
+      ).toBe(true);
+    }
+  });
+
+  it("says where to get the exact MPL-2.0 source of mediabunny", () => {
+    const notices = readFileSync("public/THIRD_PARTY_NOTICES.txt", "utf8");
+    const { version } = JSON.parse(
+      readFileSync("node_modules/mediabunny/package.json", "utf8"),
+    ) as { version: string };
+    expect(notices).toContain(
+      `https://github.com/Vanilagy/mediabunny/tree/v${version}`,
+    );
+    expect(notices).toContain(`mediabunny-${version}.tgz`);
+    expect(notices).toContain("Mozilla Public License Version 2.0");
   });
 });

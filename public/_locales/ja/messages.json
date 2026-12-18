@@ -400,5 +400,14 @@
   },
   "listenFailed": {
     "message": "タブの音声を取得できませんでした。もう一度お試しください。"
+  },
+  "modelStored": {
+    "message": "この端末に保存された音声モデル: $1"
+  },
+  "modelDelete": {
+    "message": "削除"
+  },
+  "modelDeleted": {
+    "message": "音声モデルを削除しました。字幕を求めたときにだけ再度ダウンロードします。"
   }
 }

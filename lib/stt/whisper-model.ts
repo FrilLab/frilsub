@@ -137,6 +137,23 @@ export async function isWhisperModelCached(
   }
 }
 
+/** Bytes of pinned artifacts stored locally, including an unfinished download. */
+export async function storedWhisperModelBytes(
+  cacheStorage: CacheStorage | undefined = globalThis.caches,
+): Promise<number> {
+  if (!cacheStorage || !(await cacheStorage.has(WHISPER_BASE_Q8_CACHE_NAME))) {
+    return 0;
+  }
+  const cache = await cacheStorage.open(WHISPER_BASE_Q8_CACHE_NAME);
+  let total = 0;
+  for (const artifact of WHISPER_BASE_Q8_ARTIFACTS) {
+    if (await cache.match(cacheKeyForArtifact(artifact.path))) {
+      total += artifact.bytes;
+    }
+  }
+  return total;
+}
+
 export interface DownloadWhisperModelOptions {
   readonly signal?: AbortSignal;
   readonly onProgress?: (

@@ -41,12 +41,13 @@ Remove the sentence saying FrilSub does not generate or translate captions. Add 
 - If the user presses "Listen to this tab", FrilSub hears that one tab's sound while the video plays. The sound is held in memory until it is recognized, normally for seconds and never more than about five minutes, and is never saved or sent. Listening ends on stop, navigation, tab close, OFF or revoked access. The microphone and other tabs are never used.
 - Generated and translated subtitles stay in session storage for the tab. They are cleared on navigation, tab close, OFF or revoked access.
 - The speech model comes from Hugging Face, only after confirmation, and is checked against a fixed SHA-256. Chrome downloads translation models itself.
+- The speech model stays on the device until the user deletes it from the popup.
 - Language choices and the panel's position and size are saved on the device. No site, video or subtitle data is saved with them.
 - `scripting` and `tabCapture` move from the "not requested" list to the optional permissions.
 
 ## Verification so far
 
-Chrome 159.0.8154.60, macOS (Darwin 27.2.0), Apple M2 with 8 GB, 2026-12-17. Local test pages with public-domain speech; the popup was closed and work was started from the panel unless noted. This is development evidence, not the #75 gate. Times are for one run each.
+Chrome 159.0.8154.60, macOS (Darwin 27.2.0), Apple M2 with 8 GB, 2026-12-17 and 2026-12-18 (the second day on battery in low-power mode). Local test pages with public-domain speech; the popup was closed and work was started from the panel unless noted. This is development evidence, not the #75 gate. Times are for one run each.
 
 | Scenario | Result | Evidence |
 | --- | --- | --- |
@@ -81,7 +82,16 @@ Chrome 159.0.8154.60, macOS (Darwin 27.2.0), Apple M2 with 8 GB, 2026-12-17. Loc
 | Listening: OFF, navigation, tab close | PASS | Chrome reports the capture stopped each time |
 | Listening: advert before the video | PASS | The advert was left out, also on YouTube |
 | Listening: YouTube without captions | PASS | One Korean video, 11 cues in 51 s; translation not needed there |
-| Listening: a whole video from start to end, `tabCapture` prompt | NOT TESTED | |
+| Listening: a whole 5-minute video from the start | PASS | 72 of 72 cues translated, no gap over 8 s, record complete, capture stopped at the end |
+| Listening: video starting with near silence | PASS after fix | Before: the language was taken from the silence (Norwegian), so nothing was translated. After: English in 3 of 3 runs, first line placed where speech begins |
+| Listening: panel in sync | PASS | While hearing: 394 of 425 samples showed the newest lines, 28 were blank because the line was not ready, and 3 showed a line that was later corrected. Afterwards: 10 of 10 positions correct |
+| MP4 panel in sync | PASS | While generating: 100 samples on the right line, 25 blank before the line existed, none wrong. Afterwards: 10 of 10 |
+| Chrome memory over a job | PASS | 30-minute MP4: 1.0–1.1 GB during the job, 1.66 GB peak at its start, 0.79 GB after. Listening for 5 minutes: 1.0–1.2 GB. All Chrome processes |
+| Speech model: ask, download, cancel, resume, delete | PASS | Fresh profile: no request before consent; cancelled at 43% kept 6 of 7 files and the retry fetched only the missing one; Delete removed all and the next request asked again |
+| Speech model offline | PASS | All requests outside the test server blocked: 25 Spanish cues recognized. Translation needs Chrome's own model, which a fresh profile does not have offline |
+| Speech model files | PASS | Only the 7 pinned JSON and ONNX files were fetched, from huggingface.co and its CDN us.aws.cdn.hf.co |
+| 1.0.2 features | PASS | Fresh profile: subtitle file detected, preview shows every line without times, copy, TXT export, downloaded VTT byte-identical to the original, cleared on navigation |
+| `tabCapture` permission prompt, denial and revocation | NOT TESTED | Test builds grant it in advance |
 | YouTube with captions | BLOCKED | YouTube sent empty caption files to the automated browser, on three videos |
 | Fullscreen | BLOCKED | The automated window could not stay in fullscreen, with or without FrilSub |
 | Chrome's permission prompts, denial and revocation | NOT TESTED | Needs a person; covered by unit tests only |
@@ -97,8 +107,7 @@ Approved on 2026-12-18:
 2. Keeping the silent audio output that holds background transcription at full speed (`lib/stt/background-speed.ts`), instead of the `offscreen` permission.
 3. The store listing and privacy text above. Copy it into [STORE_LISTING.md](STORE_LISTING.md), [PRIVACY.md](../PRIVACY.md) and the READMEs only with the release, and only for features #75 confirms.
 
-Still open before release:
+4. Downloading the Whisper Base Q8 model only when the user asks, with SHA-256 checks, local caching, cancel, delete and offline use ([LOCAL_STT_ENGINE.md](LOCAL_STT_ENGINE.md)).
+5. Bundling `mediabunny` 1.66.8 under MPL-2.0, unmodified, with its licence and the address of its exact source in `THIRD_PARTY_NOTICES.txt`.
 
-1. Downloading the speech model on first use instead of bundling it ([LOCAL_STT_ENGINE.md](LOCAL_STT_ENGINE.md)).
-2. The new bundled dependency `mediabunny` (MPL-2.0).
-3. The version bump, tag and store submission.
+Still open: the version bump, tag, GitHub Release and store submission. None of them may happen without a further approval.

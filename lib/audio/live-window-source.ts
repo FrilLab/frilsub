@@ -47,6 +47,32 @@ export interface LiveWindowSource extends WindowedAudioSource {
 
 const toMs = (samples: number) => (samples / RATE) * 1000;
 const toSamples = (ms: number) => Math.round((ms / 1000) * RATE);
+const FRAME = toSamples(QUIET_FRAME_MS);
+
+/** Appends the frames that carry sound, up to `limit` samples. */
+function soundFrames(
+  parts: readonly Float32Array[],
+  limit: number,
+): Float32Array {
+  const kept: Float32Array[] = [];
+  let total = 0;
+  for (const part of parts) {
+    for (let start = 0; start < part.length && total < limit; start += FRAME) {
+      const frame = part.subarray(start, Math.min(part.length, start + FRAME));
+      if (computeRms(frame) < SILENCE_RMS) continue;
+      const take = frame.subarray(0, limit - total);
+      kept.push(take);
+      total += take.length;
+    }
+  }
+  const joined = new Float32Array(total);
+  let offset = 0;
+  for (const frame of kept) {
+    joined.set(frame, offset);
+    offset += frame.length;
+  }
+  return joined;
+}
 
 /** Finds the middle of the quietest short frame, and how quiet it is. */
 function quietestPoint(
@@ -293,25 +319,20 @@ export function createLiveWindowSource(
       decoded.delete(index);
       return window;
     },
-    /** Each call waits for more speech than the last, without consuming it. */
+    /**
+     * Each call waits for more sound than the last, without consuming it.
+     * Silent frames are left out: on silence the model guesses a language.
+     */
     async readProbeSamples() {
       probes += 1;
-      const wantedMs = Math.min(24_000, MIN_PIECE_MS * probes);
+      const wanted = toSamples(Math.min(24_000, MIN_PIECE_MS * probes));
       while (!options.signal?.aborted) {
         const parts = [...closed, ...(run ? [run] : [])].map((item) =>
           item.samples.subarray(0, item.length),
         );
-        const total = parts.reduce((sum, part) => sum + part.length, 0);
-        if (finished || toMs(total) >= wantedMs) {
-          const probe = new Float32Array(Math.min(total, toSamples(30_000)));
-          let offset = 0;
-          for (const part of parts) {
-            const take = part.subarray(0, probe.length - offset);
-            probe.set(take, offset);
-            offset += take.length;
-          }
-          if (finished || computeRms(probe) >= SILENCE_RMS) return probe;
-        }
+        const probe = soundFrames(parts, wanted);
+        if (finished || probe.length >= wanted) return probe;
+        probe.fill(0);
         await changed();
       }
       return new Float32Array(0);

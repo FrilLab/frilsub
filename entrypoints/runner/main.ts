@@ -39,6 +39,10 @@ import {
   runProgressiveWindowedSubtitleJob,
 } from "../../lib/stt/progressive-pipeline";
 import { WHISPER_BASE_Q8_REVISION } from "../../lib/stt/whisper-model";
+import {
+  type FailureStage,
+  failureStageFor,
+} from "../../lib/video/audio-action";
 import type { AudioEntry } from "../../types/audio";
 import type {
   CancelledGeneration,
@@ -84,6 +88,12 @@ type CancelJobCommand = {
   jobId?: string;
 };
 
+type ConfirmConsentCommand = {
+  type: "RUNNER_CONFIRM_STT_CONSENT";
+  tabId: number;
+  jobId: string;
+};
+
 type PlayheadSeekCommand = {
   type: "RUNNER_PLAYHEAD_SEEK";
   tabId: number;
@@ -103,6 +113,7 @@ type RunnerCommand =
   | StartGenerationCommand
   | StartTranslationCommand
   | CancelJobCommand
+  | ConfirmConsentCommand
   | PlayheadSeekCommand
   | SetTranslationCommand
   | { type: "RUNNER_PING" };
@@ -119,6 +130,8 @@ interface ActiveRunnerTask {
   setTranslation?: ProgressiveJobControls["setTranslationTarget"] | undefined;
   /** Resolves with the finished cues once a cancelled recognition run stops. */
   partialResult?: Promise<CancelledGeneration | null>;
+  /** Stage reached so far, reported if the job fails. */
+  stage?: FailureStage;
   pendingConsent?:
     | {
         kind: "stt" | "translation";
@@ -172,10 +185,20 @@ function sendUpdate(
     "type"
   >,
 ) {
+  const failedStage =
+    payload.status === "error"
+      ? failureStageFor(
+          payload.errorKey,
+          activeTasks.get(payload.tabId)?.jobId === payload.jobId
+            ? activeTasks.get(payload.tabId)?.stage
+            : undefined,
+        )
+      : undefined;
   void chrome.runtime
     .sendMessage({
       type: "RUNNER_JOB_UPDATE",
       ...payload,
+      ...(failedStage ? { failedStage } : {}),
     } satisfies RunnerRuntimeMessage)
     .catch(() => undefined);
 }
@@ -391,6 +414,7 @@ async function executeGenerationInsideTask(
   };
 
   try {
+    task.stage = "model";
     const engine = getDefaultLocalSttEngine();
     const sttLang = cmd.sourceLanguage || WHISPER_AUTO_LANGUAGE;
     const cap = await engine.checkAvailability(sttLang);
@@ -502,6 +526,7 @@ async function executeGenerationInsideTask(
     }
 
     // Fetch & decode authorized recorded media offline.
+    task.stage = "acquisition";
     task.statusText = msg("audioStage_fetching");
     renderRunnerUi();
     sendUpdate({
@@ -579,6 +604,7 @@ async function executeGenerationInsideTask(
       return;
     }
 
+    task.stage = "recognition";
     const { meta: sourceMeta, windows: mediaWindows, live } = windowedSource;
     const cacheQuery = {
       sourceType: sourceMeta.sourceType,
@@ -1462,6 +1488,14 @@ chrome.runtime.onMessage.addListener(
         ),
       ]).then((partial) => sendResponse({ ok: true, partial }));
       return true;
+    }
+    if (cmd.type === "RUNNER_CONFIRM_STT_CONSENT") {
+      // The same job goes on, so a tab being listened to stays authorized.
+      const task = activeTasks.get(cmd.tabId);
+      const consent = task?.jobId === cmd.jobId ? task.pendingConsent : null;
+      if (consent?.kind === "stt") consent.onConfirm();
+      sendResponse({ ok: consent?.kind === "stt" });
+      return;
     }
     if (cmd.type === "RUNNER_PLAYHEAD_SEEK") {
       livePlayheadByTab.set(cmd.tabId, cmd.timeMs);

@@ -3,6 +3,11 @@ import {
   TRANSLATION_CATALOG_LANGUAGES,
 } from "../ai/languages";
 import {
+  type FailureStage,
+  failureStageFor,
+  jobErrorMessageKey,
+} from "./audio-action";
+import {
   buildOverlayCues,
   type FloatingPanelLabels,
   type FloatingPanelLanguageOption,
@@ -26,6 +31,32 @@ function i18n(key: string, fallback: string): string {
     return val || fallback;
   } catch {
     return fallback;
+  }
+}
+
+const STAGE_LABEL_KEYS: Readonly<Record<FailureStage, string>> = {
+  player: "stage_player",
+  acquisition: "stage_acquisition",
+  permission: "stage_permission",
+  model: "stage_model",
+  decoding: "stage_decoding",
+  recognition: "stage_recognition",
+  translation: "stage_translation",
+};
+
+/** "Audio decoding failed. <reason>", so the user sees where it stopped. */
+export function describeFailure(
+  text: string,
+  stage: FailureStage | undefined,
+): string {
+  if (!stage) return text;
+  try {
+    const stageLabel = chrome?.i18n?.getMessage?.(STAGE_LABEL_KEYS[stage]);
+    const full =
+      stageLabel && chrome.i18n.getMessage("failedAtStage", [stageLabel, text]);
+    return full || text;
+  } catch {
+    return text;
   }
 }
 
@@ -147,7 +178,17 @@ export function buildFloatingPanelPayload(
         : state.generationStatus.state === "error"
           ? state.generationStatus.errorKey
           : undefined;
-  const errorMessage = errorKey ? i18n(errorKey, errorKey) : undefined;
+  const failedStage = errorKey
+    ? failureStageFor(
+        errorKey,
+        state.activeJob?.status === "error"
+          ? state.activeJob.failedStage
+          : state.generationStatus.failedStage,
+      )
+    : undefined;
+  const errorMessage = errorKey
+    ? describeFailure(i18n(jobErrorMessageKey(errorKey), errorKey), failedStage)
+    : undefined;
 
   const listening =
     isActiveJobRunning(state.activeJob) &&

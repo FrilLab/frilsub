@@ -209,6 +209,33 @@ body {
   white-space: nowrap;
 }
 
+.subtitle-row.unusable .subtitle-name {
+  color: var(--muted);
+}
+
+.subtitle-status {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.failure-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 4px 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--foreground);
+}
+
+.failure-note svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
 .download-button {
   flex: 0 0 auto;
   height: 26px;

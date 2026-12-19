@@ -10,6 +10,7 @@ import {
   computeTrackContentRevision,
   MAX_GENERATED_TRACK_CHARS,
 } from "../stt/history";
+import type { FailureStage } from "./audio-action";
 import type { VideoPlayer } from "./players";
 
 export type SubtitleViewMode = "original" | "translated";
@@ -83,6 +84,8 @@ export interface PanelGenerationStatus {
     | "error";
   readonly progressText?: string;
   readonly errorKey?: string;
+  /** Where generation stopped, when it failed. */
+  readonly failedStage?: FailureStage;
   readonly progress?: StructuredProgress;
 }
 
@@ -163,6 +166,7 @@ export interface TabActiveJob {
   readonly totalDurationMs?: number;
   readonly errorCode?: string;
   readonly errorKey?: string;
+  readonly failedStage?: FailureStage;
   readonly pendingModelSizeBytes?: number;
   readonly pendingRouteKind?: "direct" | "pivot-en";
   readonly updatedAt: number;

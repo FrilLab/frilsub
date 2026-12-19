@@ -1,4 +1,4 @@
-import type { SubtitleEntry } from "../types/subtitle";
+import type { SubtitleCandidateStatus, SubtitleEntry } from "../types/subtitle";
 
 const key = (tabId: number) => `tab:${tabId}`;
 const MAX_ENTRIES_PER_TAB = 100;
@@ -61,6 +61,31 @@ export async function excludeSubtitle(
     () => undefined,
   );
   await pending;
+}
+/** Records what a candidate turned out to be. Matches by id or by URL. */
+export async function setSubtitleStatus(
+  tabId: number,
+  match: { readonly id?: string; readonly url?: string },
+  status: SubtitleCandidateStatus,
+): Promise<boolean> {
+  const pending = writeQueue.then(async () => {
+    const list = await readTabEntries(tabId);
+    const hit = (item: SubtitleEntry) =>
+      (match.id !== undefined && item.id === match.id) ||
+      (match.url !== undefined && item.url === match.url);
+    if (!list.some((item) => hit(item) && item.status !== status)) return false;
+    await chrome.storage.session.set({
+      [key(tabId)]: list.map((item) =>
+        hit(item) ? { ...item, status } : item,
+      ),
+    });
+    return true;
+  });
+  writeQueue = pending.then(
+    () => undefined,
+    () => undefined,
+  );
+  return pending;
 }
 export async function clearTab(tabId: number): Promise<void> {
   const pending = writeQueue.then(() =>

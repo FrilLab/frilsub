@@ -17,8 +17,9 @@ export const TAB_AUDIO_PERMISSION: chrome.permissions.Permissions = {
   permissions: ["tabCapture"],
 };
 const FIRST_ANCHOR_TIMEOUT_MS = 5_000;
-/** Longest advert to sit through before assuming another video took over. */
-const MAX_OTHER_MEDIA_MS = 5 * 60_000;
+/** An opening advert is short; a longer video that changes was the video. */
+const MAX_OPENING_ADVERT_MS = 60_000;
+const END_CHECK_MS = 500;
 
 export const tabAudioId = (playerId: string) => `tab-audio:${playerId}`;
 
@@ -206,24 +207,23 @@ export async function openTabAudioSource(params: {
       { signal, onState: params.onState, onRelease: release },
     );
 
-    let otherMediaSince: number | null = null;
     onAnchor = (next) => {
       source.setAnchor(next);
-      const other =
-        next.durationMs !== null &&
-        Math.abs(next.durationMs - durationMs) > 1_500;
-      if (!other) otherMediaSince = null;
-      else if ((next.durationMs ?? 0) > durationMs) params.onLongerMedia();
-      else {
-        otherMediaSince ??= next.at;
-        if (next.at - otherMediaSince > MAX_OTHER_MEDIA_MS) source.finish();
-      }
-      if (next.ended && !other) {
-        // Let the last captured blocks arrive first.
-        setTimeout(() => source.finish(), 500);
+      if ((next.durationMs ?? 0) <= durationMs + 1_500) return;
+      // Only a short clip that was not heard in full can have been an advert.
+      // Anything else keeps its subtitles; the next video needs its own start.
+      if (durationMs <= MAX_OPENING_ADVERT_MS && !source.heardToEnd()) {
+        params.onLongerMedia();
+      } else {
+        source.finish();
       }
     };
     source.setAnchor(anchor);
+    const endCheck = setInterval(
+      () => source.finishIfOver(Date.now()),
+      END_CHECK_MS,
+    );
+    closers.push(() => clearInterval(endCheck));
 
     // Map audio-clock time to wall-clock time by the least delayed message,
     // easing up slowly so a drifting audio clock is followed as well.

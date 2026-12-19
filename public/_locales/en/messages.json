@@ -267,7 +267,7 @@
     "message": "Generate & translate"
   },
   "cachePartialNotice": {
-    "message": "Unfinished subtitles. Resume to generate the rest."
+    "message": "Unfinished subtitles."
   },
   "resumeRemaining": {
     "message": "Resume remaining"
@@ -304,9 +304,6 @@
   },
   "editTimestamps": {
     "message": "Edit timestamps"
-  },
-  "mediaReadyToGenerate": {
-    "message": "No subtitles detected. Recorded media is available."
   },
   "mediaSelectSource": {
     "message": "Select media source to generate subtitles:"
@@ -374,12 +371,6 @@
   "retry": {
     "message": "Retry"
   },
-  "listenTitle": {
-    "message": "Subtitles can be made from this tab's sound."
-  },
-  "listenBody": {
-    "message": "This player does not share its media file. FrilSub can listen to this tab while the video plays. Only the parts you play get subtitles, a few seconds behind. Sound is processed on this device and never saved or sent. If it has captions, turning them off and on in the player is faster."
-  },
   "listenStart": {
     "message": "Listen to this tab"
   },
@@ -387,7 +378,7 @@
     "message": "Keep listening"
   },
   "listeningToTab": {
-    "message": "Listening to this tab"
+    "message": "Listening"
   },
   "listenMuted": {
     "message": "The video is muted. Turn its sound on to get subtitles."
@@ -441,7 +432,7 @@
     "message": "Make subtitles from audio"
   },
   "candidatesUnchecked": {
-    "message": "The files above may not be captions. FrilSub checks them first, then uses the audio."
+    "message": "These files may not be captions."
   },
   "subtitleStatus_chapters": {
     "message": "Chapters"
@@ -457,5 +448,35 @@
   },
   "mediaServerRefused": {
     "message": "The site's server did not share the media file."
+  },
+  "help": {
+    "message": "Help"
+  },
+  "candidatesHelp": {
+    "message": "FrilSub checks the files first. If none has captions, it uses the audio."
+  },
+  "listenPrivacy": {
+    "message": "Sound stays on this device and is not saved."
+  },
+  "listenHelp": {
+    "message": "This player does not share its media file, so FrilSub listens while the video plays. Only the parts you play get subtitles, a few seconds behind. If the video has captions, turning them off and on in the player is faster."
+  },
+  "activityWaiting": {
+    "message": "Waiting for audio"
+  },
+  "activityStarting": {
+    "message": "Starting speech model"
+  },
+  "activityRecognizing": {
+    "message": "Generating"
+  },
+  "activityTranslationModel": {
+    "message": "Downloading translation model"
+  },
+  "activityTranslating": {
+    "message": "Translating"
+  },
+  "activityFinishing": {
+    "message": "Finishing"
   }
 }

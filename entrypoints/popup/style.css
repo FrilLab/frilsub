@@ -369,6 +369,13 @@ body {
   background: var(--accent);
 }
 
+.help-text {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .export-popover {
   flex-direction: row;
   justify-content: flex-end;

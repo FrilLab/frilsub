@@ -284,6 +284,8 @@ export type RunnerRuntimeMessage =
         | "cancelled"
         | "error";
       progressText?: string;
+      /** Share of the whole running job, translation included. */
+      percent?: number | null;
       /** What the user must do for the job to go on; `null` clears it. */
       noticeKey?: string | null;
       generatedThroughMs?: number;

@@ -7,6 +7,7 @@ import type {
   LocalSttLanguageDetectionResult,
   LocalSttSession,
 } from "../../types/stt";
+import { timed } from "../timing";
 import {
   deleteWhisperModelCache,
   downloadWhisperModel,
@@ -339,18 +340,20 @@ export function createWhisperLocalSttEngine(
             detectOptions?: { signal?: AbortSignal },
           ): Promise<LocalSttLanguageDetectionResult> {
             const copy = new Float32Array(input.samples);
-            const reply = await activeClient.request(
-              {
-                type: "detectLanguage",
-                samples: copy,
-                sampleRate: input.sampleRate,
-              },
-              {
-                ...(detectOptions?.signal
-                  ? { signal: detectOptions.signal }
-                  : {}),
-                transfer: [copy.buffer],
-              },
+            const reply = await timed("detect-language", () =>
+              activeClient.request(
+                {
+                  type: "detectLanguage",
+                  samples: copy,
+                  sampleRate: input.sampleRate,
+                },
+                {
+                  ...(detectOptions?.signal
+                    ? { signal: detectOptions.signal }
+                    : {}),
+                  transfer: [copy.buffer],
+                },
+              ),
             );
             if (!reply.ok || reply.type !== "detectLanguage") {
               throw new Error(
@@ -371,19 +374,21 @@ export function createWhisperLocalSttEngine(
             }
             // Transfer a dedicated copy so the caller's chunk buffer stays safe to zero.
             const copy = new Float32Array(input.samples);
-            const reply = await activeClient.request(
-              {
-                type: "transcribe",
-                samples: copy,
-                durationMs: input.durationMs,
-                language: chunkLang,
-              },
-              {
-                ...(chunkOptions?.signal
-                  ? { signal: chunkOptions.signal }
-                  : {}),
-                transfer: [copy.buffer],
-              },
+            const reply = await timed("recognize", () =>
+              activeClient.request(
+                {
+                  type: "transcribe",
+                  samples: copy,
+                  durationMs: input.durationMs,
+                  language: chunkLang,
+                },
+                {
+                  ...(chunkOptions?.signal
+                    ? { signal: chunkOptions.signal }
+                    : {}),
+                  transfer: [copy.buffer],
+                },
+              ),
             );
             if (!reply.ok || reply.type !== "transcribe") {
               throw new Error("Unexpected Whisper worker transcribe response");

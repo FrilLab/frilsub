@@ -267,7 +267,7 @@
     "message": "생성 및 번역"
   },
   "cachePartialNotice": {
-    "message": "자막이 아직 일부만 생성되었습니다. 이어서 나머지를 생성할 수 있습니다."
+    "message": "일부만 생성된 자막입니다."
   },
   "resumeRemaining": {
     "message": "남은 구간 이어하기"
@@ -304,9 +304,6 @@
   },
   "editTimestamps": {
     "message": "타임스탬프 편집"
-  },
-  "mediaReadyToGenerate": {
-    "message": "감지된 자막이 없습니다. 녹화된 미디어에서 자막을 생성할 수 있습니다."
   },
   "mediaSelectSource": {
     "message": "자막을 생성할 미디어 소스를 선택하세요:"
@@ -374,20 +371,14 @@
   "retry": {
     "message": "다시 시도"
   },
-  "listenTitle": {
-    "message": "이 탭의 소리로 자막을 만들 수 있습니다."
-  },
-  "listenBody": {
-    "message": "이 플레이어는 미디어 파일을 제공하지 않습니다. 대신 동영상을 재생하는 동안 이 탭의 소리를 듣고 자막을 만듭니다. 재생한 부분만 몇 초 늦게 만들어집니다. 소리는 이 기기에서만 처리하며 저장하거나 전송하지 않습니다. 동영상에 자막이 있다면 플레이어에서 자막을 껐다 켜는 편이 더 빠릅니다."
-  },
   "listenStart": {
-    "message": "탭 소리 듣기 시작"
+    "message": "탭 소리 듣기"
   },
   "listenResume": {
     "message": "이어서 듣기"
   },
   "listeningToTab": {
-    "message": "탭 소리를 듣는 중"
+    "message": "듣는 중"
   },
   "listenMuted": {
     "message": "동영상이 음소거되어 있습니다. 소리를 켜야 자막이 만들어집니다."
@@ -441,7 +432,7 @@
     "message": "오디오로 자막 만들기"
   },
   "candidatesUnchecked": {
-    "message": "위 파일은 자막이 아닐 수 있습니다. FrilSub가 먼저 확인하고, 자막이 아니면 오디오를 사용합니다."
+    "message": "위 파일은 자막이 아닐 수 있습니다."
   },
   "subtitleStatus_chapters": {
     "message": "챕터"
@@ -457,5 +448,35 @@
   },
   "mediaServerRefused": {
     "message": "사이트 서버가 미디어 파일을 내주지 않았습니다."
+  },
+  "help": {
+    "message": "도움말"
+  },
+  "candidatesHelp": {
+    "message": "파일을 먼저 확인하고, 자막이 없으면 오디오로 만듭니다."
+  },
+  "listenPrivacy": {
+    "message": "소리는 기기 밖으로 나가지 않고 저장되지 않습니다."
+  },
+  "listenHelp": {
+    "message": "이 플레이어는 미디어 파일을 제공하지 않아, 동영상이 재생되는 동안 소리를 듣고 자막을 만듭니다. 재생한 부분만 몇 초 늦게 만들어집니다. 동영상에 자막이 있다면 플레이어에서 자막을 껐다 켜는 편이 더 빠릅니다."
+  },
+  "activityWaiting": {
+    "message": "소리를 기다리는 중"
+  },
+  "activityStarting": {
+    "message": "음성 모델 준비 중"
+  },
+  "activityRecognizing": {
+    "message": "생성 중"
+  },
+  "activityTranslationModel": {
+    "message": "번역 모델 다운로드 중"
+  },
+  "activityTranslating": {
+    "message": "번역 중"
+  },
+  "activityFinishing": {
+    "message": "마무리 중"
   }
 }

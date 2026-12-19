@@ -25,6 +25,7 @@ describe("where subtitle jobs run", () => {
   /** `alive` tells whether the page answers; opening either page starts it. */
   function stubChrome(options: {
     readonly offscreen: boolean;
+    readonly version?: number;
     readonly stuckDocument?: boolean;
     readonly fails?: boolean;
   }) {
@@ -39,6 +40,9 @@ describe("where subtitle jobs run", () => {
       alive = true;
       queueMicrotask(() => onTab());
       return { id: 5 };
+    });
+    vi.stubGlobal("navigator", {
+      userAgent: `Mozilla/5.0 Chrome/${options.version ?? 159}.0.0.0 Safari/537.36`,
     });
     vi.stubGlobal("chrome", {
       runtime: {
@@ -94,7 +98,11 @@ describe("where subtitle jobs run", () => {
   });
 
   it("keeps the background tab for older versions", async () => {
-    const chromeStub = stubChrome({ offscreen: false });
+    // Chrome 115 has the API already, but its document cannot hear a tab.
+    stubChrome({ offscreen: true, version: 115 });
+    expect(supportsOffscreen()).toBe(false);
+
+    const chromeStub = stubChrome({ offscreen: false, version: 102 });
     const runner = createRunnerLauncher();
     chromeStub.whenTabOpens(() => runner.ready());
     expect(supportsOffscreen()).toBe(false);
@@ -104,6 +112,28 @@ describe("where subtitle jobs run", () => {
       active: false,
     });
     expect(runner.isOwnTab(5)).toBe(true);
+  });
+
+  it("closes its own tab, unless it is the last one of the window", async () => {
+    const remove = vi.fn(async () => undefined);
+    let siblings: unknown[] = [{}];
+    vi.stubGlobal("chrome", {
+      runtime: { getURL },
+      tabs: {
+        // Without the `tabs` permission, Chrome 102 leaves out the address.
+        get: async () => ({ windowId: 1 }),
+        query: async () => siblings,
+        remove,
+      },
+    });
+    const runner = createRunnerLauncher();
+    runner.setTab(5);
+    await runner.closeTab();
+    expect(remove).not.toHaveBeenCalled();
+    siblings = [{}, {}];
+    await runner.closeTab();
+    expect(remove).toHaveBeenCalledWith(5);
+    expect(runner.isOwnTab(5)).toBe(false);
   });
 
   it("trusts only its own two pages", () => {

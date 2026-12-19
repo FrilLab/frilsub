@@ -19,10 +19,12 @@ The project uses WXT's Manifest V3 structure, strict TypeScript, React, Tailwind
 ## Generation and translation flow (v2.0, unreleased)
 
 1. **Find.** When the user asks for subtitles, FrilSub uses existing captions first, then a subtitle already generated in this session, then the selected video's audio.
-2. **Run.** The service worker starts one job at a time in `runner.html`, a background extension tab. Closing the popup does not stop it, and the service worker finds the runner again after Chrome suspends it. The runner closes itself when idle and never closes other tabs.
+2. **Run.** The service worker starts one job at a time in an offscreen document, or in `runner.html`, a background extension tab, before Chrome 116. Both run the same engine (`lib/runner/engine.ts`). Closing the popup does not stop a job, and the service worker finds the page again after Chrome suspends the worker. A lost page ends its job with an error instead of an endless spinner. The page closes itself when idle.
+
+   An offscreen document can use only Chrome's `runtime` API. It asks the service worker to check site access, read the player's clock and resolve languages, and sends message keys that the service worker localizes. The service worker answers about a tab only for the job the user started there. The ID for a tab's sound comes from the popup instead (see [OFFSCREEN_DECISION.md](OFFSCREEN_DECISION.md)).
 3. **Acquire.** Audio is read by byte range or by HLS/DASH segment, one window at a time, starting near the playhead. See [LOCAL_STT_ENGINE.md](LOCAL_STT_ENGINE.md).
 4. **Transcribe.** Whisper Base runs locally in a worker. Each finished window adds cues to the tab's state.
-5. **Translate.** Chrome's built-in Translator handles cues as they arrive, directly or through English. A missing model asks for consent without stopping transcription. Changing the target language keeps the recognized text.
+5. **Translate.** Chrome's built-in Translator handles cues as they arrive, directly or through English. A missing model asks for consent without stopping transcription; the download starts from a click in the popup, which opens by itself if the job was started in the panel. Changing the target language keeps the recognized text.
 6. **Keep.** Results stay in `chrome.storage.session`, bounded per tab, and are cleared on OFF, navigation or tab close. Raw audio is never stored.
 
 Do not change this flow to upload subtitle text, original bytes, audio or derived content to a FrilSub service, analytics, an AI provider or another remote processor.
@@ -58,7 +60,7 @@ Do not infer all EN/KO/JA languages or pairs from one successful probe. Check ea
 
 ## Permissions by milestone
 
-The manifest currently requires storage and activeTab; it requests optional webRequest and optional HTTP/HTTPS host access only through the user's detection activation flow. The minimum Chrome version is 102. This PR changes no manifest, API permission or host permission.
+The manifest requires storage, activeTab and, for v2.0, offscreen; it requests optional webRequest and optional HTTP/HTTPS host access only through the user's detection activation flow. The minimum Chrome version is 102. For v2.0, extension pages are also isolated with `cross_origin_embedder_policy` and `cross_origin_opener_policy`, which are not permissions.
 
 | Milestone | Permission plan | Gate |
 | --- | --- | --- |
@@ -66,7 +68,7 @@ The manifest currently requires storage and activeTab; it requests optional webR
 | v1.1 foundation (#54, #55) | No new permissions. | Capability spike and timed cue core must not change the manifest. |
 | v1.2 translation (#57–#61) | No extension permission is currently expected. | Use verified browser-native local APIs; no host access or remote service for inference. |
 | v1.3 overlay/editor (#62–#65, #67, #69) | No additional permission is approved by this roadmap. | Any specific page, scripting or host permission needs its own least-privilege proposal, user-consent path and human review before implementation. |
-| v2.0 recorded-media generation (#70–#75) | Reuse existing validation and optional host access where sufficient. Optional `tabCapture` only for listening to one recorded video's tab, requested at its own start button. No `offscreen`, microphone, MediaRecorder or recording permission. | #71 must keep retrieval user initiated. Any other permission change needs a separate least-privilege proposal and review before implementation. |
+| v2.0 recorded-media generation (#70–#75) | Reuse existing validation and optional host access where sufficient. Optional `tabCapture` only for listening to one recorded video's tab, requested at its own start button. Required `offscreen` (approved 2026-12-19) to run jobs without a tab; it gives no access to pages or data. No microphone, MediaRecorder or recording permission. | #71 must keep retrieval user initiated. Any other permission change needs a separate least-privilege proposal and review before implementation. |
 | Post-v2.0 deferred candidates (#78) | No permission is approved. | Live broadcast capture, microphone and voice features need a separate maintainer decision after #75 and independent privacy/permission review. |
 
 Any permission change requires concrete necessity, privacy and compatibility review, corresponding disclosure and human approval. Do not raise the Chrome 102 minimum to obtain an AI API; feature-detect newer APIs and retain existing core behavior in older supported Chrome.

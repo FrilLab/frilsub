@@ -5,7 +5,7 @@ This document records the exact dependency versions, model artifact pins, SHA-25
 ## Selected Engine (Approved Option A)
 
 - **Runtime library:** `@huggingface/transformers@4.3.2` (Apache-2.0)
-- **Inference backend:** `onnxruntime-web@1.31.0-dev.20260914-8d85527a0` (MIT), locally bundled **WASM SIMD** on up to four processor threads (half the cores). Where threads are not available it uses **WebGPU** when there is an adapter, and single-threaded WASM otherwise. On an Apple M2 this 8-bit model was no faster on WebGPU than on one thread, and about 2.7 times faster on four.
+- **Inference backend:** `onnxruntime-web@1.31.0-dev.20260914-8d85527a0` (MIT), locally bundled **WASM SIMD** on up to four processor threads (half the cores). With fewer than three threads (computers with four cores or less, or pages that are not isolated) it tries **WebGPU** first, unless the adapter is only a software one, and then WASM. On an Apple M2 this 8-bit model was no faster on WebGPU than on one thread, and about 2.7 times faster on four.
 - **Model:** Multilingual OpenAI Whisper Base quantized to 8-bit (`onnx-community/whisper-base`, pinned commit `27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c`).
 - **Model licenses:** OpenAI Whisper Base upstream weights are **MIT**; the Hugging Face `onnx-community/whisper-base` ONNX conversion repository is **Apache-2.0**.
 - **Supported languages:** Multilingual Whisper speech recognition (auto acoustic detection with manual override across the Whisper catalog).

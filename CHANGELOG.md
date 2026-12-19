@@ -27,6 +27,8 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ### Changed
 
+- Recognize speech on several processor threads, about twice as fast on the tested Apple M2.
+- Download the speech model two files at a time, show the received size, and continue a cancelled or dropped download where it stopped.
 - Offer generating and listening in one compact row, with details behind a help button, and show one short status line per job.
 - Document the recorded-video product scope, single v2.0 release strategy, on-device AI safeguards and staged Chrome verification gates.
 

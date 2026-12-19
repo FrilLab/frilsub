@@ -478,5 +478,8 @@
   },
   "activityFinishing": {
     "message": "仕上げ中"
+  },
+  "activityVerifying": {
+    "message": "モデルを確認中"
   }
 }

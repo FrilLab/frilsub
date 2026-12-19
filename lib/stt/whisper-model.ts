@@ -99,10 +99,15 @@ export function cacheKeyForArtifact(path: string): string {
   return `https://frilsub.local/models/${WHISPER_BASE_Q8_MODEL_ID}/${WHISPER_BASE_Q8_REVISION}/${path}`;
 }
 
+/** Holds the start of an unfinished file. Never read by speech recognition. */
+const partialKeyForArtifact = (path: string) =>
+  `${cacheKeyForArtifact(path)}?partial`;
+
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const digest = await crypto.subtle.digest("SHA-256", copy.buffer);
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    bytes as Uint8Array<ArrayBuffer>,
+  );
   return Array.from(new Uint8Array(digest))
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
@@ -117,6 +122,17 @@ export async function verifyArtifactIntegrity(
   return actual === artifact.sha256;
 }
 
+async function missingArtifacts(
+  cacheStorage: CacheStorage,
+  artifacts: readonly PinnedModelArtifact[],
+): Promise<PinnedModelArtifact[]> {
+  const cache = await cacheStorage.open(WHISPER_BASE_Q8_CACHE_NAME);
+  const stored = await Promise.all(
+    artifacts.map(({ path }) => cache.match(cacheKeyForArtifact(path))),
+  );
+  return artifacts.filter((_, index) => !stored[index]);
+}
+
 /**
  * Passive check for whether all pinned Whisper Base Q8 artifacts are stored
  * locally in Cache API. Performs zero network requests.
@@ -126,12 +142,10 @@ export async function isWhisperModelCached(
 ): Promise<boolean> {
   if (!cacheStorage) return false;
   try {
-    const cache = await cacheStorage.open(WHISPER_BASE_Q8_CACHE_NAME);
-    for (const artifact of WHISPER_BASE_Q8_ARTIFACTS) {
-      const match = await cache.match(cacheKeyForArtifact(artifact.path));
-      if (!match) return false;
-    }
-    return true;
+    return (
+      (await missingArtifacts(cacheStorage, WHISPER_BASE_Q8_ARTIFACTS))
+        .length === 0
+    );
   } catch {
     return false;
   }
@@ -149,138 +163,336 @@ export async function storedWhisperModelBytes(
   for (const artifact of WHISPER_BASE_Q8_ARTIFACTS) {
     if (await cache.match(cacheKeyForArtifact(artifact.path))) {
       total += artifact.bytes;
+    } else {
+      const partial = await cache.match(partialKeyForArtifact(artifact.path));
+      total += Number(partial?.headers.get("content-length") ?? 0);
     }
   }
   return total;
 }
 
+export interface ModelDownloadProgress {
+  /** `verifying` once every byte arrived but not every file is checked. */
+  readonly stage: "downloading" | "verifying";
+  readonly loadedBytes: number;
+  readonly totalBytes: number;
+}
+
 export interface DownloadWhisperModelOptions {
   readonly signal?: AbortSignal;
-  readonly onProgress?: (
-    ratio: number,
-    loadedBytes: number,
-    totalBytes: number,
-  ) => void;
+  readonly onProgress?: (progress: ModelDownloadProgress) => void;
   readonly fetchImpl?: typeof fetch;
   readonly cacheStorage?: CacheStorage;
+  /** Files to install; the pinned model unless a test says otherwise. */
+  readonly artifacts?: readonly PinnedModelArtifact[];
+  /** Pause before a dropped transfer continues. Defaults to 1s. */
+  readonly retryDelayMs?: number;
+  /** Smallest unfinished file worth keeping. Defaults to 1 MB. */
+  readonly minPartialBytes?: number;
+}
+
+const MAX_CONCURRENT_TRANSFERS = 2;
+const MAX_TRANSFER_RETRIES = 3;
+const PROGRESS_INTERVAL_MS = 200;
+/** Less than this is quicker to fetch again than to keep. */
+const MIN_PARTIAL_BYTES = 1024 * 1024;
+
+interface Transfer {
+  readonly bytes: Uint8Array<ArrayBuffer>;
+  received: number;
+}
+
+/** A server answer that asking again will not change. */
+class FinalTransferError extends Error {}
+
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** Reads one file into memory, continuing where an earlier transfer stopped. */
+async function transferArtifact(
+  artifact: PinnedModelArtifact,
+  transfer: Transfer,
+  options: {
+    readonly signal: AbortSignal;
+    readonly fetchFn: typeof fetch;
+    readonly retryDelayMs: number;
+    readonly onReceived: () => void;
+  },
+): Promise<void> {
+  const { signal, fetchFn, onReceived } = options;
+  const { bytes } = transfer;
+  const add = (part: Uint8Array) => {
+    if (transfer.received + part.byteLength > bytes.byteLength) {
+      throw new FinalTransferError("model_integrity_failed");
+    }
+    bytes.set(part, transfer.received);
+    transfer.received += part.byteLength;
+    onReceived();
+  };
+
+  for (let attempt = 0; ; attempt += 1) {
+    signal.throwIfAborted();
+    const resumedAt = transfer.received;
+    try {
+      const response = await fetchFn(
+        `${WHISPER_BASE_Q8_REMOTE_BASE}${artifact.path}`,
+        {
+          method: "GET",
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+          cache: "no-store",
+          signal,
+          ...(resumedAt > 0
+            ? { headers: { Range: `bytes=${resumedAt}-` } }
+            : {}),
+        },
+      );
+      if (!response.ok) {
+        const message = `model_http_${response.status}`;
+        const temporary =
+          response.status >= 500 || [408, 429].includes(response.status);
+        throw temporary ? new Error(message) : new FinalTransferError(message);
+      }
+      // Without a partial answer the server sends the file from its start.
+      if (response.status !== 206) transfer.received = 0;
+      if (response.body) {
+        const reader = response.body.getReader();
+        try {
+          for (;;) {
+            signal.throwIfAborted();
+            const { done, value } = await reader.read();
+            if (done) break;
+            add(value);
+          }
+        } catch (error) {
+          await reader.cancel().catch(() => undefined);
+          throw error;
+        }
+      } else {
+        add(new Uint8Array(await response.arrayBuffer()));
+      }
+      if (transfer.received === bytes.byteLength) return;
+      throw new Error("model_integrity_failed");
+    } catch (error) {
+      if (
+        signal.aborted ||
+        error instanceof FinalTransferError ||
+        attempt >= MAX_TRANSFER_RETRIES
+      ) {
+        throw error;
+      }
+      // Continuing got nowhere, so the next attempt asks for the whole file.
+      if (transfer.received === resumedAt) transfer.received = 0;
+      await pause(options.retryDelayMs * (attempt + 1), signal);
+    }
+  }
 }
 
 /**
+ * Fetches the missing files, two at a time. Each file is stored only after its
+ * exact length and SHA-256 were verified, so a retry keeps the finished ones.
+ */
+async function installModel(
+  cacheStorage: CacheStorage,
+  options: DownloadWhisperModelOptions,
+  controller: AbortController,
+  report: (progress: ModelDownloadProgress) => void,
+): Promise<void> {
+  const { signal } = controller;
+  const artifacts = options.artifacts ?? WHISPER_BASE_Q8_ARTIFACTS;
+  const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchFn !== "function") throw new Error("fetch_unavailable");
+
+  const cache = await cacheStorage.open(WHISPER_BASE_Q8_CACHE_NAME);
+  const missing = await missingArtifacts(cacheStorage, artifacts);
+  const totalBytes = artifacts.reduce((sum, { bytes }) => sum + bytes, 0);
+  const storedBytes =
+    totalBytes - missing.reduce((sum, { bytes }) => sum + bytes, 0);
+  const transfers = new Map<string, Transfer>();
+  for (const { path, bytes } of missing) {
+    const transfer: Transfer = { bytes: new Uint8Array(bytes), received: 0 };
+    transfers.set(path, transfer);
+    const partial = await cache.match(partialKeyForArtifact(path));
+    const kept = partial ? new Uint8Array(await partial.arrayBuffer()) : null;
+    if (kept && kept.byteLength < bytes) {
+      transfer.bytes.set(kept);
+      transfer.received = kept.byteLength;
+    }
+  }
+
+  let reportedAt = 0;
+  let reportedStage = "";
+  const progress = () => {
+    const loadedBytes = [...transfers.values()].reduce(
+      (sum, { received }) => sum + received,
+      storedBytes,
+    );
+    const stage = loadedBytes >= totalBytes ? "verifying" : "downloading";
+    const now = Date.now();
+    if (stage === reportedStage && now - reportedAt < PROGRESS_INTERVAL_MS) {
+      return;
+    }
+    reportedAt = now;
+    reportedStage = stage;
+    report({ stage, loadedBytes, totalBytes });
+  };
+  if (missing.length > 0) progress();
+
+  // Largest first, so the biggest file never starts last on its own.
+  const queue = [...missing].sort((a, b) => b.bytes - a.bytes);
+  const transferNext = async () => {
+    for (
+      let artifact = queue.shift();
+      artifact !== undefined;
+      artifact = queue.shift()
+    ) {
+      const { path } = artifact;
+      const transfer = transfers.get(path);
+      if (!transfer) continue;
+      const { bytes } = transfer;
+      const partialKey = partialKeyForArtifact(path);
+      try {
+        await transferArtifact(artifact, transfer, {
+          signal,
+          fetchFn,
+          retryDelayMs: options.retryDelayMs ?? 1_000,
+          onReceived: progress,
+        });
+      } catch (error) {
+        if (
+          !(error instanceof FinalTransferError) &&
+          transfer.received >= (options.minPartialBytes ?? MIN_PARTIAL_BYTES)
+        ) {
+          const kept = bytes.slice(0, transfer.received);
+          await cache
+            .put(
+              partialKey,
+              new Response(kept, {
+                headers: { "content-length": String(kept.byteLength) },
+              }),
+            )
+            .catch(() => undefined);
+        }
+        throw error;
+      }
+      const valid = await verifyArtifactIntegrity(artifact, bytes);
+      // Finished or damaged: either way the kept start is of no more use.
+      await cache.delete(partialKey);
+      if (!valid) throw new Error("model_integrity_failed");
+      signal.throwIfAborted();
+      await cache.put(
+        cacheKeyForArtifact(path),
+        new Response(bytes, {
+          status: 200,
+          headers: {
+            "content-type": artifact.contentType,
+            "content-length": String(artifact.bytes),
+          },
+        }),
+      );
+    }
+  };
+  const results = await Promise.allSettled(
+    Array.from({ length: MAX_CONCURRENT_TRANSFERS }, () =>
+      transferNext().catch((error: unknown) => {
+        // The other transfer cannot complete the model on its own.
+        controller.abort(error);
+        throw error;
+      }),
+    ),
+  );
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw signal.reason ?? failed.reason;
+
+  // The user may have deleted the model while it was being stored.
+  if ((await missingArtifacts(cacheStorage, artifacts)).length > 0) {
+    throw new Error("model_storage_failed");
+  }
+}
+
+interface SharedInstall {
+  readonly promise: Promise<void>;
+  readonly controller: AbortController;
+  readonly listeners: Set<(progress: ModelDownloadProgress) => void>;
+  last: ModelDownloadProgress | null;
+  waiting: number;
+}
+
+const runningInstalls = new WeakMap<CacheStorage, SharedInstall>();
+
+/**
  * Explicitly user-initiated download of pinned Whisper Base Q8 model data.
- * Verifies exact byte length and SHA-256 integrity of every artifact before
- * caching locally for offline inference.
+ * Callers that ask at the same time share one download, which stops once all
+ * of them have cancelled.
  */
 export async function downloadWhisperModel(
   options: DownloadWhisperModelOptions = {},
 ): Promise<void> {
   const cacheStorage = options.cacheStorage ?? globalThis.caches;
-  if (!cacheStorage) {
-    throw new Error("cache_unavailable");
-  }
-  const fetchFn = options.fetchImpl ?? globalThis.fetch;
-  if (typeof fetchFn !== "function") {
-    throw new Error("fetch_unavailable");
-  }
+  if (!cacheStorage) throw new Error("cache_unavailable");
+  options.signal?.throwIfAborted();
 
-  const cache = await cacheStorage.open(WHISPER_BASE_Q8_CACHE_NAME);
-  let completedBytes = 0;
-
-  // Count already-cached artifacts first so retries resume cleanly.
-  const missing: PinnedModelArtifact[] = [];
-  for (const artifact of WHISPER_BASE_Q8_ARTIFACTS) {
-    options.signal?.throwIfAborted();
-    const existing = await cache.match(cacheKeyForArtifact(artifact.path));
-    if (existing) {
-      completedBytes += artifact.bytes;
-    } else {
-      missing.push(artifact);
-    }
-  }
-
-  options.onProgress?.(
-    Math.min(1, completedBytes / WHISPER_BASE_Q8_TOTAL_BYTES),
-    completedBytes,
-    WHISPER_BASE_Q8_TOTAL_BYTES,
-  );
-
-  for (const artifact of missing) {
-    options.signal?.throwIfAborted();
-    const url = `${WHISPER_BASE_Q8_REMOTE_BASE}${artifact.path}`;
-    const response = await fetchFn(url, {
-      method: "GET",
-      credentials: "omit",
-      referrerPolicy: "no-referrer",
-      cache: "no-store",
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
-    if (!response.ok) {
-      throw new Error(`model_http_${response.status}`);
-    }
-
-    let bytes: Uint8Array;
-    if (response.body) {
-      const reader = response.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let received = 0;
-      try {
-        while (true) {
-          options.signal?.throwIfAborted();
-          const { done, value } = await reader.read();
-          if (done) break;
-          received += value.byteLength;
-          if (received > artifact.bytes) {
-            await reader.cancel();
-            throw new Error("model_integrity_failed");
+  const previous = runningInstalls.get(cacheStorage);
+  let install = previous;
+  if (!install || install.controller.signal.aborted) {
+    const controller = new AbortController();
+    const listeners: SharedInstall["listeners"] = new Set();
+    const started: SharedInstall = {
+      controller,
+      listeners,
+      last: null,
+      waiting: 0,
+      // A cancelled download first puts away what it has, to continue from.
+      promise: Promise.resolve(previous?.promise)
+        .catch(() => undefined)
+        .then(() =>
+          installModel(cacheStorage, options, controller, (progress) => {
+            started.last = progress;
+            for (const listener of listeners) listener(progress);
+          }),
+        )
+        .finally(() => {
+          if (runningInstalls.get(cacheStorage) === started) {
+            runningInstalls.delete(cacheStorage);
           }
-          chunks.push(value);
-          options.onProgress?.(
-            Math.min(
-              1,
-              (completedBytes + received) / WHISPER_BASE_Q8_TOTAL_BYTES,
-            ),
-            completedBytes + received,
-            WHISPER_BASE_Q8_TOTAL_BYTES,
-          );
-        }
-      } catch (error) {
-        await reader.cancel().catch(() => undefined);
-        throw error;
-      }
-      bytes = new Uint8Array(received);
-      let offset = 0;
-      for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.byteLength;
-      }
-    } else {
-      bytes = new Uint8Array(await response.arrayBuffer());
+        }),
+    };
+    install = started;
+    runningInstalls.set(cacheStorage, started);
+  }
+
+  const shared = install;
+  const { onProgress, signal } = options;
+  shared.waiting += 1;
+  if (onProgress) {
+    shared.listeners.add(onProgress);
+    if (shared.last) onProgress(shared.last);
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+      signal?.addEventListener("abort", onAbort, { once: true });
+      shared.promise.then(resolve, reject);
+    });
+  } finally {
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+    if (onProgress) shared.listeners.delete(onProgress);
+    shared.waiting -= 1;
+    if (shared.waiting === 0) {
+      shared.controller.abort(new DOMException("Aborted", "AbortError"));
     }
-
-    options.signal?.throwIfAborted();
-    const valid = await verifyArtifactIntegrity(artifact, bytes);
-    if (!valid) {
-      throw new Error("model_integrity_failed");
-    }
-
-    const storedBytes = new Uint8Array(bytes.byteLength);
-    storedBytes.set(bytes);
-    await cache.put(
-      cacheKeyForArtifact(artifact.path),
-      new Response(storedBytes.buffer, {
-        status: 200,
-        headers: {
-          "content-type": artifact.contentType,
-          "content-length": String(artifact.bytes),
-        },
-      }),
-    );
-
-    completedBytes += artifact.bytes;
-    options.onProgress?.(
-      Math.min(1, completedBytes / WHISPER_BASE_Q8_TOTAL_BYTES),
-      completedBytes,
-      WHISPER_BASE_Q8_TOTAL_BYTES,
-    );
   }
 }
 

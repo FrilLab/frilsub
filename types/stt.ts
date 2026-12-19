@@ -9,6 +9,9 @@ export interface LocalSttCapability {
   readonly backend?: "webgpu" | "wasm";
   readonly modelSizeBytes?: number;
   readonly progress?: number;
+  readonly loadedBytes?: number;
+  /** `verifying` while the received files are being checked and stored. */
+  readonly downloadStage?: "downloading" | "verifying";
   readonly reasonCode?:
     | "engine_decision_pending"
     | "unsupported_browser"

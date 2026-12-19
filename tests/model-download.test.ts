@@ -315,9 +315,12 @@ describe("starting speech recognition", () => {
     expect(recognitionThreads({ crossOriginIsolated: true })).toBe(1);
   });
 
-  it("falls back to a fresh single-threaded worker when threads fail", async () => {
+  async function startsWith(
+    cores: number,
+    answer: (threads: number) => boolean,
+  ) {
     vi.stubGlobal("crossOriginIsolated", true);
-    vi.stubGlobal("navigator", { hardwareConcurrency: 8 });
+    vi.stubGlobal("navigator", { hardwareConcurrency: cores });
     const { cacheStorage } = memoryCaches();
     const cache = await cacheStorage.open(WHISPER_BASE_Q8_CACHE_NAME);
     for (const { path } of WHISPER_BASE_Q8_ARTIFACTS) {
@@ -338,10 +341,9 @@ describe("starting speech recognition", () => {
             starts.push([threads, preferWebGpu]);
             queueMicrotask(() =>
               worker.onmessage?.({
-                data:
-                  threads > 1
-                    ? { id, ok: false, error: "threads unavailable" }
-                    : { id, ok: true, type: "init", backend: "webgpu" },
+                data: answer(threads)
+                  ? { id, ok: true, type: "init", backend: "webgpu" }
+                  : { id, ok: false, error: "threads unavailable" },
               } as MessageEvent),
             );
           },
@@ -351,10 +353,20 @@ describe("starting speech recognition", () => {
     });
     const prepared = await engine.prepare({ language: "en" });
     expect(prepared.ok).toBe(true);
+    return { starts, terminate };
+  }
+
+  it("falls back to a fresh single-threaded worker when threads fail", async () => {
+    const { starts, terminate } = await startsWith(8, (n) => n === 1);
     expect(starts).toEqual([
       [4, false],
       [1, true],
     ]);
     expect(terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it("tries the GPU first where only a few threads are available", async () => {
+    const { starts } = await startsWith(4, () => true);
+    expect(starts).toEqual([[2, true]]);
   });
 });

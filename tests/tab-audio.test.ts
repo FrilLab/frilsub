@@ -4,6 +4,7 @@ import {
   canListenToPlayer,
   createTabAudioEntry,
   openTabAudioSource,
+  requestTabStreamId,
   tabAudioId,
 } from "../lib/audio/tab-audio";
 import { runProgressiveWindowedSubtitleJob } from "../lib/stt/progressive-pipeline";
@@ -41,10 +42,18 @@ function stubTab(
   first: PlaybackAnchor,
   options: { readonly captureError?: string } = {},
 ) {
+  const emit = (next: PlaybackAnchor) => {
+    for (const listener of [...listeners]) {
+      listener(
+        { type: "PLAYBACK_ANCHOR", jobId: "job", anchor: next },
+        { tab: { id: 7 } },
+      );
+    }
+  };
   const listeners = new Set<(message: unknown, sender: unknown) => void>();
   const track = { stop: vi.fn(), addEventListener: vi.fn() };
   const contexts: { close: ReturnType<typeof vi.fn> }[] = [];
-  const reports: (string | null)[] = [];
+  const reports: boolean[] = [];
   const runtime: Record<string, unknown> = {
     onMessage: {
       addListener: (fn: never) => listeners.add(fn),
@@ -52,34 +61,17 @@ function stubTab(
     },
     getURL: (path: string) => path,
   };
-  const getMediaStreamId = vi.fn(
-    (_options: unknown, callback: (id: string) => void) => {
-      if (options.captureError) {
-        runtime.lastError = { message: options.captureError };
-      }
-      callback(options.captureError ? "" : "stream");
-      delete runtime.lastError;
-    },
-  );
-  vi.stubGlobal("chrome", {
-    runtime,
-    tabs: { getCurrent: async () => ({ id: 99 }) },
-    tabCapture: { getMediaStreamId },
-    scripting: {
-      executeScript: async ({ args }: { args: [string, string | null] }) => {
-        reports.push(args[1]);
-        if (args[1]) {
-          for (const listener of listeners) {
-            listener(
-              { type: "PLAYBACK_ANCHOR", jobId: args[1], anchor: first },
-              { tab: { id: 7 } },
-            );
-          }
-        }
-        return [{ result: true }];
-      },
-    },
+  const getStreamId = vi.fn(async () => {
+    if (options.captureError) throw new Error(options.captureError);
+    return "stream";
   });
+  // Like an offscreen document, where Chrome offers only `runtime`.
+  vi.stubGlobal("chrome", { runtime });
+  const reportPlayback = async (active: boolean) => {
+    reports.push(active);
+    if (active) emit(first);
+    return true;
+  };
   const getUserMedia = vi.fn(async (_constraints: unknown) => ({
     getTracks: () => [track],
     getAudioTracks: () => [track],
@@ -105,20 +97,31 @@ function stubTab(
       port = { onmessage: null };
     },
   );
-  return { getMediaStreamId, getUserMedia, track, contexts, reports };
+  const otherVideo = vi.fn();
+  const open = () =>
+    openTabAudioSource({
+      tabId: 7,
+      frameId: 0,
+      playerId: "p1",
+      jobId: "job",
+      name: "site.test",
+      signal: new AbortController().signal,
+      onState: () => undefined,
+      onOtherVideo: otherVideo,
+      getStreamId,
+      reportPlayback,
+    });
+  return {
+    open,
+    emit,
+    otherVideo,
+    getStreamId,
+    getUserMedia,
+    track,
+    contexts,
+    reports,
+  };
 }
-
-const open = () =>
-  openTabAudioSource({
-    tabId: 7,
-    frameId: 0,
-    playerId: "p1",
-    jobId: "job",
-    name: "site.test",
-    signal: new AbortController().signal,
-    onState: () => undefined,
-    onLongerMedia: () => undefined,
-  });
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -131,7 +134,7 @@ describe("listening to the selected tab", () => {
     expect(manifest.optional_permissions).toContain("tabCapture");
     const all = [...manifest.permissions, ...manifest.optional_permissions];
     expect(manifest.permissions).not.toContain("tabCapture");
-    for (const name of ["audioCapture", "desktopCapture", "offscreen"]) {
+    for (const name of ["audioCapture", "desktopCapture", "tabs"]) {
       expect(all).not.toContain(name);
     }
   });
@@ -158,20 +161,16 @@ describe("listening to the selected tab", () => {
     "refuses %s video before any sound is captured",
     async (_n, first, key) => {
       const tab = stubTab(first);
-      await expect(open()).rejects.toThrow(key);
-      expect(tab.getMediaStreamId).not.toHaveBeenCalled();
+      await expect(tab.open()).rejects.toThrow(key);
+      expect(tab.getStreamId).not.toHaveBeenCalled();
       expect(tab.getUserMedia).not.toHaveBeenCalled();
-      expect(tab.reports).toEqual(["job", null]);
+      expect(tab.reports).toEqual([true, false]);
     },
   );
 
   it("captures only the chosen tab and stops everything on release", async () => {
     const tab = stubTab(anchor());
-    const { source } = await open();
-    expect(tab.getMediaStreamId.mock.calls[0]?.[0]).toEqual({
-      targetTabId: 7,
-      consumerTabId: 99,
-    });
+    const { source } = await tab.open();
     expect(tab.getUserMedia).toHaveBeenCalledWith({
       audio: {
         mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: "stream" },
@@ -184,7 +183,57 @@ describe("listening to the selected tab", () => {
     for (const context of tab.contexts) {
       expect(context.close).toHaveBeenCalled();
     }
-    expect(tab.reports.at(-1)).toBeNull();
+    expect(tab.reports.at(-1)).toBe(false);
+  });
+
+  it("stops, and does not follow, when another video takes over", async () => {
+    const clip = stubTab(anchor({ durationMs: 15_000 }));
+    await clip.open();
+    clip.emit(anchor({ durationMs: 600_000 }));
+    expect(clip.track.stop).toHaveBeenCalled();
+    expect(clip.reports.at(-1)).toBe(false);
+    expect(clip.otherVideo).toHaveBeenCalledTimes(1);
+    expect(clip.getStreamId).toHaveBeenCalledTimes(1);
+
+    // A video that was long enough to be the real one keeps its subtitles.
+    const video = stubTab(anchor({ durationMs: 120_000 }));
+    await video.open();
+    video.emit(anchor({ durationMs: 600_000 }));
+    expect(video.track.stop).toHaveBeenCalled();
+    expect(video.otherVideo).not.toHaveBeenCalled();
+  });
+
+  it("asks Chrome for one tab's sound, for one page where it must be named", async () => {
+    const getMediaStreamId = vi.fn(
+      (_options: unknown, callback: (id: string) => void) => callback("id"),
+    );
+    vi.stubGlobal("chrome", { runtime: {}, tabCapture: { getMediaStreamId } });
+    await expect(requestTabStreamId(7)).resolves.toBe("id");
+    await requestTabStreamId(7, 99);
+    expect(getMediaStreamId.mock.calls.map(([options]) => options)).toEqual([
+      { targetTabId: 7 },
+      { targetTabId: 7, consumerTabId: 99 },
+    ]);
+  });
+
+  it("waits for an earlier capture of the tab to end", async () => {
+    const runtime: { lastError?: { message: string } } = {};
+    let busy = 2;
+    const getMediaStreamId = vi.fn(
+      (_options: unknown, callback: (id: string) => void) => {
+        busy -= 1;
+        if (busy >= 0) {
+          runtime.lastError = {
+            message: "Cannot capture a tab with an active stream.",
+          };
+        }
+        callback(busy >= 0 ? "" : "id");
+        delete runtime.lastError;
+      },
+    );
+    vi.stubGlobal("chrome", { runtime, tabCapture: { getMediaStreamId } });
+    await expect(requestTabStreamId(7)).resolves.toBe("id");
+    expect(getMediaStreamId).toHaveBeenCalledTimes(3);
   });
 
   it("explains that the toolbar icon is needed and falls back to nothing", async () => {
@@ -192,7 +241,7 @@ describe("listening to the selected tab", () => {
       captureError:
         "Extension has not been invoked for the current page (see activeTab permission).",
     });
-    await expect(open()).rejects.toThrow("listenNeedsClick");
+    await expect(tab.open()).rejects.toThrow("listenNeedsClick");
     expect(tab.getUserMedia).not.toHaveBeenCalled();
   });
 

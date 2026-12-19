@@ -1,52 +1,39 @@
-# Maintainer decision needed: processing without a visible tab
+# Maintainer decision: processing without a visible tab
 
-**Status: waiting for the maintainer. Nothing here is implemented, and the manifest is unchanged.**
+**Status: approved and implemented on 2026-12-19.** FrilSub has the `offscreen` permission and runs subtitle jobs in an offscreen document on Chrome 116 and later. Chrome 102–115 keep the background tab.
 
-## Question
+## Why
 
-May FrilSub add Chrome's `offscreen` permission, so that subtitle jobs no longer open a browser tab?
+Each job used to open an extension tab in the background. Chrome slows hidden tabs down, so that tab also played a silent sound while it worked.
 
-**Recommendation: yes**, for Chrome 116 and later, keeping the current tab as the fallback for Chrome 102–115.
-
-## What users see today
-
-Each job opens an extension tab in the background and closes it about four seconds after the last job ends. Chrome slows hidden tabs down, so the tab also plays a silent sound while it works (approved earlier; see `RELEASE_2.0.md`).
-
-## Measured
-
-Apple M2, 8 GB, Chrome 159, 2026-12-19. A throwaway copy of the build was given the `offscreen` permission. Same model and four threads in each place; time to recognize 25 seconds of speech, as first run / later runs.
+Measured before the decision on an Apple M2, 8 GB, Chrome 159, with the same model and four threads; time to recognize 25 seconds of speech, as first run / later runs:
 
 | Where | Time | Opens a tab |
 | --- | --- | --- |
 | Visible tab | 2.7 s / 1.5 s | yes |
 | Hidden tab | 14.6 s / 6.4–6.6 s | yes |
-| Hidden tab with silent sound (today) | 4.3 s / 2.6 s | yes |
+| Hidden tab with silent sound | 4.3 s / 2.6 s | yes |
 | Offscreen document, no silent sound | 4.0 s / 2.4–2.6 s | no |
 
-In the offscreen document, the stored model, worker threads and an installed Chrome translation model all worked.
+## How it works
 
-## What would change
+- **One engine.** `lib/runner/engine.ts` runs every job. `entrypoints/offscreen` and `entrypoints/runner` only differ in what their place offers.
+- **Choice of place.** `lib/runner/launcher.ts` checks for `chrome.offscreen` and `runtime.getContexts`, which came with Chrome 116. If the offscreen document cannot be opened there, the job fails with a message. It never opens a tab instead.
+- **Privileged calls.** The service worker checks site access, runs the script that reports the player's clock, and localizes progress text. It answers only for the job the user started in that tab.
+- **Model consent.** Chrome starts a translation model download only from a click, and an offscreen document has none. The popup asks. For a job started in the floating panel the popup opens by itself where Chrome allows it (127 and later); the panel also says to open FrilSub from the toolbar.
+- **Lifetime.** The document closes about four seconds after the last job. If it disappears during a job, the job ends with an error and can be started again.
 
-- **Better:** no extra tab, and no silent sound on Chrome 116 and later. Speed stays about the same.
-- **Cost:** two ways to host a job instead of one, with the tab kept for older versions.
-- **Privacy:** no change. Same local model, same consent, and nothing is sent. `offscreen` gives no access to pages or data.
+## The ID for a tab's sound comes from the popup
 
-| Chrome | Offscreen support |
-| --- | --- |
-| 102–108 | None. The tab stays. |
-| 109–115 | Available, but it cannot receive tab sound. The tab stays, to keep one rule. |
-| 116 and later | Available, including listening to a tab. |
+The plan was to ask for it in the service worker. Chrome refuses that together with the isolation that recognition on several threads needs. Tested in Chrome 159:
 
-## Work needed
+| ID requested by | Pages isolated | Offscreen document can listen |
+| --- | --- | --- |
+| Service worker | no | yes |
+| Service worker | yes | no, "Error starting tab capture" |
+| Popup | yes | yes |
 
-Offscreen documents can use only Chrome's `runtime` API. The runner also uses `tabs`, `tabCapture`, `scripting`, `permissions` and `i18n`, so the background worker must do these for it:
-
-- request the tab's stream ID and pass it on;
-- inject the script that reports the player's clock;
-- check site access;
-- turn progress into localized text, which the popup and panel can do themselves.
-
-Asking to download a translation model needs a real click. The popup already handles that. The floating panel opens the runner tab for it today, and would open it only for that question.
+The ID works only in the process that asked for it. The service worker is never in the isolated process, also after a restart. Without isolation, recognition was about 2.7 times slower, so the popup asks Chrome inside the click on "Listen to this tab". The service worker still checks the permission, the tab and the job before it passes the ID on, once. As a result, the background cannot start a capture while the popup is closed.
 
 ## Alternatives
 
@@ -54,21 +41,7 @@ Asking to download a translation model needs a real click. The popup already han
 | --- | --- |
 | Background service worker | It cannot start workers and is not isolated, so it has no threads. Chrome also stops it when idle. |
 | Popup | Closes as soon as the user clicks elsewhere, which ends the job. |
-| Extension frame inside the page | Threads need the website itself to be isolated. Recognition would be about 2.7 times slower. |
-| Keep the tab | Works today, and is what happens without approval. |
-
-## Not verified
-
-- Listening to a tab from an offscreen document. Chrome documents it for 116 and later; the probe did not capture sound.
-- Downloading a translation model there. The test tool simulates user clicks, so its result says nothing about real use.
-- Whether Chrome shows existing users a warning when the permission is added. This must be checked with a packed build before release.
-- Chrome 109–158, and any other computer.
-
-## If approved
-
-1. Add `offscreen` to the manifest in its own PR, with the background worker taking over the four tasks above.
-2. Use it on Chrome 116 and later, and the tab otherwise.
-3. Remove the silent sound where the offscreen document is used.
-4. Update `AGENTS.md`, the permission explanation and the store listing.
+| Extension frame inside the page | Threads need the website itself to be isolated. |
+| Keep the tab everywhere | Interrupts the user and needs the silent sound. |
 
 Sources: [Offscreen API](https://developer.chrome.com/docs/extensions/reference/api/offscreen), [recording tab audio](https://developer.chrome.com/docs/extensions/how-to/web-platform/screen-capture), [Translator API](https://developer.chrome.com/docs/ai/translator-api).

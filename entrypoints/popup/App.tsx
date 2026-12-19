@@ -27,7 +27,11 @@ import {
   prepareRouteTranslator,
   resolveTranslationRoute,
 } from "../../lib/ai/translation-route";
-import { TAB_AUDIO_PERMISSION } from "../../lib/audio/tab-audio";
+import {
+  listenErrorKey,
+  requestTabStreamId,
+  TAB_AUDIO_PERMISSION,
+} from "../../lib/audio/tab-audio";
 import {
   editedTextExport,
   getSessionMemo,
@@ -36,6 +40,7 @@ import {
   type SubtitleDraft,
   saveSessionMemo,
 } from "../../lib/editor";
+import { supportsOffscreen } from "../../lib/runner/launcher";
 import type { GeneratedTranscriptRecord } from "../../lib/stt/history";
 import {
   deleteWhisperModelCache,
@@ -100,6 +105,7 @@ import {
 } from "../../lib/video/players";
 import type { AudioResourceSummary } from "../../types/audio";
 import type {
+  PopupStreamIdRequest,
   SubtitleEntry,
   SubtitleExportFormat,
   SubtitlePreviewContent,
@@ -156,6 +162,8 @@ const localizedError = (error: unknown) => {
       "sttIntegrityFailed",
       "listenNeedsClick",
       "listenFailed",
+      "listenOtherVideo",
+      "runnerStopped",
       "playerNotFound",
       "mediaUnsupportedLive",
       "mediaUnsupportedDrm",
@@ -866,6 +874,33 @@ export default function App() {
     };
   }, [hydrateDraftFromPanelState, refresh, tabId]);
 
+  // A listening job needs the tab's sound again after a model download. Only an
+  // open popup can give it, and only for the tab it was opened on.
+  useEffect(() => {
+    const onRequest = (
+      request: unknown,
+      sender: chrome.runtime.MessageSender,
+      reply: (value: { streamId?: string; error?: string }) => void,
+    ) => {
+      const { type, tabId: wanted } = request as PopupStreamIdRequest;
+      if (
+        sender.id !== chrome.runtime.id ||
+        sender.tab ||
+        type !== "POPUP_GET_STREAM_ID" ||
+        wanted !== tabId
+      ) {
+        return;
+      }
+      requestTabStreamId(wanted).then(
+        (streamId) => reply({ streamId }),
+        (error) => reply({ error: listenErrorKey(error) }),
+      );
+      return true;
+    };
+    chrome.runtime.onMessage.addListener(onRequest);
+    return () => chrome.runtime.onMessage.removeListener(onRequest);
+  }, [tabId]);
+
   const toggleDetection = async (enabled: boolean) => {
     if (tabId === null || !state) return;
     setPermissionPending(true);
@@ -1329,6 +1364,13 @@ export default function App() {
         type: "START_TAB_LISTENING",
         tabId,
         revision: tabRevisionRef.current,
+        ...(supportsOffscreen()
+          ? {
+              streamId: await requestTabStreamId(tabId).catch((error) => {
+                throw new Error(listenErrorKey(error));
+              }),
+            }
+          : {}),
       })) as Reply<{ panelState?: TabPanelState }>;
       if (!res.ok) throw new Error(res.error ?? "listenFailed");
       if (res.panelState) setPanelState(res.panelState);
@@ -1592,7 +1634,10 @@ export default function App() {
     (record) =>
       record.id === selectedGeneratedId && record.status === "partial",
   );
-  const showMediaActions = !hasActiveSubtitle || Boolean(partialRecord);
+  const showMediaActions =
+    !hasActiveSubtitle ||
+    Boolean(partialRecord) ||
+    (generationFailed && !isGenerating);
   // With usable captions, audio stays one explicit click away, even while they show.
   const offerCompactAudio =
     hasUsableSubtitles &&
@@ -1959,7 +2004,7 @@ export default function App() {
                     ? message("cachePartialNotice")
                     : hasUncheckedFiles
                       ? message("candidatesUnchecked")
-                      : hasUsableSubtitles
+                      : hasUsableSubtitles || draft
                         ? ""
                         : message("emptyTitle")
                 }

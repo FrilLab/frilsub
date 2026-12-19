@@ -354,7 +354,7 @@
     "message": "감지된 자막이 없습니다. 자막을 켠 상태로 동영상을 재생하세요."
   },
   "panelConsentNeeded": {
-    "message": "로컬 모델 다운로드가 필요합니다. 번역을 눌러 확인하세요."
+    "message": "로컬 모델을 내려받아야 합니다. 도구 모음에서 FrilSub를 열어 허용하세요."
   },
   "runnerActiveSubtitle": {
     "message": "로컬에서 자막을 처리하고 있습니다. 동영상 탭으로 돌아가셔도 계속 진행됩니다."
@@ -391,6 +391,12 @@
   },
   "listenFailed": {
     "message": "탭 소리를 들을 수 없습니다. 다시 시도해 주세요."
+  },
+  "listenOtherVideo": {
+    "message": "다른 동영상이 재생되고 있습니다. 이 동영상은 듣기를 다시 시작하세요."
+  },
+  "runnerStopped": {
+    "message": "처리가 예기치 않게 중단되었습니다. 다시 시작하세요."
   },
   "modelStored": {
     "message": "이 기기에 저장된 음성 모델: $1"

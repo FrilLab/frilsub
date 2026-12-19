@@ -180,7 +180,13 @@ export type ExtensionMessage =
       view: "original" | "translated";
     }
   /** Separate start for hearing the tab; never begun by another action. */
-  | { type: "START_TAB_LISTENING"; tabId: number; revision: number }
+  | {
+      type: "START_TAB_LISTENING";
+      tabId: number;
+      revision: number;
+      /** From the click itself, where an offscreen document will listen. */
+      streamId?: string;
+    }
   /** Consent to the speech model download for the job waiting on it. */
   | { type: "CONFIRM_STT_CONSENT"; tabId: number; jobId: string }
   | {
@@ -253,8 +259,36 @@ export interface CancelledGeneration {
   translation?: CachedTranslationPayload;
 }
 
+/** Job text as a message key: an offscreen document cannot localize. */
+export interface RunnerProgressText {
+  readonly key?: string;
+  readonly sub?: string;
+  /** Numbers and names shown after the localized label. */
+  readonly detail?: string;
+}
+
+/**
+ * The service worker asks an open popup for a tab's sound. Chrome ties the ID
+ * to the process that asks, and only FrilSub's pages share the isolated one.
+ */
+export interface PopupStreamIdRequest {
+  readonly type: "POPUP_GET_STREAM_ID";
+  readonly tabId: number;
+}
+
 export type RunnerRuntimeMessage =
   | { type: "RUNNER_READY" }
+  /** Whether the user lets FrilSub read from this origin. */
+  | { type: "RUNNER_CHECK_ACCESS"; origin: string }
+  | { type: "RUNNER_GET_STREAM_ID"; tabId: number; jobId: string }
+  | {
+      type: "RUNNER_REPORT_PLAYBACK";
+      tabId: number;
+      frameId: number;
+      playerId: string;
+      jobId: string;
+      active: boolean;
+    }
   | { type: "RUNNER_IDLE_CLOSE" }
   /** The user answered a consent card; return them to their video tab. */
   | { type: "RUNNER_CONSENT_ANSWERED"; tabId: number }
@@ -283,7 +317,7 @@ export type RunnerRuntimeMessage =
         | "completed"
         | "cancelled"
         | "error";
-      progressText?: string;
+      progress?: RunnerProgressText;
       /** Share of the whole running job, translation included. */
       percent?: number | null;
       /** What the user must do for the job to go on; `null` clears it. */

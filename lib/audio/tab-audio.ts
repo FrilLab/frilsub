@@ -3,7 +3,6 @@ import { DEFAULT_TARGET_SAMPLE_RATE } from "../stt-poc/audio";
 import {
   isPlaybackAnchorMessage,
   type PlaybackAnchor,
-  reportPlaybackInDocument,
 } from "../video/playback-clock";
 import type { VideoPlayer } from "../video/players";
 import {
@@ -53,49 +52,63 @@ export function createTabAudioEntry(
   };
 }
 
-/** Uses the callback form: Chrome before 116 returns no promise here. */
-function requestStreamId(
-  targetTabId: number,
-  consumerTabId: number | undefined,
-): Promise<string> {
-  return new Promise((resolve, reject) => {
-    chrome.tabCapture.getMediaStreamId(
-      {
-        targetTabId,
-        ...(consumerTabId !== undefined ? { consumerTabId } : {}),
-      },
-      (streamId) => {
-        const reason = chrome.runtime.lastError?.message;
-        if (reason || !streamId) reject(new Error(reason));
-        else resolve(streamId);
-      },
-    );
-  });
+/** What to tell the user when Chrome does not give a tab's sound. */
+export function listenErrorKey(error: unknown): string {
+  return error instanceof Error &&
+    /not been invoked|listenNeedsClick/i.test(error.message)
+    ? "listenNeedsClick"
+    : "listenFailed";
 }
 
-async function openTabStream(tabId: number): Promise<MediaStream> {
-  const consumer = await chrome.tabs.getCurrent();
+/**
+ * Asks Chrome for the sound of one tab. The ID works once, for a few seconds,
+ * and only for the process that asked, unless it names the tab that will use it.
+ */
+export async function requestTabStreamId(
+  targetTabId: number,
+  consumerTabId?: number,
+): Promise<string> {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      const streamId = await requestStreamId(tabId, consumer?.id);
-      return await navigator.mediaDevices.getUserMedia({
-        audio: {
-          mandatory: {
-            chromeMediaSource: "tab",
-            chromeMediaSourceId: streamId,
+      return await new Promise<string>((resolve, reject) => {
+        // The callback form: Chrome before 116 returns no promise here.
+        chrome.tabCapture.getMediaStreamId(
+          {
+            targetTabId,
+            ...(consumerTabId !== undefined ? { consumerTabId } : {}),
           },
-        } as unknown as MediaTrackConstraints,
-        video: false,
+          (streamId) => {
+            const reason = chrome.runtime.lastError?.message;
+            if (reason || !streamId) reject(new Error(reason));
+            else resolve(streamId);
+          },
+        );
       });
     } catch (error) {
-      const reason = error instanceof Error ? error.message : "";
-      if (/not been invoked/i.test(reason)) throw new Error("listenNeedsClick");
       // An earlier capture of this tab can take a moment to end.
-      if (attempt >= 4 || !/active stream/i.test(reason)) {
-        throw new Error("listenFailed");
-      }
+      const busy =
+        error instanceof Error && /active stream/i.test(error.message);
+      if (!busy || attempt >= 4) throw error;
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
+  }
+}
+
+async function openTabStream(
+  getStreamId: () => Promise<string>,
+): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: {
+        mandatory: {
+          chromeMediaSource: "tab",
+          chromeMediaSourceId: await getStreamId(),
+        },
+      } as unknown as MediaTrackConstraints,
+      video: false,
+    });
+  } catch (error) {
+    throw new Error(listenErrorKey(error));
   }
 }
 
@@ -113,21 +126,20 @@ export async function openTabAudioSource(params: {
   readonly pageOrigin?: string;
   readonly signal: AbortSignal;
   readonly onState: (state: LiveAudioState) => void;
-  /** A longer video replaced the one listened to, as after an opening advert. */
-  readonly onLongerMedia: () => void;
+  /**
+   * A longer video took over before this one was heard in full, as after an
+   * advert. Listening has stopped: that video needs its own start.
+   */
+  readonly onOtherVideo: () => void;
+  readonly getStreamId: () => Promise<string>;
+  /** Has the page report the player's clock, or stop. False without a player. */
+  readonly reportPlayback: (active: boolean) => Promise<boolean>;
 }): Promise<{ source: LiveWindowSource; fingerprint: string }> {
   const { tabId, jobId, playerId, signal } = params;
   const closers: (() => void)[] = [];
   const release = () => {
     for (const close of closers.splice(0)) close();
   };
-  const report = (id: string | null) =>
-    chrome.scripting.executeScript({
-      target: { tabId, frameIds: [params.frameId] },
-      func: reportPlaybackInDocument,
-      args: [playerId, id],
-    });
-
   try {
     let onAnchor: (anchor: PlaybackAnchor) => void = () => undefined;
     const first = new Promise<PlaybackAnchor>((resolve, reject) => {
@@ -159,11 +171,12 @@ export async function openTabAudioSource(params: {
     chrome.runtime.onMessage.addListener(listener);
     closers.push(() => {
       chrome.runtime.onMessage.removeListener(listener);
-      void report(null).catch(() => undefined);
+      void params.reportPlayback(false).catch(() => undefined);
     });
 
-    const [injected] = await report(jobId);
-    if (!injected?.result) throw new Error("audioUnavailable");
+    if (!(await params.reportPlayback(true))) {
+      throw new Error("audioUnavailable");
+    }
     const anchor = await first;
     if (anchor.drm) throw new Error("audioUnsupportedDrm");
     if (anchor.live || anchor.durationMs === null) {
@@ -172,7 +185,7 @@ export async function openTabAudioSource(params: {
     const durationMs = Math.round(anchor.durationMs);
     if (durationMs > MAX_WINDOWED_DURATION_MS) throw new Error("audioTooLong");
 
-    const stream = await openTabStream(tabId);
+    const stream = await openTabStream(params.getStreamId);
     closers.push(() => {
       for (const track of stream.getTracks()) track.stop();
     });
@@ -210,13 +223,12 @@ export async function openTabAudioSource(params: {
     onAnchor = (next) => {
       source.setAnchor(next);
       if ((next.durationMs ?? 0) <= durationMs + 1_500) return;
-      // Only a short clip that was not heard in full can have been an advert.
-      // Anything else keeps its subtitles; the next video needs its own start.
-      if (durationMs <= MAX_OPENING_ADVERT_MS && !source.heardToEnd()) {
-        params.onLongerMedia();
-      } else {
-        source.finish();
-      }
+      // Capture ends here either way. Subtitles of a short clip that was not
+      // heard in full are dropped, because it can have been an advert.
+      const partOfClip =
+        durationMs <= MAX_OPENING_ADVERT_MS && !source.heardToEnd();
+      source.finish();
+      if (partOfClip) params.onOtherVideo();
     };
     source.setAnchor(anchor);
     const endCheck = setInterval(

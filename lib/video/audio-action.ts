@@ -47,6 +47,7 @@ const STAGE_BY_ERROR: Readonly<Record<string, FailureStage>> = {
   http500: "acquisition",
   listenFailed: "acquisition",
   listenNeedsClick: "acquisition",
+  listenOtherVideo: "acquisition",
   mediaUnsupportedDrm: "acquisition",
   mediaUnsupportedLive: "acquisition",
   mediaUnsupportedSegmented: "acquisition",

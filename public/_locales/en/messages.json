@@ -354,7 +354,7 @@
     "message": "No subtitles detected yet. Play the video with captions enabled."
   },
   "panelConsentNeeded": {
-    "message": "A local model download is needed. Click Translate to review it."
+    "message": "A local model download is needed. Open FrilSub from the toolbar to allow it."
   },
   "runnerActiveSubtitle": {
     "message": "Processing local subtitles in the background. You can return to your video tab."
@@ -391,6 +391,12 @@
   },
   "listenFailed": {
     "message": "Could not listen to this tab. Try again."
+  },
+  "listenOtherVideo": {
+    "message": "Another video is playing. Start listening again for this one."
+  },
+  "runnerStopped": {
+    "message": "Processing stopped unexpectedly. Start it again."
   },
   "modelStored": {
     "message": "Speech model on this device: $1"

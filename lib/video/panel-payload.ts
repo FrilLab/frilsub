@@ -100,7 +100,7 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     ),
     consentNeededInTab: i18n(
       "panelConsentNeeded",
-      "A local model download is needed. Click Translate to review it.",
+      "A local model download is needed. Open FrilSub from the toolbar to allow it.",
     ),
     untimedSubtitlesHint: i18n(
       "panelUntimedHint",

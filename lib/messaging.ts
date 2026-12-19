@@ -91,6 +91,10 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
           typeof message.preferAudio === "boolean")
       );
     case "START_TAB_LISTENING":
+      return (
+        validRevision(message.revision) &&
+        (message.streamId === undefined || validId(message.streamId))
+      );
     case "START_TAB_TRANSLATION":
       return validRevision(message.revision);
     case "CONFIRM_STT_CONSENT":
@@ -282,6 +286,21 @@ export function isRunnerRuntimeMessage(
   const message = value as Record<string, unknown>;
   if (message.type === "RUNNER_READY" || message.type === "RUNNER_IDLE_CLOSE") {
     return true;
+  }
+  if (message.type === "RUNNER_CHECK_ACCESS") {
+    return typeof message.origin === "string" && message.origin.length <= 2048;
+  }
+  if (message.type === "RUNNER_GET_STREAM_ID") {
+    return validRevision(message.tabId) && validId(message.jobId);
+  }
+  if (message.type === "RUNNER_REPORT_PLAYBACK") {
+    return (
+      validRevision(message.tabId) &&
+      validRevision(message.frameId) &&
+      validId(message.playerId) &&
+      validId(message.jobId) &&
+      typeof message.active === "boolean"
+    );
   }
   if (message.type === "RUNNER_CONSENT_ANSWERED") {
     return validRevision(message.tabId);

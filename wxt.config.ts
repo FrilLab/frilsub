@@ -42,7 +42,8 @@ export default defineConfig({
     version: "1.0.2",
     minimum_chrome_version: "102",
     default_locale: "en",
-    permissions: ["storage", "activeTab"],
+    // `offscreen` runs subtitle jobs without a tab on Chrome 116 and later.
+    permissions: ["storage", "activeTab", "offscreen"],
     optional_permissions: ["webRequest", "scripting", "tabCapture"],
     optional_host_permissions: ["http://*/*", "https://*/*"],
     content_security_policy: {

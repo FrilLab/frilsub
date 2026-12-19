@@ -18,7 +18,7 @@ Measured before the decision on an Apple M2, 8 GB, Chrome 159, with the same mod
 ## How it works
 
 - **One engine.** `lib/runner/engine.ts` runs every job. `entrypoints/offscreen` and `entrypoints/runner` only differ in what their place offers.
-- **Choice of place.** `lib/runner/launcher.ts` checks for `chrome.offscreen` and `runtime.getContexts`, which came with Chrome 116. If the offscreen document cannot be opened there, the job fails with a message. It never opens a tab instead.
+- **Choice of place.** `lib/runner/launcher.ts` uses the offscreen document from Chrome 116. It reads the version, because Chrome 115 already has the API but cannot hear a tab from there. If the offscreen document cannot be opened there, the job fails with a message. It never opens a tab instead.
 - **Privileged calls.** The service worker checks site access, runs the script that reports the player's clock, and localizes progress text. It answers only for the job the user started in that tab.
 - **Model consent.** Chrome starts a translation model download only from a click, and an offscreen document has none. The popup asks. For a job started in the floating panel the popup opens by itself where Chrome allows it (127 and later); the panel also says to open FrilSub from the toolbar.
 - **Lifetime.** The document closes about four seconds after the last job. If it disappears during a job, the job ends with an error and can be started again.
@@ -34,6 +34,12 @@ The plan was to ask for it in the service worker. Chrome refuses that together w
 | Popup | yes | yes |
 
 The ID works only in the process that asked for it. The service worker is never in the isolated process, also after a restart. Without isolation, recognition was about 2.7 times slower, so the popup asks Chrome inside the click on "Listen to this tab". The service worker still checks the permission, the tab and the job before it passes the ID on, once. As a result, the background cannot start a capture while the popup is closed.
+
+## Isolation and old Chrome
+
+The isolation keys (`cross_origin_embedder_policy`, `cross_origin_opener_policy`) were approved on the same day. Media and captions from other servers, a player in a frame from another site, model downloads, the popup and the panel all work with them in Chrome 159.
+
+Known risk: in Chromium 102, the extension froze in 6 of 16 starts when a test script kept two extension windows open at once, and in 0 of 24 without the keys. Used the way people use it, with the toolbar popup and the background tab, it started 14 of 14 times both with and without them. Chrome 115 and 116 did not freeze in 12 starts each. Chrome 103–114 were not tested. FrilSub never opens a second extension window itself.
 
 ## Alternatives
 

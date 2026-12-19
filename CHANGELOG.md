@@ -27,6 +27,8 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ### Changed
 
+- Make subtitles without opening an extension tab in Chrome 116 and later. This adds the `offscreen` permission, which shows no warning. Older versions keep the background tab.
+- Stop listening when another video takes over, instead of starting again with that video.
 - Show the first subtitles of a longer video sooner, starting where the user is watching.
 - Translate next to recognition, the cues at the playhead first, so that a slow or missing translator no longer delays the original subtitles.
 - Recognize speech on several processor threads, about twice as fast on the tested Apple M2.

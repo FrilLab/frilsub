@@ -100,14 +100,23 @@ function configureLocalRuntime(threads: number): void {
 
 async function hasWebGpuAdapter(): Promise<boolean> {
   const nav = globalThis.navigator as Navigator & {
-    gpu?: { requestAdapter(): Promise<unknown | null> };
+    gpu?: {
+      requestAdapter(): Promise<unknown>;
+    };
   };
   if (!nav?.gpu || typeof nav.gpu.requestAdapter !== "function") {
     return false;
   }
   try {
-    const adapter = await nav.gpu.requestAdapter();
-    return adapter !== null;
+    const adapter = (await nav.gpu.requestAdapter()) as {
+      readonly isFallbackAdapter?: boolean;
+      readonly info?: { readonly isFallbackAdapter?: boolean };
+    } | null;
+    // A software adapter draws on the processor, slower than using it directly.
+    return Boolean(
+      adapter &&
+        !(adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter),
+    );
   } catch {
     return false;
   }

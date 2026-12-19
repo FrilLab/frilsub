@@ -68,6 +68,12 @@ export function recognitionThreads(
   return Math.max(1, Math.min(4, Math.ceil(cores / 2)));
 }
 
+/**
+ * From this many threads on, the processor ran this 8-bit model faster than the
+ * GPU. With fewer, a GPU is tried first.
+ */
+const MIN_THREADS_BEFORE_GPU = 3;
+
 type WorkerPayload =
   | {
       readonly type: "init";
@@ -334,13 +340,13 @@ export function createWhisperLocalSttEngine(
         return { ok: false, capability: initial };
       }
 
-      const start = async (threads: number) => {
+      const start = async (threads: number, tryGpu: boolean) => {
         const client = new WorkerRpcClient(createWorker());
         try {
           const reply = await client.request(
             {
               type: "init",
-              preferWebGpu: preferWebGpu && threads === 1,
+              preferWebGpu: preferWebGpu && tryGpu,
               threads,
             },
             prepOptions.signal ? { signal: prepOptions.signal } : undefined,
@@ -355,15 +361,15 @@ export function createWhisperLocalSttEngine(
         }
       };
       try {
-        // This 8-bit model runs faster on a few processor threads than on the
-        // GPU. A failed start leaves the runtime unusable, so retry afresh.
+        // A failed start leaves the runtime unusable, so retry in a new worker.
         const threads = recognitionThreads();
-        const { client: activeClient, backend } = await start(threads).catch(
-          (error: unknown) => {
-            if (threads === 1 || prepOptions.signal?.aborted) throw error;
-            return start(1);
-          },
-        );
+        const { client: activeClient, backend } = await start(
+          threads,
+          threads < MIN_THREADS_BEFORE_GPU,
+        ).catch((error: unknown) => {
+          if (threads === 1 || prepOptions.signal?.aborted) throw error;
+          return start(1, true);
+        });
         prepOptions.onStateChange?.({
           engineId: WHISPER_BASE_Q8_ENGINE_ID,
           state: "ready",

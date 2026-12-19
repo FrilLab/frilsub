@@ -115,6 +115,43 @@ A restart-only file swap from 1.0.2 to the candidate, with both manifests at the
 
 Peak memory across all Chrome processes was 2.0 GB during the 30-minute run and 2.3 GB at most in the other runs. An idle Chrome with the test page used about 1.2 GB.
 
+### Speed and job runs, 2026-12-19
+
+Same machine and Chrome as above. Tested code: `ce8ef27`, package SHA-256 `d189ee6f185f4ee05331a450f90c930eba6b08cc7c551a12b1cfc248f45ec264` (7.08 MB). Local test pages, one run each unless noted, permissions granted in advance in a copy of the manifest. The speech model was already stored.
+
+| Scenario | Result | Evidence |
+| --- | --- | --- |
+| MP4, 5 min | PASS | First cue 5.6 and 5.8 s, first translation 5.9 and 6.0 s, finished in 37.0 and 37.5 s (two runs). `main` before this work (`5822759`): 14.8 s, 21.3 s and 89.1 s, measured once on the same day |
+| MP4, 30 min | PASS | First cue 4.2 s, 356 of 356 cues translated in 164 s |
+| MP4, 60 min | PASS | First cue 4.3 s, 711 of 711 cues translated in 341 s |
+| Started at 2:30 of a 5-minute MP4 | PASS | Cue at the playhead after 4.0 s |
+| HLS and DASH, 5 min | PASS | Finished in 33.5 s and 39.2 s |
+| WebM, 5 min, Spanish | PARTIAL | Recognized in 16.9 s. Not translated: that Chrome language pack was not installed |
+| Listening, player without a file | PASS | First cue after 8.1 s; later cues about 2 s after the words (median) |
+| Looping video, listening | PASS after fix | Before: the job never ended. After: a 19-second video ends at 26 s with 8 of 8 cues translated, a 4-second one at 8 s |
+| Popup closed during a job | PASS | Job finished; reopening shows the result |
+| Background worker stopped during a job | PASS | Stopped at 9 cues; the job finished with 53 of 53 translated |
+| Cancel, then resume | PASS | 9 cues kept, finished with 52, none repeated, no Cancel button left over |
+| Navigation and tab close during a job | PASS | Job and cues cleared, background tab closed |
+| Pause and play while listening | PASS | Says to play the video, shows no spinner while paused, continues on play |
+| Existing captions beside audio | PASS | Generate uses the page's captions without speech recognition, then offers making subtitles from audio |
+| Memo after reopening the popup | PASS | Kept |
+| Speech model deleted during a job | PASS | The running job finished with 53 cues; the next one asked again, downloaded and finished |
+| Cancelled model download | PASS | Stopped at 22 MB, continued from 24 MB |
+| Permission prompts, denial and revocation; real video sites; other computers; Chrome 102–158 | NOT TESTED | Not repeated for this code. Denial and revocation are covered by unit tests only |
+
+**Cost of updates in long jobs.** Popup and panel were both open. Total processor time over the whole job:
+
+| | 30 min | 60 min |
+| --- | --- | --- |
+| Background script | 1.0 s | 2.9 s |
+| Web page with the panel | 0.4 s | 0.7 s |
+| Writes to session storage | 159, 10 MB | 303, 39 MB |
+| Tasks over 50 ms that could block the page | none | none |
+| Peak memory, all Chrome processes | 2.4 GB | 2.4 GB |
+
+The written amount grows faster than the length of the video, because every update carries the whole track. At under 1% of the job's time this is not worth a second update format, so updates keep sending the whole track. Look at it again if the 2-hour limit is raised.
+
 ## Maintainer decisions
 
 Approved on 2026-12-18:

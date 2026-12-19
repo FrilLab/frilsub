@@ -594,6 +594,11 @@ async function executeGenerationInsideTask(
     let fingerprint: string | null = null;
     let heardState: LiveAudioState = "waiting";
     let restartForLongerMedia = false;
+    const playheadMs = Math.max(
+      0,
+      (livePlayheadByTab.get(cmd.tabId) ?? cmd.priorityStartMs ?? 0) -
+        (cmd.resource.timelineOffsetMs ?? 0),
+    );
     let coverEarlier: ((ranges: readonly TimeRange[]) => void) | undefined;
     if (cmd.resource.kind === "tab-audio") {
       if (!cmd.playerId) throw new Error("audioUnavailable");
@@ -631,6 +636,7 @@ async function executeGenerationInsideTask(
         loadSegmentedVodWindowedSource(cmd.resource.url, kind, baseAudioMeta, {
           signal: controller.signal,
           authorizeUrl: hasHostAccess,
+          playheadMs,
         }),
       );
       windowedSource = opened.source;
@@ -640,6 +646,7 @@ async function executeGenerationInsideTask(
         openRecordedMediaSource(cmd.resource.url, baseAudioMeta, {
           signal: controller.signal,
           authorizeUrl: hasHostAccess,
+          playheadMs,
         }),
       );
       windowedSource = opened.source;

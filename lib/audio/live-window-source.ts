@@ -12,6 +12,8 @@ import {
 const RATE = DEFAULT_TARGET_SAMPLE_RATE;
 /** Shortest piece worth recognizing while more audio keeps arriving. */
 const MIN_PIECE_MS = 5_000;
+/** Sound for the first guess at the language; later guesses wait for more. */
+const FIRST_PROBE_MS = 3_000;
 /** After this long, cut at the quietest point even without a real pause. */
 const SOFT_PIECE_MS = 10_000;
 const MAX_PIECE_MS = 25_000;
@@ -397,7 +399,9 @@ export function createLiveWindowSource(
      */
     async readProbeSamples() {
       probes += 1;
-      const wanted = toSamples(Math.min(24_000, MIN_PIECE_MS * probes));
+      const wanted = toSamples(
+        probes === 1 ? FIRST_PROBE_MS : Math.min(24_000, MIN_PIECE_MS * probes),
+      );
       while (!options.signal?.aborted) {
         const parts = [...closed, ...(run ? [run] : [])].map((item) =>
           item.samples.subarray(0, item.length),

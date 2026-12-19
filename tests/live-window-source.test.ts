@@ -128,7 +128,7 @@ describe("listening to a playing tab", () => {
     source.setAnchor(anchor());
     const first = source.readProbeSamples();
     play(0, 6_000);
-    expect((await first).length).toBeGreaterThanOrEqual(5 * RATE);
+    expect((await first).length).toBeGreaterThanOrEqual(3 * RATE);
     let done = false;
     const second = source.readProbeSamples().then((probe) => {
       done = true;
@@ -157,7 +157,7 @@ describe("listening to a playing tab", () => {
     expect(ready).toBe(false);
     play(6_000, 10_000);
     const samples = await probe;
-    expect(samples.length).toBe(5 * RATE);
+    expect(samples.length).toBe(3 * RATE);
     expect(samples.every((value) => value === Math.fround(0.2))).toBe(true);
   });
 
@@ -190,8 +190,8 @@ describe("listening to a playing tab", () => {
     }
     const probe = source.readProbeSamples();
     play(0, 20_000);
-    // Shorter than the five seconds a probe asks for, but all there is.
-    expect((await probe).length).toBeGreaterThan(3 * RATE);
+    // Shorter than the ten seconds a second probe asks for, but all there is.
+    expect((await probe).length).toBeGreaterThanOrEqual(3 * RATE);
     expect((await source.readProbeSamples()).length).toBeGreaterThan(3 * RATE);
     expect(await spans()).toHaveLength(1);
     expect(states.at(-1)).toBe("ended");

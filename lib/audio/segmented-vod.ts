@@ -14,10 +14,13 @@ import { canonicalMediaPath } from "./detector";
 import {
   DEFAULT_WINDOW_DURATION_MS,
   type DecodedAudioWindow,
+  keepProbedWindows,
+  layoutStartMs,
   MAX_WINDOWED_DURATION_MS,
   readSpokenProbeSamples,
   type WindowDescriptor,
   type WindowedAudioSource,
+  windowEndMs,
 } from "./windowed-decoder";
 
 export const VOD_SEGMENT_TIMEOUT_MS = 20_000;
@@ -821,11 +824,18 @@ interface SegmentedWindowGroup {
 
 function groupSegmentsIntoWindows(
   segments: readonly VodSegmentItem[],
-  windowDurationMs = DEFAULT_WINDOW_DURATION_MS,
+  windowDurationMs: number,
+  playheadMs: number | undefined,
 ): SegmentedWindowGroup[] {
   const groups: SegmentedWindowGroup[] = [];
   let bucket: VodSegmentItem[] = [];
-  let bucketDur = 0;
+  const totalMs = segments.at(-1)?.endMs ?? 0;
+  const layoutMs = layoutStartMs(playheadMs, totalMs);
+  // Windows hold whole segments, so begin with the one being watched.
+  const firstMs =
+    layoutMs === undefined
+      ? undefined
+      : segments.find((segment) => segment.endMs > layoutMs)?.startMs;
 
   const flush = () => {
     if (bucket.length === 0) return;
@@ -844,13 +854,12 @@ function groupSegmentsIntoWindows(
       segments: bucket,
     });
     bucket = [];
-    bucketDur = 0;
   };
 
   for (const seg of segments) {
     bucket.push(seg);
-    bucketDur += seg.durationMs;
-    if (bucketDur >= windowDurationMs) {
+    const startMs = bucket[0]?.startMs ?? seg.startMs;
+    if (seg.endMs >= windowEndMs(startMs, firstMs, totalMs, windowDurationMs)) {
       flush();
     }
   }
@@ -876,6 +885,8 @@ export function createSegmentedVodWindowedSource(
   },
   options: {
     readonly windowDurationMs?: number;
+    /** Media time the user is watching. */
+    readonly playheadMs?: number;
     readonly targetSampleRate?: number;
     readonly silenceThresholdRms?: number;
     readonly decodeSegment?: typeof decodeMediaSegment;
@@ -890,6 +901,7 @@ export function createSegmentedVodWindowedSource(
   const groups = groupSegmentsIntoWindows(
     plan.segments,
     options.windowDurationMs ?? DEFAULT_WINDOW_DURATION_MS,
+    options.playheadMs,
   );
   const windows = groups.map((g) => g.descriptor);
 
@@ -951,6 +963,23 @@ export function createSegmentedVodWindowedSource(
     return joined;
   };
 
+  const decode = async (index: number): Promise<DecodedAudioWindow> => {
+    const group = groups[index];
+    if (!group)
+      throw new RangeError(`VOD window index out of bounds: ${index}`);
+    const samples = await decodeSingleWindow(group);
+    const rms = computeRms(samples);
+    return {
+      ...group.descriptor,
+      samples,
+      sampleRate: targetRate,
+      rms,
+      isSilence: rms < silenceThresholdRms,
+      ownsSamples: true,
+    };
+  };
+  const probed = keepProbedWindows(decode);
+
   return {
     meta: {
       id: meta.id,
@@ -966,45 +995,15 @@ export function createSegmentedVodWindowedSource(
       decodingStrategy: "demuxed-windowed",
     },
     windows,
-    async decodeWindow(index: number): Promise<DecodedAudioWindow> {
-      const group = groups[index];
-      if (!group)
-        throw new RangeError(`VOD window index out of bounds: ${index}`);
-      const samples = await decodeSingleWindow(group);
-      const rms = computeRms(samples);
-      return {
-        ...group.descriptor,
-        samples,
-        sampleRate: targetRate,
-        rms,
-        isSilence: rms < silenceThresholdRms,
-        ownsSamples: true,
-      };
-    },
+    decodeWindow: probed.decode,
     async readProbeSamples(
       maxSeconds = 30,
       startMs = 0,
     ): Promise<Float32Array> {
       return readSpokenProbeSamples(
         windows,
-        async (index) => {
-          const group = groups[index];
-          if (!group)
-            throw new RangeError(`VOD window index out of bounds: ${index}`);
-          const samples = await decodeSingleWindow(group);
-          const rms = computeRms(samples);
-          return {
-            ...group.descriptor,
-            samples,
-            sampleRate: targetRate,
-            rms,
-            isSilence: rms < silenceThresholdRms,
-            ownsSamples: true,
-          };
-        },
-        (window) => {
-          if (window.ownsSamples) window.samples.fill(0);
-        },
+        decode,
+        probed.keep,
         targetRate,
         Math.max(1, maxSeconds),
         silenceThresholdRms,
@@ -1020,6 +1019,7 @@ export function createSegmentedVodWindowedSource(
       }
     },
     releaseAll(): void {
+      probed.clear();
       released = true;
       if (initBytes) {
         try {
@@ -1191,6 +1191,7 @@ export async function loadSegmentedVodWindowedSource(
   },
   options: VodLoadOptions & {
     readonly decodeSegment?: typeof decodeMediaSegment;
+    readonly playheadMs?: number;
   },
 ): Promise<{ source: WindowedAudioSource; fingerprint: string }> {
   const { plan } = await loadVodPlan(manifestUrl, kind, options);

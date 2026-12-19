@@ -23,6 +23,8 @@ export type WhisperWorkerRequest =
       readonly id: number;
       readonly type: "init";
       readonly preferWebGpu: boolean;
+      /** More than one needs a cross-origin isolated page. */
+      readonly threads: number;
     }
   | {
       readonly id: number;
@@ -72,10 +74,12 @@ export type WhisperWorkerResponse =
       readonly error: string;
     };
 
+const THREADED_INIT_TIMEOUT_MS = 10_000;
+
 let activePipeline: AutomaticSpeechRecognitionPipeline | null = null;
 let activeBackend: "webgpu" | "wasm" | null = null;
 
-function configureLocalRuntime(): void {
+function configureLocalRuntime(threads: number): void {
   const origin = self.location.origin;
   env.allowRemoteModels = false;
   env.allowLocalModels = true;
@@ -86,23 +90,33 @@ function configureLocalRuntime(): void {
 
   const wasmEnv = env.backends?.onnx?.wasm;
   if (wasmEnv) {
-    // Keep single-threaded SIMD WASM inside MV3 without SharedArrayBuffer/COOP.
     // Leave wasmPaths unset so ONNX Runtime Web uses the Vite-bundled local WASM asset.
-    wasmEnv.numThreads = 1;
+    wasmEnv.numThreads = threads;
+    // Threads that never start must not leave the job waiting forever.
+    if (threads > 1) wasmEnv.initTimeout = THREADED_INIT_TIMEOUT_MS;
     wasmEnv.proxy = false;
   }
 }
 
 async function hasWebGpuAdapter(): Promise<boolean> {
   const nav = globalThis.navigator as Navigator & {
-    gpu?: { requestAdapter(): Promise<unknown | null> };
+    gpu?: {
+      requestAdapter(): Promise<unknown>;
+    };
   };
   if (!nav?.gpu || typeof nav.gpu.requestAdapter !== "function") {
     return false;
   }
   try {
-    const adapter = await nav.gpu.requestAdapter();
-    return adapter !== null;
+    const adapter = (await nav.gpu.requestAdapter()) as {
+      readonly isFallbackAdapter?: boolean;
+      readonly info?: { readonly isFallbackAdapter?: boolean };
+    } | null;
+    // A software adapter draws on the processor, slower than using it directly.
+    return Boolean(
+      adapter &&
+        !(adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter),
+    );
   } catch {
     return false;
   }
@@ -110,11 +124,12 @@ async function hasWebGpuAdapter(): Promise<boolean> {
 
 async function initializePipeline(
   preferWebGpu: boolean,
+  threads: number,
 ): Promise<"webgpu" | "wasm"> {
   if (activePipeline && activeBackend) {
     return activeBackend;
   }
-  configureLocalRuntime();
+  configureLocalRuntime(threads);
 
   const tryWebGpu = preferWebGpu && (await hasWebGpuAdapter());
   const devices: Array<"webgpu" | "wasm"> = tryWebGpu
@@ -475,13 +490,24 @@ async function disposeActivePipeline(): Promise<void> {
   }
 }
 
-if (typeof self !== "undefined" && typeof self.postMessage === "function") {
+// ONNX Runtime starts its threads from this same file and talks to them itself.
+const isRuntimeThread =
+  typeof self !== "undefined" && self.name?.startsWith("em-pthread");
+
+if (
+  typeof self !== "undefined" &&
+  typeof self.postMessage === "function" &&
+  !isRuntimeThread
+) {
   self.onmessage = (event: MessageEvent<WhisperWorkerRequest>) => {
     const req = event.data;
     void (async () => {
       try {
         if (req.type === "init") {
-          const backend = await initializePipeline(req.preferWebGpu);
+          const backend = await initializePipeline(
+            req.preferWebGpu,
+            req.threads,
+          );
           const reply: WhisperWorkerResponse = {
             id: req.id,
             ok: true,

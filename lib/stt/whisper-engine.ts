@@ -52,8 +52,34 @@ function defaultCreateWorker(): WhisperWorkerAdapter {
   }) as unknown as WhisperWorkerAdapter;
 }
 
+/**
+ * Threads for recognition on the processor, or 1 where threads are not
+ * available. Half the cores leaves the fast ones to the video and the page;
+ * beyond four, this model gets slower.
+ */
+export function recognitionThreads(
+  scope: {
+    readonly crossOriginIsolated?: boolean;
+    readonly navigator?: { readonly hardwareConcurrency?: number };
+  } = globalThis,
+): number {
+  if (!scope.crossOriginIsolated) return 1;
+  const cores = scope.navigator?.hardwareConcurrency ?? 1;
+  return Math.max(1, Math.min(4, Math.ceil(cores / 2)));
+}
+
+/**
+ * From this many threads on, the processor ran this 8-bit model faster than the
+ * GPU. With fewer, a GPU is tried first.
+ */
+const MIN_THREADS_BEFORE_GPU = 3;
+
 type WorkerPayload =
-  | { readonly type: "init"; readonly preferWebGpu: boolean }
+  | {
+      readonly type: "init";
+      readonly preferWebGpu: boolean;
+      readonly threads: number;
+    }
   | {
       readonly type: "detectLanguage";
       readonly samples: Float32Array;
@@ -241,13 +267,15 @@ export function createWhisperLocalSttEngine(
         ...(dlOptions.signal ? { signal: dlOptions.signal } : {}),
         ...(cacheStorage ? { cacheStorage } : {}),
         ...(fetchImpl ? { fetchImpl } : {}),
-        onProgress: (ratio) => {
+        onProgress: ({ stage, loadedBytes, totalBytes }) => {
           dlOptions.onStateChange?.({
             engineId: WHISPER_BASE_Q8_ENGINE_ID,
             state: "downloading",
             timingProvenance: "accurate",
-            modelSizeBytes: WHISPER_BASE_Q8_TOTAL_BYTES,
-            progress: ratio,
+            modelSizeBytes: totalBytes,
+            loadedBytes,
+            downloadStage: stage,
+            progress: loadedBytes / totalBytes,
           });
         },
       });
@@ -312,17 +340,36 @@ export function createWhisperLocalSttEngine(
         return { ok: false, capability: initial };
       }
 
-      let client: WorkerRpcClient | null = null;
-      try {
-        client = new WorkerRpcClient(createWorker());
-        const initReply = await client.request(
-          { type: "init", preferWebGpu },
-          prepOptions.signal ? { signal: prepOptions.signal } : undefined,
-        );
-        if (!initReply.ok || initReply.type !== "init") {
-          throw new Error("Unexpected Whisper worker init response");
+      const start = async (threads: number, tryGpu: boolean) => {
+        const client = new WorkerRpcClient(createWorker());
+        try {
+          const reply = await client.request(
+            {
+              type: "init",
+              preferWebGpu: preferWebGpu && tryGpu,
+              threads,
+            },
+            prepOptions.signal ? { signal: prepOptions.signal } : undefined,
+          );
+          if (!reply.ok || reply.type !== "init") {
+            throw new Error("Unexpected Whisper worker init response");
+          }
+          return { client, backend: reply.backend };
+        } catch (error) {
+          client.terminate();
+          throw error;
         }
-        const backend = initReply.backend;
+      };
+      try {
+        // A failed start leaves the runtime unusable, so retry in a new worker.
+        const threads = recognitionThreads();
+        const { client: activeClient, backend } = await start(
+          threads,
+          threads < MIN_THREADS_BEFORE_GPU,
+        ).catch((error: unknown) => {
+          if (threads === 1 || prepOptions.signal?.aborted) throw error;
+          return start(1, true);
+        });
         prepOptions.onStateChange?.({
           engineId: WHISPER_BASE_Q8_ENGINE_ID,
           state: "ready",
@@ -331,7 +378,6 @@ export function createWhisperLocalSttEngine(
           modelSizeBytes: WHISPER_BASE_Q8_TOTAL_BYTES,
         });
 
-        const activeClient = client;
         const session: LocalSttSession = {
           engineId: `${WHISPER_BASE_Q8_ENGINE_ID}:${backend}`,
           timingProvenance: "accurate",
@@ -400,7 +446,6 @@ export function createWhisperLocalSttEngine(
 
         return { ok: true, session };
       } catch (error) {
-        client?.terminate();
         const isAbort =
           prepOptions.signal?.aborted ||
           (error instanceof DOMException && error.name === "AbortError");

@@ -49,6 +49,10 @@ export default defineConfig({
       extension_pages:
         "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';",
     },
+    // Isolates extension pages so speech recognition can use several threads.
+    // These are not permissions and do not affect websites.
+    cross_origin_embedder_policy: { value: "require-corp" },
+    cross_origin_opener_policy: { value: "same-origin" },
     icons: {
       16: "/icon/16.png",
       32: "/icon/32.png",

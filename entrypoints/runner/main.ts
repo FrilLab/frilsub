@@ -525,12 +525,13 @@ async function executeGenerationInsideTask(
             if (nextCap.state === "downloading") {
               const downloadPercent = Math.max(
                 0,
-                Math.min(100, Math.round((nextCap.progress ?? 0) * 100)),
+                Math.min(99, Math.floor((nextCap.progress ?? 0) * 100)),
               );
-              const toMb = (bytes: number) => Math.round(bytes / (1024 * 1024));
-              const progressText = nextCap.modelSizeBytes
-                ? `${msg("aiState_downloading")} · ${toMb(nextCap.modelSizeBytes * (nextCap.progress ?? 0))} / ${toMb(nextCap.modelSizeBytes)} MB`
-                : `${msg("aiState_downloading")} · ${downloadPercent}%`;
+              const toMb = (bytes = 0) => Math.round(bytes / (1024 * 1024));
+              const progressText =
+                nextCap.downloadStage === "verifying"
+                  ? msg("activityVerifying")
+                  : `${msg("aiState_downloading")} · ${toMb(nextCap.loadedBytes)} / ${toMb(nextCap.modelSizeBytes)} MB`;
               task.statusText = progressText;
               renderRunnerUi();
               sendUpdate({

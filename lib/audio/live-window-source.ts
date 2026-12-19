@@ -315,10 +315,6 @@ export function createLiveWindowSource(
             decoded.set(window.index, window);
             return window.index;
           }
-          // A looping video never ends; once all of it was heard, the job does.
-          if (!finished && !run && replaying && isWhole(covered)) {
-            source.finish();
-          }
           if (finished) return null;
           await changed();
         }
@@ -373,6 +369,9 @@ export function createLiveWindowSource(
       if (finished) return;
       blocks.push({ samples, at });
       drain(at - SETTLE_MS);
+      // A looping video never ends; once all of it was heard, the job does,
+      // even if language detection is still waiting for more sound.
+      if (replaying && !run && source.heardToEnd()) source.finish();
     },
     cover(ranges) {
       covered = completedWindowRanges([], [], [...covered, ...ranges]);

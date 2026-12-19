@@ -183,6 +183,20 @@ describe("listening to a playing tab", () => {
     expect(states.at(-1)).toBe("ended");
   });
 
+  it("answers language detection when a short video loops", async () => {
+    const { source, play, spans, states } = makeSource(4_000);
+    for (let at = 0; at < 20_000; at += 4_000) {
+      source.setAnchor(anchor({ at, durationMs: 4_000 }));
+    }
+    const probe = source.readProbeSamples();
+    play(0, 20_000);
+    // Shorter than the five seconds a probe asks for, but all there is.
+    expect((await probe).length).toBeGreaterThan(3 * RATE);
+    expect((await source.readProbeSamples()).length).toBeGreaterThan(3 * RATE);
+    expect(await spans()).toHaveLength(1);
+    expect(states.at(-1)).toBe("ended");
+  });
+
   it("keeps waiting while a paused video still has unheard parts", () => {
     const { source, play, states } = makeSource();
     source.setAnchor(anchor());

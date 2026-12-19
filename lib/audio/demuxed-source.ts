@@ -25,6 +25,8 @@ import type { AuthorizedByteReader } from "./range-reader";
 import {
   buildWindowDescriptors,
   type DecodedAudioWindow,
+  keepProbedWindows,
+  layoutStartMs,
   MAX_WINDOWED_DURATION_MS,
   readSpokenProbeSamples,
   type WindowedAudioSource,
@@ -200,7 +202,11 @@ export async function createDemuxedWindowedSource(
     WindowedAudioSourceMeta,
     "durationMs" | "sampleRate" | "byteLength" | "decodingStrategy"
   >,
-  options: { readonly signal?: AbortSignal } = {},
+  options: {
+    readonly signal?: AbortSignal;
+    /** Media time the user is watching. */
+    readonly playheadMs?: number;
+  } = {},
 ): Promise<{ source: WindowedAudioSource; fingerprint: string }> {
   const input = new Input({
     formats: FORMATS,
@@ -234,7 +240,33 @@ export async function createDemuxedWindowedSource(
 
     const sampleRate = DEFAULT_TARGET_SAMPLE_RATE;
     const silence = DEFAULT_CHUNKING_OPTIONS.silenceThresholdRms;
-    const windows = buildWindowDescriptors(durationMs);
+    const windows = buildWindowDescriptors(
+      durationMs,
+      undefined,
+      undefined,
+      layoutStartMs(options.playheadMs, durationMs),
+    );
+    const decode = async (index: number): Promise<DecodedAudioWindow> => {
+      const window = windows[index];
+      if (!window) throw new RangeError(`Window index out of bounds: ${index}`);
+      const samples = await decodeRange(
+        track,
+        window.sourceStartMs / 1000,
+        window.sourceEndMs / 1000,
+        sampleRate,
+        options.signal,
+      );
+      const rms = computeRms(samples);
+      return {
+        ...window,
+        samples,
+        sampleRate,
+        rms,
+        isSilence: rms < silence,
+        ownsSamples: true,
+      };
+    };
+    const probed = keepProbedWindows(decode);
     const source: WindowedAudioSource = {
       meta: {
         ...meta,
@@ -244,32 +276,12 @@ export async function createDemuxedWindowedSource(
         decodingStrategy: "demuxed-windowed",
       },
       windows,
-      async decodeWindow(index): Promise<DecodedAudioWindow> {
-        const window = windows[index];
-        if (!window)
-          throw new RangeError(`Window index out of bounds: ${index}`);
-        const samples = await decodeRange(
-          track,
-          window.sourceStartMs / 1000,
-          window.sourceEndMs / 1000,
-          sampleRate,
-          options.signal,
-        );
-        const rms = computeRms(samples);
-        return {
-          ...window,
-          samples,
-          sampleRate,
-          rms,
-          isSilence: rms < silence,
-          ownsSamples: true,
-        };
-      },
+      decodeWindow: probed.decode,
       readProbeSamples(maxSeconds = 30, startMs = 0) {
         return readSpokenProbeSamples(
           windows,
-          (index) => source.decodeWindow(index),
-          (window) => source.releaseWindow(window),
+          decode,
+          probed.keep,
           sampleRate,
           Math.max(1, maxSeconds),
           silence,
@@ -280,6 +292,7 @@ export async function createDemuxedWindowedSource(
         window.samples.fill(0);
       },
       releaseAll() {
+        probed.clear();
         input.dispose();
         reader.release();
       },

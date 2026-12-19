@@ -27,6 +27,8 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ### Changed
 
+- Show the first subtitles of a longer video sooner, starting where the user is watching.
+- Translate next to recognition, the cues at the playhead first, so that a slow or missing translator no longer delays the original subtitles.
 - Recognize speech on several processor threads, about twice as fast on the tested Apple M2.
 - Download the speech model two files at a time, show the received size, and continue a cancelled or dropped download where it stopped.
 - Offer generating and listening in one compact row, with details behind a help button, and show one short status line per job.

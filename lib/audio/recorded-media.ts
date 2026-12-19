@@ -28,7 +28,7 @@ export async function openRecordedMediaSource(
     | "pageOrigin"
     | "timelineOffsetMs"
   >,
-  options: ByteReaderOptions,
+  options: ByteReaderOptions & { readonly playheadMs?: number },
 ): Promise<{ source: WindowedAudioSource; fingerprint: string | null }> {
   const reader = await openAuthorizedByteReader(url, options);
   try {

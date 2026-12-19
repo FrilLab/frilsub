@@ -9,12 +9,17 @@ export interface RunnerStatus {
   readonly jobIds: readonly string[];
 }
 
+/** First version whose offscreen documents can receive a tab's sound. */
+const OFFSCREEN_SINCE = 116;
+
 /**
- * Chrome 116 added both tab sound for offscreen documents and `getContexts`, so
- * this tells the versions apart without reading the version number.
+ * Reads the version number because Chrome 115 already has both functions, but
+ * not the tab sound.
  */
 export function supportsOffscreen(): boolean {
+  const version = /Chrom(?:e|ium)\/(\d+)/.exec(navigator.userAgent)?.[1];
   return (
+    Number(version) >= OFFSCREEN_SINCE &&
     typeof chrome.offscreen?.createDocument === "function" &&
     typeof chrome.runtime.getContexts === "function"
   );
@@ -125,12 +130,15 @@ export function createRunnerLauncher() {
       const tab = await chrome.tabs.get(tabId).catch(() => undefined);
       return Boolean(tab?.active);
     },
-    /** Closes the runner tab, but never the last tab of a window. */
+    /**
+     * Closes the runner tab, which asked for it itself, but never the last tab
+     * of a window. Older versions hide its address, so it cannot be compared.
+     */
     async closeTab(): Promise<void> {
       if (tabId === null) return;
       const target = tabId;
       const tab = await chrome.tabs.get(target).catch(() => undefined);
-      if (tab?.url !== chrome.runtime.getURL(RUNNER_PATH)) return;
+      if (!tab) return;
       const siblings = await chrome.tabs
         .query({ windowId: tab.windowId })
         .catch(() => []);

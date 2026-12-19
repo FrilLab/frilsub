@@ -199,6 +199,92 @@ describe("translation of a running generation job", () => {
   });
 });
 
+describe("finishing a job whose translation lags behind", () => {
+  const hangingScope = (answers: number) => {
+    let calls = 0;
+    return {
+      document: {},
+      Translator: {
+        availability: async () => "available",
+        create: async () => ({
+          translate: (text: string) => {
+            calls += 1;
+            return calls <= answers
+              ? Promise.resolve(`ko:${text}`)
+              : new Promise<string>(() => undefined);
+          },
+          destroy: () => undefined,
+        }),
+      },
+    } as unknown as ChromeAIGlobalScope;
+  };
+
+  it("reports the missing cues when the translator stops answering", async () => {
+    const result = await runProgressiveWindowedSubtitleJob(makeSource(), {
+      mode: "generate-and-translate",
+      sourceLanguage: "en",
+      targetLanguage: "ko",
+      engine: makeEngine([]),
+      scope: hangingScope(1),
+      translationTimeoutMs: 20,
+    });
+    if (!result.ok) throw new Error("expected subtitles");
+    expect(result.track.plainText).toBe("cue 0\ncue 1\ncue 2\ncue 3");
+    expect(result.translationStage).toBe("partially_completed");
+    expect(result.failedTranslationCueIds).toHaveLength(3);
+    expect(result.isPartial).toBe(true);
+  });
+
+  it("stops promptly when cancelled while the translator hangs", async () => {
+    const controller = new AbortController();
+    const result = await runProgressiveWindowedSubtitleJob(makeSource(), {
+      mode: "generate-and-translate",
+      sourceLanguage: "en",
+      targetLanguage: "ko",
+      engine: makeEngine([]),
+      scope: hangingScope(0),
+      signal: controller.signal,
+      onSnapshot: (snapshot) => {
+        if (snapshot.completedOriginalCues === 2) controller.abort();
+      },
+    });
+    if (!result.ok) throw new Error("expected the recognized subtitles");
+    expect(result.cancelled).toBe(true);
+    expect(result.track.plainText).toBe("cue 0\ncue 1");
+  });
+
+  it("applies a target chosen after recognition has finished", async () => {
+    const transcribed: number[] = [];
+    let controls: ProgressiveJobControls | undefined;
+    let changed = false;
+    const result = await runProgressiveWindowedSubtitleJob(makeSource(), {
+      mode: "generate-and-translate",
+      sourceLanguage: "en",
+      targetLanguage: "ko",
+      engine: makeEngine(transcribed),
+      scope: makeScope(false).scope,
+      onControls: (value) => {
+        controls = value;
+      },
+      onSnapshot: (snapshot) => {
+        if (changed || !snapshot.recognitionDone) return;
+        changed = true;
+        controls?.setTranslationTarget("ja", false);
+      },
+    });
+    if (!result.ok || result.translatedTrack?.timing !== "timed") {
+      throw new Error("expected a timed translation");
+    }
+    expect(result.translatedTrack.cues.map((cue) => cue.text)).toEqual([
+      "ja:cue 0",
+      "ja:cue 1",
+      "ja:cue 2",
+      "ja:cue 3",
+    ]);
+    expect(transcribed).toEqual([0, 1, 2, 3]);
+  });
+});
+
 describe("choosing the spoken language as the target", () => {
   const stateWith = (kind: "generate-and-translate" | "translate") => ({
     ...createEmptyTabPanelState(1, 0, "https://example.test"),

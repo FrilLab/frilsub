@@ -25,10 +25,12 @@ Reading that stream would mean rebuilding the player's private requests, which t
 | Permissions | Optional `tabCapture` only, requested by the start button. `offscreen` is not needed: the existing background page holds the stream. |
 | Chrome version | The minimum stays 102. Tested in Chrome 159 only. |
 | Starting it | From the popup. Chrome allows capture only after the user opened FrilSub from the toolbar on that page. |
-| Consent | A separate "Listen to this tab" button with an explanation. It is never started as a fallback. |
-| While active | The popup says "Listening to this tab", the popup and the panel can stop it, and Chrome marks the tab itself. |
+| Consent | A separate "Listen to this tab" button. A line next to it says that the sound stays on the device and is not saved; a "?" button explains the rest. It is never started as a fallback. |
+| While active | The popup says "Listening" with the time heard so far, the popup and the panel can stop it, and Chrome marks the tab itself. |
 | Sound | Chrome mutes a captured tab, so FrilSub plays the sound back to the user. |
 | Privacy | One selected tab only. Sound stays in memory until it is recognized and is never saved or sent. Capture stops on stop, navigation, tab close, OFF, failure or revoked access. No fallback to microphone, screen or another tab. |
+| When it ends | When the video ends, when a looping video was heard in full, when the page stops reporting its player for 10 seconds, or when another video takes over. Capture stops at once; the sound already heard is still recognized and translated. |
+| Next video | After a video of up to 60 seconds that was not heard in full, a longer one is taken for the real video after an advert, and listening starts over with it. |
 | DRM and live | Refused before any sound is captured. |
 | Speed | Tied to playback: a 30-minute video takes 30 minutes, and unplayed parts have no subtitles. |
 | Muted video | Chrome captures what the player outputs, so a muted video gives nothing. FrilSub asks for the sound to be turned on. |

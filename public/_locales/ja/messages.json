@@ -267,7 +267,7 @@
     "message": "生成して翻訳"
   },
   "cachePartialNotice": {
-    "message": "字幕は途中まで生成されています。再開すると残りを生成します。"
+    "message": "途中まで生成された字幕です。"
   },
   "resumeRemaining": {
     "message": "残りを再開"
@@ -304,9 +304,6 @@
   },
   "editTimestamps": {
     "message": "タイムスタンプを編集"
-  },
-  "mediaReadyToGenerate": {
-    "message": "字幕は検出されませんでした。録画メディアから字幕を生成できます。"
   },
   "mediaSelectSource": {
     "message": "字幕を生成するメディアを選択してください："
@@ -374,12 +371,6 @@
   "retry": {
     "message": "再試行"
   },
-  "listenTitle": {
-    "message": "このタブの音声から字幕を作成できます。"
-  },
-  "listenBody": {
-    "message": "このプレーヤーはメディアファイルを提供していません。代わりに、動画の再生中にこのタブの音声を聞いて字幕を作成します。再生した部分だけが数秒遅れて作成されます。音声はこの端末内でのみ処理され、保存も送信もされません。動画に字幕がある場合は、プレーヤーで字幕をオフにしてからオンにする方が速く済みます。"
-  },
   "listenStart": {
     "message": "タブの音声を聞く"
   },
@@ -387,7 +378,7 @@
     "message": "続きを聞く"
   },
   "listeningToTab": {
-    "message": "タブの音声を聞いています"
+    "message": "聞き取り中"
   },
   "listenMuted": {
     "message": "動画がミュートされています。音を出すと字幕が作成されます。"
@@ -441,7 +432,7 @@
     "message": "音声から字幕を作成"
   },
   "candidatesUnchecked": {
-    "message": "上のファイルは字幕ではない場合があります。FrilSub がまず確認し、字幕でなければ音声を使います。"
+    "message": "上のファイルは字幕ではない場合があります。"
   },
   "subtitleStatus_chapters": {
     "message": "チャプター"
@@ -457,5 +448,35 @@
   },
   "mediaServerRefused": {
     "message": "サイトのサーバーがメディアファイルを提供しませんでした。"
+  },
+  "help": {
+    "message": "ヘルプ"
+  },
+  "candidatesHelp": {
+    "message": "まずファイルを確認し、字幕がなければ音声から作成します。"
+  },
+  "listenPrivacy": {
+    "message": "音声は端末内で処理し、保存しません。"
+  },
+  "listenHelp": {
+    "message": "このプレーヤーはメディアファイルを提供していないため、動画の再生中に音声を聞いて字幕を作成します。再生した部分だけが数秒遅れて作成されます。動画に字幕がある場合は、プレーヤーで字幕をオフにしてからオンにする方が速く済みます。"
+  },
+  "activityWaiting": {
+    "message": "音声を待っています"
+  },
+  "activityStarting": {
+    "message": "音声モデルを準備中"
+  },
+  "activityRecognizing": {
+    "message": "生成中"
+  },
+  "activityTranslationModel": {
+    "message": "翻訳モデルをダウンロード中"
+  },
+  "activityTranslating": {
+    "message": "翻訳中"
+  },
+  "activityFinishing": {
+    "message": "仕上げ中"
   }
 }

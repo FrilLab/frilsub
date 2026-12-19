@@ -120,7 +120,7 @@ describe("listening to a playing tab", () => {
     expect(window.samples[100]).toBeCloseTo(0.2);
     expect(window.sourceEndMs).toBe(2_000);
     expect(await source.live.next()).toBeNull();
-    expect(states).toEqual(["listening", "muted"]);
+    expect(states).toEqual(["listening", "muted", "ended"]);
   });
 
   it("waits for more speech on every language probe without using it up", async () => {
@@ -168,5 +168,60 @@ describe("listening to a playing tab", () => {
     source.finish();
     await spans();
     expect(source.live.isComplete()).toBe(true);
+  });
+
+  it("ends a looping video once all of it was heard", async () => {
+    const { source, play, spans, states } = makeSource(19_000);
+    source.setAnchor(anchor({ durationMs: 19_000, timeMs: 4_000 }));
+    source.setAnchor(anchor({ at: 15_000, durationMs: 19_000 }));
+    source.setAnchor(anchor({ at: 34_000, durationMs: 19_000 }));
+    play(0, 40_000);
+    // Never told that the video ended, yet no further audio is awaited.
+    const heard = await spans();
+    expect(heard.at(0)?.[0]).toBe(4_000);
+    expect(source.live.coveredMs()).toBeGreaterThanOrEqual(18_500);
+    expect(states.at(-1)).toBe("ended");
+  });
+
+  it("keeps waiting while a paused video still has unheard parts", () => {
+    const { source, play, states } = makeSource();
+    source.setAnchor(anchor());
+    source.setAnchor(anchor({ at: 9_000, timeMs: 9_000, playing: false }));
+    play(0, 10_000);
+    source.finishIfOver(600_000);
+    expect(states.at(-1)).toBe("waiting");
+  });
+
+  it.each([
+    ["the player ended", { timeMs: 60_000, playing: false, ended: true }, 500],
+    [
+      "it stopped just short of the end",
+      { timeMs: 59_700, playing: false },
+      1_000,
+    ],
+    ["the page stopped reporting", { timeMs: 30_000 }, 10_000],
+    ["its source was removed", { playing: false, durationMs: null }, 10_001],
+  ])("finishes when %s", (_case, over, afterMs) => {
+    const { source, states } = makeSource();
+    source.setAnchor(anchor());
+    source.setAnchor(anchor({ at: 1_000, ...over }));
+    source.finishIfOver(1_000 + afterMs - 100);
+    expect(states.at(-1)).not.toBe("ended");
+    source.finishIfOver(1_000 + afterMs);
+    expect(states.at(-1)).toBe("ended");
+  });
+
+  it("finishes at once when another video follows one heard in full", () => {
+    const { source, play, states } = makeSource(19_000);
+    source.setAnchor(anchor({ durationMs: 19_000 }));
+    play(0, 18_000);
+    expect(source.heardToEnd()).toBe(true);
+    source.setAnchor(anchor({ at: 18_500, durationMs: 12_000 }));
+    source.finishIfOver(18_600);
+    expect(states.at(-1)).toBe("ended");
+    // Late reports and audio of the next video change nothing.
+    source.setAnchor(anchor({ at: 19_000, durationMs: 19_000 }));
+    play(19_000, 30_000);
+    expect(states.filter((state) => state === "ended")).toHaveLength(1);
   });
 });

@@ -99,6 +99,11 @@ import {
   statusForParsedSubtitle,
 } from "../lib/video/audio-action";
 import {
+  hasMedia,
+  watchForReturningVideoInDocument,
+  withHiddenPlayers,
+} from "../lib/video/hidden-players";
+import {
   filterGeneratedTranscriptsForPlayer,
   filterSubtitlesForPlayer,
   resolveTabMediaCapability,
@@ -1169,6 +1174,7 @@ async function startGenerationForTab(
       playerId: job.playerId,
       frameId: player?.frameId ?? 0,
       mediaKey: player ? playerSourceKey(player) : "",
+      ...(player?.duration ? { playerDurationMs: player.duration * 1000 } : {}),
       resource: item,
       ...(observedUrls.length > 0 ? { observedUrls } : {}),
       sourceLanguage: params.sourceLanguage,
@@ -1209,12 +1215,61 @@ async function startGenerationForTab(
   return { ok: true, jobId, panelState: startingState };
 }
 
+/** Has the page tell when its video may be there again. */
+function watchForReturningVideo(tabId: number): void {
+  void chrome.scripting
+    .executeScript({
+      target: { tabId, allFrames: true },
+      func: watchForReturningVideoInDocument,
+    })
+    .catch(() => undefined);
+}
+
+const RETURN_CHECKS = 8;
+const RETURN_CHECK_INTERVAL_MS = 500;
+const tabsCheckedForReturn = new Set<number>();
+
+/** Remembers the video of a page that is in focus again, once it has loaded. */
+async function rememberReturnedVideo(tabId: number): Promise<void> {
+  if (tabsCheckedForReturn.has(tabId)) return;
+  tabsCheckedForReturn.add(tabId);
+  try {
+    const revision = revisionFor(tabId);
+    for (let check = 0; check < RETURN_CHECKS; check += 1) {
+      const origin = await authorizedOrigin(tabId);
+      if (!origin || revision !== revisionFor(tabId)) return;
+      const found = await findPageMedia(tabId, origin).catch(() => null);
+      if (!found?.focused) return;
+      if (found.players.some(hasMedia)) {
+        await serial(async () => {
+          const state = await getTabPanelState(tabId);
+          if (
+            revision === revisionFor(tabId) &&
+            (await authorizedOrigin(tabId)) === origin &&
+            // A running job holds on to the player it was started for.
+            !isActiveJobRunning(state?.activeJob ?? null)
+          ) {
+            await registerDiscoveredMediaForTab(tabId, origin, found);
+          }
+        });
+        return;
+      }
+      await new Promise((resolve) =>
+        setTimeout(resolve, RETURN_CHECK_INTERVAL_MS),
+      );
+    }
+  } finally {
+    tabsCheckedForReturn.delete(tabId);
+  }
+}
+
 async function registerDiscoveredMediaForTab(
   tabId: number,
   tabOrigin: string,
   discovered: Pick<
     DiscoveredPageMedia,
     | "documentId"
+    | "focused"
     | "players"
     | "trackElements"
     | "nativeTracks"
@@ -1222,8 +1277,15 @@ async function registerDiscoveredMediaForTab(
     | "resources"
   >,
 ): Promise<TabPanelState> {
-  const players = filterMeaningfulVideoPlayers(discovered.players);
   const existingPanel = await getOrCreatePanelState(tabId, tabOrigin);
+  const seen = withHiddenPlayers(existingPanel, discovered);
+  const players = filterMeaningfulVideoPlayers(seen.players);
+  if (
+    discovered.focused === false &&
+    (seen.hidden || !players.some(hasMedia))
+  ) {
+    watchForReturningVideo(tabId);
+  }
   const existingPlayerStillPresent =
     existingPanel.selectedPlayerId &&
     players.some((p) => p.id === existingPanel.selectedPlayerId);
@@ -3037,6 +3099,11 @@ async function handlePanelMessage(
   // Handle PANEL_REQUEST_TRANSLATE and PANEL_VIDEO_REPLACED outside a single
   // monolithic serial lock so subtitle network fetches and page discovery
   // executeScript calls never block other tabs, cancellations, or cleanup.
+  if (message.type === "PAGE_VIDEO_MAY_BE_BACK") {
+    await rememberReturnedVideo(tabId);
+    return { ok: true };
+  }
+
   if (message.type === "PANEL_REQUEST_TRANSLATE") {
     return handlePanelPrimaryAction(tabId, senderOrigin, senderFrameId);
   }
@@ -3283,6 +3350,7 @@ async function handle(
 
       await registerDiscoveredMediaForTab(message.tabId, tabOrigin, {
         documentId: message.documentId,
+        ...(message.focused === undefined ? {} : { focused: message.focused }),
         players: message.players as unknown as VideoPlayer[],
         trackElements: message.trackElements,
         nativeTracks: message.nativeTracks,

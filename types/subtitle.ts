@@ -120,6 +120,7 @@ export type ExtensionMessage =
       tabId: number;
       revision: number;
       documentId: string;
+      focused?: boolean;
       players: readonly Record<string, unknown>[];
       trackElements: readonly {
         playerId: string;
@@ -390,6 +391,7 @@ export type PanelRuntimeMessage =
   | { type: "PANEL_CANCEL_JOB" }
   | { type: "PANEL_CLOSED_BY_USER" }
   | { type: "PANEL_VIDEO_REPLACED" }
+  | { type: "PAGE_VIDEO_MAY_BE_BACK" }
   | {
       type: "PANEL_SET_POSITION";
       position: {

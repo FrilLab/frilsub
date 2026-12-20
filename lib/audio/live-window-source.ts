@@ -401,7 +401,9 @@ export function createLiveWindowSource(
       const over = !isThisMedia(last)
         ? source.heardToEnd() ||
           now - (otherMediaSince ?? now) >
-            (last.durationMs === null ? LOST_PLAYER_MS : MAX_OTHER_MEDIA_MS)
+            (last.durationMs === null && !last.away
+              ? LOST_PLAYER_MS
+              : MAX_OTHER_MEDIA_MS)
         : last.ended
           ? idleMs >= END_SETTLE_MS
           : last.playing

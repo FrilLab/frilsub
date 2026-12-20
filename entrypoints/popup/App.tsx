@@ -666,6 +666,9 @@ export default function App() {
             tabId: id,
             revision: rev,
             documentId: discovered.documentId,
+            ...(discovered.focused === undefined
+              ? {}
+              : { focused: discovered.focused }),
             players: discovered.players,
             trackElements: discovered.trackElements,
             nativeTracks: discovered.nativeTracks,
@@ -999,9 +1002,6 @@ export default function App() {
       if (!granted) throw new Error("permissionDenied");
 
       const discovered = await findPageMedia(tabId, state.origin);
-      const foundPlayers = filterMeaningfulVideoPlayers(
-        discovered ? discovered.players : [],
-      );
       let latestState: DetectionState | null = null;
       if (discovered) {
         const reg = (await chrome.runtime
@@ -1010,6 +1010,9 @@ export default function App() {
             tabId,
             revision: tabRevisionRef.current,
             documentId: discovered.documentId,
+            ...(discovered.focused === undefined
+              ? {}
+              : { focused: discovered.focused }),
             players: discovered.players,
             trackElements: discovered.trackElements,
             nativeTracks: discovered.nativeTracks,
@@ -1025,6 +1028,10 @@ export default function App() {
           setGeneratedRecords(reg.generatedTranscripts ?? []);
         }
       }
+      // The service worker also knows a player the page hides for now.
+      const foundPlayers = filterMeaningfulVideoPlayers(
+        latestState?.panelState?.players ?? discovered?.players ?? [],
+      );
 
       const chosen =
         foundPlayers.find((p) => p.id === playerId) ??

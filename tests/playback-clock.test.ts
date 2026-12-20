@@ -8,10 +8,13 @@ import {
 
 const sent: PlaybackAnchorMessage[] = [];
 let media: HTMLMediaElement;
+let focused = true;
 
 beforeEach(() => {
   vi.useFakeTimers({ now: 1_000_000 });
   sent.length = 0;
+  focused = true;
+  vi.stubGlobal("document", { hasFocus: () => focused });
   vi.stubGlobal("HTMLMediaElement", { HAVE_FUTURE_DATA: 3 });
   vi.stubGlobal("chrome", {
     runtime: {
@@ -76,6 +79,14 @@ describe("reports of the player's position", () => {
     reportPlaybackInDocument("p", "new", false);
     seek(50);
     expect(sent).toHaveLength(count);
+  });
+
+  it("tells when the page is not in focus", () => {
+    reportPlaybackInDocument("p", "job", true);
+    expect(sent.at(-1)?.anchor.away).toBeUndefined();
+    focused = false;
+    media.dispatchEvent(new Event("pause"));
+    expect(sent.at(-1)?.anchor.away).toBe(true);
   });
 
   it("follows playback between reports, but not for long", () => {

@@ -20,6 +20,8 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
         validRevision(message.revision) &&
         typeof message.documentId === "string" &&
         message.documentId.length <= 128 &&
+        (message.focused === undefined ||
+          typeof message.focused === "boolean") &&
         Array.isArray(message.players) &&
         Array.isArray(message.trackElements) &&
         Array.isArray(message.nativeTracks) &&
@@ -244,6 +246,7 @@ export function isPanelRuntimeMessage(
     case "PANEL_CANCEL_JOB":
     case "PANEL_CLOSED_BY_USER":
     case "PANEL_VIDEO_REPLACED":
+    case "PAGE_VIDEO_MAY_BE_BACK":
       return true;
     case "PANEL_SET_POSITION": {
       const pos = message.position as Record<string, unknown> | undefined;

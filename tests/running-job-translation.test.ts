@@ -285,6 +285,156 @@ describe("finishing a job whose translation lags behind", () => {
   });
 });
 
+describe("recognition next to a slow translator", () => {
+  it("recognizes everything while the translator is still starting", async () => {
+    const transcribed: number[] = [];
+    let open: () => void = () => undefined;
+    const scope = {
+      document: {},
+      Translator: {
+        availability: async () => "available",
+        create: () =>
+          new Promise((resolve) => {
+            open = () =>
+              resolve({
+                translate: async (text: string) => `ko:${text}`,
+                destroy: () => undefined,
+              });
+          }),
+      },
+    } as unknown as ChromeAIGlobalScope;
+    const result = await runProgressiveWindowedSubtitleJob(makeSource(), {
+      mode: "generate-and-translate",
+      sourceLanguage: "en",
+      targetLanguage: "ko",
+      engine: makeEngine(transcribed),
+      scope,
+      onSnapshot: (snapshot) => {
+        // The translator appears only after the last cue was recognized.
+        if (snapshot.recognitionDone) open();
+      },
+    });
+    if (!result.ok) throw new Error("expected subtitles");
+    expect(transcribed).toEqual([0, 1, 2, 3]);
+    expect(result.translationStage).toBe("completed");
+    expect(result.translatedTrack?.plainText).toBe(
+      "ko:cue 0\nko:cue 1\nko:cue 2\nko:cue 3",
+    );
+  });
+
+  it("translates the cues next to the playhead first", async () => {
+    const order: string[] = [];
+    let playheadMs = 0;
+    let controls: ProgressiveJobControls | undefined;
+    const scope = {
+      document: {},
+      Translator: {
+        availability: async () => "available",
+        create: async () => ({
+          translate: async (text: string) => {
+            order.push(text);
+            return `ko:${text}`;
+          },
+          destroy: () => undefined,
+        }),
+      },
+    } as unknown as ChromeAIGlobalScope;
+    await runProgressiveWindowedSubtitleJob(makeSource(), {
+      mode: "generate-and-translate",
+      sourceLanguage: "en",
+      targetLanguage: "ko",
+      engine: makeEngine([]),
+      scope,
+      getPriorityStartMs: () => playheadMs,
+      onControls: (value) => {
+        controls = value;
+      },
+      onSnapshot: (snapshot) => {
+        if (!snapshot.recognitionDone || playheadMs > 0) return;
+        playheadMs = 20_000;
+        order.length = 0;
+        controls?.setTranslationTarget("ja", false);
+      },
+    });
+    expect(order).toEqual(["cue 2", "cue 3", "cue 0", "cue 1"]);
+  });
+});
+
+describe("reading ahead", () => {
+  it("reads the next window while the current one is recognized", async () => {
+    const events: string[] = [];
+    const engine = makeEngine([]);
+    const prepare = engine.prepare;
+    await runProgressiveWindowedSubtitleJob(
+      makeSource((index) => events.push(`read ${index}`)),
+      {
+        mode: "generate-only",
+        sourceLanguage: "en",
+        engine: {
+          ...engine,
+          prepare: async (options) => {
+            const prepared = await prepare(options);
+            if (!prepared.ok) return prepared;
+            const { session } = prepared;
+            return {
+              ok: true,
+              session: {
+                ...session,
+                transcribeChunk: async (chunk, chunkOptions) => {
+                  const output = await session.transcribeChunk(
+                    chunk,
+                    chunkOptions,
+                  );
+                  events.push(`recognized ${chunk.chunkIndex}`);
+                  return output;
+                },
+              },
+            };
+          },
+        },
+      },
+    );
+    expect(events).toEqual([
+      "read 0",
+      "read 1",
+      "recognized 0",
+      "read 2",
+      "recognized 1",
+      "read 3",
+      "recognized 2",
+      "recognized 3",
+    ]);
+  });
+
+  it("drops what it read ahead when the user seeks", async () => {
+    const released: number[] = [];
+    const transcribed: number[] = [];
+    let playheadMs = 0;
+    const source = makeSource();
+    const result = await runProgressiveWindowedSubtitleJob(
+      {
+        ...source,
+        releaseWindow: (window) => {
+          released.push(window.index);
+        },
+      },
+      {
+        mode: "generate-only",
+        sourceLanguage: "en",
+        engine: makeEngine(transcribed),
+        getPriorityStartMs: () => playheadMs,
+        onSnapshot: (snapshot) => {
+          if (snapshot.completedOriginalCues === 1) playheadMs = 30_000;
+        },
+      },
+    );
+    expect(result.ok).toBe(true);
+    expect(transcribed).toEqual([0, 3, 1, 2]);
+    // Window 1 was read twice: ahead of time, and again when it was due.
+    expect(released.filter((index) => index === 1)).toHaveLength(2);
+  });
+});
+
 describe("choosing the spoken language as the target", () => {
   const stateWith = (kind: "generate-and-translate" | "translate") => ({
     ...createEmptyTabPanelState(1, 0, "https://example.test"),

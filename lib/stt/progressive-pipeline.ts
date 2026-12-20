@@ -47,7 +47,6 @@ import {
 } from "./languages";
 import { trimOverlappingBoundaryDuplicate } from "./pipeline";
 
-export type ProgressiveExecutionStrategy = "auto" | "pipelined" | "sequential";
 export type ProgressiveJobMode = "generate-only" | "generate-and-translate";
 export type ProgressiveJobPhase =
   | "preparing"
@@ -82,7 +81,6 @@ export interface ProgressiveJobSnapshot {
   readonly jobId: string;
   readonly phase: ProgressiveJobPhase;
   readonly mode: ProgressiveJobMode;
-  readonly strategyUsed: "pipelined" | "sequential";
   readonly totalDurationMs: number;
   readonly timelineOffsetMs: number;
   readonly generatedThroughMs: number;
@@ -144,9 +142,6 @@ export interface ProgressiveSubtitleJobOptions {
   readonly engine?: LocalSttEngine;
   readonly chunking?: ChunkingOptions;
   readonly skipSilenceChunks?: boolean;
-  readonly executionStrategy?: ProgressiveExecutionStrategy;
-  /** Bounded queue limit for backpressure between STT and translation. Defaults to 2. */
-  readonly maxQueuedBatches?: number;
   /** Optional explicit download consent guard for translation legs. Defaults to true. */
   readonly allowTranslationDownload?: boolean;
   /** Optional playback timestamp (ms) to prioritize upcoming chunks before earlier audio. */
@@ -172,7 +167,6 @@ export interface ProgressiveSubtitleJobOptions {
   ) => void;
   readonly onSnapshot?: (snapshot: ProgressiveJobSnapshot) => void;
   readonly now?: () => number;
-  readonly deviceMemoryGb?: number;
   /** Longest wait for one translated cue. Defaults to 10s. */
   readonly translationTimeoutMs?: number;
 }
@@ -253,27 +247,8 @@ export function createStableCueId(
     : base;
 }
 
-export function selectProgressiveStrategy(params: {
-  readonly requested: ProgressiveExecutionStrategy;
-  readonly engineId: string;
-  readonly deviceMemoryGb?: number | undefined;
-}): "pipelined" | "sequential" {
-  if (params.requested === "sequential") return "sequential";
-  if (params.requested === "pipelined") return "pipelined";
-  const isWasmCpu = params.engineId.endsWith(":wasm");
-  if (isWasmCpu) return "sequential";
-  const navMem =
-    params.deviceMemoryGb ??
-    (typeof navigator !== "undefined"
-      ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
-      : undefined);
-  if (typeof navMem === "number" && Number.isFinite(navMem) && navMem <= 4) {
-    return "sequential";
-  }
-  return "pipelined";
-}
-
-const BACKLOG_BATCH_SIZE = 6;
+/** Cues translated between two progress reports. */
+const TRANSLATION_BATCH_SIZE = 6;
 /** Stops a job whose media has become unreachable, keeping finished cues. */
 const MAX_CONSECUTIVE_READ_FAILURES = 3;
 /** One cue takes well under a second, so this means the translator hangs. */
@@ -323,23 +298,6 @@ async function withStallLimit<T>(
     clearTimeout(timer);
     parent?.removeEventListener("abort", abort);
   }
-}
-
-function isUnderHeapPressure(): boolean {
-  const perf = globalThis.performance as Performance & {
-    memory?: { usedJSHeapSize?: number; jsHeapSizeLimit?: number };
-  };
-  const used = perf?.memory?.usedJSHeapSize;
-  const limit = perf?.memory?.jsHeapSizeLimit;
-  if (
-    typeof used === "number" &&
-    typeof limit === "number" &&
-    limit > 0 &&
-    used / limit >= 0.8
-  ) {
-    return true;
-  }
-  return false;
 }
 
 function zeroChunkBuffers(chunks: readonly AudioChunkWindow[]): void {
@@ -428,7 +386,6 @@ export async function runProgressiveSubtitleJob(
   const now = options.now ?? (() => performance.now());
   const startTime = now();
   const jobId = options.jobId ?? `prog:${audio.id}:${Date.now()}`;
-  const maxQueuedBatches = Math.max(1, options.maxQueuedBatches ?? 2);
 
   if (options.signal?.aborted) {
     return {
@@ -550,11 +507,6 @@ export async function runProgressiveSubtitleJob(
   }
 
   const session = prepared.session;
-  let strategyUsed = selectProgressiveStrategy({
-    requested: options.executionStrategy ?? "auto",
-    engineId: session.engineId,
-    deviceMemoryGb: options.deviceMemoryGb,
-  });
 
   let outputLanguage = manualLanguage ?? "";
   let languageDetection: LocalSttLanguageDetectionResult | undefined;
@@ -850,7 +802,6 @@ export async function runProgressiveSubtitleJob(
       jobId,
       phase,
       mode: options.mode,
-      strategyUsed,
       totalDurationMs: windowedSource
         ? windowedSource.meta.durationMs
         : audio.durationMs,
@@ -902,22 +853,6 @@ export async function runProgressiveSubtitleJob(
 
   const emitSnapshot = (phase: ProgressiveJobPhase) => {
     options.onSnapshot?.(makeSnapshot(phase));
-  };
-
-  // Bounded producer-consumer translation queue
-  const translationQueue: FinalizedUnit[][] = [];
-  let wakeConsumer: (() => void) | null = null;
-  let wakeProducer: (() => void) | null = null;
-
-  const notifyConsumer = () => {
-    const fn = wakeConsumer;
-    wakeConsumer = null;
-    fn?.();
-  };
-  const notifyProducer = () => {
-    const fn = wakeProducer;
-    wakeProducer = null;
-    fn?.();
   };
 
   // Bumped when the target language changes so late results are discarded.
@@ -973,10 +908,7 @@ export async function runProgressiveSubtitleJob(
         );
       } catch (error) {
         if (epoch !== translationEpoch) return;
-        const isAbort =
-          signal.aborted ||
-          (error instanceof DOMException && error.name === "AbortError");
-        if (isAbort) {
+        if (signal.aborted) {
           cancelled = true;
           return;
         }
@@ -990,87 +922,52 @@ export async function runProgressiveSubtitleJob(
             translationErrorCode = "translation_stalled";
           }
         }
-        // Safe sequential fallback on repeated/pressure errors.
-        if (strategyUsed === "pipelined" && isUnderHeapPressure()) {
-          strategyUsed = "sequential";
-        }
       }
     }
     emitSnapshot("processing");
   };
 
-  let consumerPromise: Promise<void> | null = null;
-  const startTranslationConsumer = () => {
-    if (!routeTranslator || consumerPromise) return;
-    consumerPromise = (async () => {
-      while (true) {
-        if (options.signal?.aborted) {
-          cancelled = true;
-          break;
-        }
-        const nextBatch = translationQueue.shift();
-        if (nextBatch) {
-          notifyProducer();
-          await translateUnitBatch(nextBatch);
-          continue;
-        }
-        if (sttDone) break;
-        await new Promise<void>((resolve) => {
-          wakeConsumer = resolve;
-        });
-      }
-      // A later change of language can start it again.
-      consumerPromise = null;
-    })();
-  };
-
-  const enqueueForTranslation = async (batch: readonly FinalizedUnit[]) => {
-    if (!translationEnabled || !routeTranslator || batch.length === 0) return;
-    if (isUnderHeapPressure() && strategyUsed === "pipelined") {
-      strategyUsed = "sequential";
-    }
-    if (strategyUsed === "sequential") {
-      // Drain any previously queued batches first, then translate inline.
-      while (translationQueue.length > 0 && !options.signal?.aborted) {
-        const pending = translationQueue.shift();
-        if (pending) await translateUnitBatch(pending);
-      }
-      await translateUnitBatch(batch);
-      return;
-    }
-
-    startTranslationConsumer();
-    while (
-      translationQueue.length >= maxQueuedBatches &&
-      !options.signal?.aborted
-    ) {
-      await new Promise<void>((resolve) => {
-        wakeProducer = resolve;
-      });
-    }
-    if (options.signal?.aborted) {
-      cancelled = true;
-      return;
-    }
-    translationQueue.push([...batch]);
-    notifyConsumer();
-  };
-
-  /** Queues every recognized cue still lacking a translation, playhead first. */
-  const queueUntranslatedUnits = () => {
+  /** Recognized cues still without a translation, the ones to be seen next first. */
+  const nextUntranslated = (): FinalizedUnit[] => {
     const playheadMs =
       options.getPriorityStartMs?.() ?? options.priorityStartMs ?? 0;
-    const missing = finalizedUnits.filter((u) => !translatedById.has(u.id));
-    const ahead = missing.filter((u) => (u.endMs ?? 0) >= playheadMs);
-    const behind = missing.filter((u) => (u.endMs ?? 0) < playheadMs);
-    for (const units of [ahead, behind]) {
-      for (let i = 0; i < units.length; i += BACKLOG_BATCH_SIZE) {
-        translationQueue.push(units.slice(i, i + BACKLOG_BATCH_SIZE));
+    const failed = new Set(failedTranslationCueIds);
+    const missing = finalizedUnits.filter(
+      ({ id }) => !translatedById.has(id) && !failed.has(id),
+    );
+    const ahead = missing.filter((unit) => (unit.endMs ?? 0) >= playheadMs);
+    return (ahead.length > 0 ? ahead : missing)
+      .sort((a, b) => (a.startMs ?? 0) - (b.startMs ?? 0))
+      .slice(0, TRANSLATION_BATCH_SIZE);
+  };
+
+  const canTranslate = () =>
+    routeTranslator !== null &&
+    translationEnabled &&
+    !translationStalled &&
+    !cancelled &&
+    !options.signal?.aborted;
+
+  let consumerPromise: Promise<void> | null = null;
+  /**
+   * Translates whatever is missing, next to recognition and never in its way.
+   * Does nothing without a cue to translate, without a translator, or while
+   * it is already at work.
+   */
+  const wakeTranslation = () => {
+    if (consumerPromise || !canTranslate()) return;
+    if (nextUntranslated().length === 0) return;
+    consumerPromise = (async () => {
+      while (canTranslate()) {
+        const batch = nextUntranslated();
+        if (batch.length === 0) break;
+        await translateUnitBatch(batch);
       }
-    }
-    if (translationQueue.length === 0) return;
-    startTranslationConsumer();
-    notifyConsumer();
+    })().finally(() => {
+      consumerPromise = null;
+      // A cue may have arrived after the last look.
+      wakeTranslation();
+    });
   };
 
   const prepareTranslation = async (
@@ -1138,7 +1035,7 @@ export async function runProgressiveSubtitleJob(
               routeTranslator = prepTr.translator;
               routeKind = prepTr.translator.routeKind;
               translationStage = "processing";
-              queueUntranslatedUnits();
+              wakeTranslation();
             } else if (prepTr.cancelled || options.signal?.aborted) {
               cancelled = true;
               translationStage = "cancelled";
@@ -1166,15 +1063,13 @@ export async function runProgressiveSubtitleJob(
     }
   };
 
-  let pendingRetarget: Promise<void> | null = null;
+  let pendingPreparation: Promise<void> | null = null;
   options.onControls?.({
     setTranslationTarget(targetLanguage, allowDownload) {
       translationEpoch += 1;
       routeTranslator?.destroy();
       routeTranslator = null;
       routeKind = undefined;
-      translationQueue.length = 0;
-      notifyProducer();
       translatedById.clear();
       intermediateEnglishById.clear();
       pendingTranslatedDeltas = [];
@@ -1204,7 +1099,7 @@ export async function runProgressiveSubtitleJob(
           translationStage = "failed";
         })
         .then(() => emitSnapshot("processing"));
-      pendingRetarget = run;
+      pendingPreparation = run;
     },
   });
 
@@ -1213,7 +1108,7 @@ export async function runProgressiveSubtitleJob(
   let heldBoundary: NormalizedSegment[] = [];
   let lastFinalizedSegment: NormalizedSegment | null = null;
 
-  const commitSegments = async (segments: readonly NormalizedSegment[]) => {
+  const commitSegments = (segments: readonly NormalizedSegment[]) => {
     const newlyFinalized: FinalizedUnit[] = [];
     for (const seg of segments) {
       const overlapped =
@@ -1264,17 +1159,17 @@ export async function runProgressiveSubtitleJob(
 
     if (newlyFinalized.length > 0) {
       emitSnapshot("processing");
-      await enqueueForTranslation(newlyFinalized);
+      wakeTranslation();
     }
   };
 
   const onAbort = () => {
     cancelled = true;
-    notifyConsumer();
-    notifyProducer();
+    wakeTranslation();
   };
   options.signal?.addEventListener("abort", onAbort, { once: true });
 
+  let releasePrefetched: (() => Promise<void>) | null = null;
   try {
     emitSnapshot("preparing");
 
@@ -1388,35 +1283,32 @@ export async function runProgressiveSubtitleJob(
       outputLanguage = languageDetection.language;
     }
 
-    if (
-      translationEnabled &&
-      outputLanguage &&
-      options.resolveTargetLanguage &&
-      !targetChosenByUser
-    ) {
-      const resolvedTarget =
-        await options.resolveTargetLanguage(outputLanguage);
-      if (options.signal?.aborted) {
-        return {
-          ok: false,
-          status: "cancelled",
-          errorCode: "stt_cancelled",
-          message: "Progressive subtitle job was cancelled.",
-          elapsedMs: Math.max(0, now() - startTime),
-        };
-      }
-      normalizedTarget =
-        normalizeTranslationLanguageTag(resolvedTarget) ?? resolvedTarget;
-    }
-
+    // Recognition does not wait for the translator, and a translator that
+    // cannot start must not cost the user the original cues.
     translationPrepared = true;
-    // A translator that cannot start must not cost the user the original cues.
-    await timed("translator-init", () =>
-      prepareTranslation(options.allowTranslationDownload),
-    ).catch(() => {
-      translationEnabled = false;
-      translationStage = "failed";
-    });
+    const firstEpoch = translationEpoch;
+    pendingPreparation = timed("translator-init", async () => {
+      if (
+        translationEnabled &&
+        options.resolveTargetLanguage &&
+        !targetChosenByUser
+      ) {
+        const resolved = await options.resolveTargetLanguage(outputLanguage);
+        // The user chose another language meanwhile.
+        if (firstEpoch !== translationEpoch) return;
+        normalizedTarget =
+          normalizeTranslationLanguageTag(resolved) ?? resolved;
+      }
+      await prepareTranslation(options.allowTranslationDownload);
+    })
+      .catch(() => {
+        if (firstEpoch !== translationEpoch) return;
+        translationEnabled = false;
+        translationStage = "failed";
+      })
+      .then(() => {
+        if (firstEpoch === translationEpoch) emitSnapshot("processing");
+      });
 
     emitSnapshot("processing");
 
@@ -1487,6 +1379,31 @@ export async function runProgressiveSubtitleJob(
 
     let previousChunkOrderIdx: number | null = null;
     let consecutiveReadFailures = 0;
+    /** Reads the next window while the current one is being recognized. */
+    let prefetched: {
+      readonly index: number;
+      readonly window: Promise<DecodedAudioWindow>;
+    } | null = null;
+    const discardPrefetched = async () => {
+      const unused = prefetched;
+      prefetched = null;
+      const window = await unused?.window.catch(() => null);
+      if (window) windowedSource?.releaseWindow(window);
+    };
+    const readWindow = async (
+      source: WindowedAudioSource,
+      index: number,
+    ): Promise<DecodedAudioWindow> => {
+      if (prefetched?.index === index) {
+        const { window } = prefetched;
+        prefetched = null;
+        return window;
+      }
+      // After a seek another window is due; never read two at once.
+      await discardPrefetched();
+      return source.decodeWindow(index);
+    };
+    releasePrefetched = discardPrefetched;
     while (true) {
       if (options.signal?.aborted) {
         cancelled = true;
@@ -1505,7 +1422,7 @@ export async function runProgressiveSubtitleJob(
         if (heldBoundary.length > 0 && !options.signal?.aborted) {
           const toFlush = heldBoundary;
           heldBoundary = [];
-          await commitSegments(toFlush);
+          commitSegments(toFlush);
         }
         lastFinalizedSegment = null;
       }
@@ -1524,7 +1441,7 @@ export async function runProgressiveSubtitleJob(
       if (windowedSource) {
         try {
           decodedWin = await timed("decode-window", () =>
-            windowedSource.decodeWindow(i),
+            readWindow(windowedSource, i),
           );
           consecutiveReadFailures = 0;
         } catch (error) {
@@ -1596,7 +1513,7 @@ export async function runProgressiveSubtitleJob(
         if (heldBoundary.length > 0) {
           const toFlush = heldBoundary;
           heldBoundary = [];
-          await commitSegments(toFlush);
+          commitSegments(toFlush);
         }
         skippedSilenceChunks += 1;
         scheduler.markCompleted(i);
@@ -1612,6 +1529,18 @@ export async function runProgressiveSubtitleJob(
       }
 
       spokenChunks += 1;
+
+      if (windowedSource && !live) {
+        const index = scheduler.nextWindowIndex(
+          options.getPriorityStartMs?.() ?? options.priorityStartMs,
+        );
+        if (index !== null) {
+          const window = windowedSource.decodeWindow(index);
+          // A failure counts when, and only if, this window is needed.
+          window.catch(() => undefined);
+          prefetched = { index, window };
+        }
+      }
 
       try {
         const output = await session.transcribeChunk(
@@ -1701,7 +1630,7 @@ export async function runProgressiveSubtitleJob(
           }
         }
 
-        await commitSegments(readyNow);
+        commitSegments(readyNow);
         scheduler.markCompleted(i);
         if (!completedChunkIndexSet.has(chunkIndex)) {
           completedChunkIndexSet.add(chunkIndex);
@@ -1726,7 +1655,7 @@ export async function runProgressiveSubtitleJob(
         if (heldBoundary.length > 0) {
           const toFlush = heldBoundary;
           heldBoundary = [];
-          await commitSegments(toFlush);
+          commitSegments(toFlush);
         }
         scheduler.markFailed(i);
         failedSttChunkIndices.push(chunkIndex);
@@ -1751,7 +1680,7 @@ export async function runProgressiveSubtitleJob(
     if (heldBoundary.length > 0 && !options.signal?.aborted) {
       const remaining = heldBoundary;
       heldBoundary = [];
-      await commitSegments(remaining);
+      commitSegments(remaining);
     } else if (heldBoundary.length > 0) {
       // On cancellation, preserve already-recognized boundary segments from
       // completed chunks even if no earlier non-boundary cue was finalized yet.
@@ -1784,13 +1713,13 @@ export async function runProgressiveSubtitleJob(
     if (!cancelled) emitSnapshot("processing");
     // The language may change again while the last translations finish.
     while (!cancelled) {
-      const preparing: Promise<void> | null = pendingRetarget;
+      const preparing: Promise<void> | null = pendingPreparation;
       if (preparing) await preparing;
-      if (preparing !== pendingRetarget) continue;
-      notifyConsumer();
+      if (preparing !== pendingPreparation) continue;
+      wakeTranslation();
       const translating: Promise<void> | null = consumerPromise;
       if (translating) await translating;
-      if (preparing === pendingRetarget && translating === consumerPromise) {
+      if (preparing === pendingPreparation && translating === consumerPromise) {
         break;
       }
     }
@@ -1806,12 +1735,13 @@ export async function runProgressiveSubtitleJob(
     }
   } finally {
     sttDone = true;
-    notifyConsumer();
-    notifyProducer();
+    // A translator that becomes ready from here on is closed by its own step.
+    translationEpoch += 1;
     options.signal?.removeEventListener("abort", onAbort);
     zeroChunkBuffers(chunks);
+    const prefetchReleased = releasePrefetched?.();
     windowedSource?.releaseAll();
-    await safeDestroyStt(session);
+    await Promise.all([safeDestroyStt(session), prefetchReleased]);
     (routeTranslator as ReusableRouteTranslator | null)?.destroy();
   }
 
@@ -1847,6 +1777,10 @@ export async function runProgressiveSubtitleJob(
 
   // Finalize truthful translationStage: never report completed translation if
   // download consent was required, route was unsupported/failed, or cues failed.
+  const unfinished: ProgressiveTranslationStage = translationStage;
+  if (cancelled && ["preparing", "downloading"].includes(unfinished)) {
+    translationStage = "cancelled";
+  }
   if ((translationStage as ProgressiveTranslationStage) === "processing") {
     if (cancelled) {
       translationStage =

@@ -4,7 +4,6 @@ import {
   createStableCueId,
   type ProgressiveJobSnapshot,
   runProgressiveSubtitleJob,
-  selectProgressiveStrategy,
 } from "../lib/stt/progressive-pipeline";
 import { createSyntheticToneFixture } from "../lib/stt-poc/audio";
 import type { ExtractedAudioSource } from "../types/audio";
@@ -39,32 +38,10 @@ function makeLongAudio(durationSec = 10): ExtractedAudioSource {
 }
 
 describe("Progressive subtitle generation and translation pipeline (#109)", () => {
-  it("generates deterministic source-time cue IDs and picks safe sequential fallback on WASM or low-memory devices", () => {
+  it("generates deterministic source-time cue IDs", () => {
     expect(createStableCueId(1000, 2500, 0)).toBe("cue-1000-2500");
     expect(createStableCueId(1000, 2500, 1)).toBe("cue-1000-2500-1");
     expect(createStableCueId(null, null, 2)).toBe("cue-untimed-2");
-
-    expect(
-      selectProgressiveStrategy({
-        requested: "auto",
-        engineId: "whisper-base-q8:wasm",
-        deviceMemoryGb: 8,
-      }),
-    ).toBe("sequential");
-    expect(
-      selectProgressiveStrategy({
-        requested: "auto",
-        engineId: "whisper-base-q8:webgpu",
-        deviceMemoryGb: 4,
-      }),
-    ).toBe("sequential");
-    expect(
-      selectProgressiveStrategy({
-        requested: "auto",
-        engineId: "whisper-base-q8:webgpu",
-        deviceMemoryGb: 8,
-      }),
-    ).toBe("pipelined");
   });
 
   it("emits finalized original and translated cues before full job completion using a single reused translator session", async () => {
@@ -128,7 +105,6 @@ describe("Progressive subtitle generation and translation pipeline (#109)", () =
       targetLanguage: "ko",
       engine,
       scope,
-      deviceMemoryGb: 8,
       chunking: { targetChunkMs: 3_500, maxChunkMs: 4_000, overlapMs: 500 },
       onSnapshot: (snap) => snapshots.push(snap),
     });
@@ -224,7 +200,6 @@ describe("Progressive subtitle generation and translation pipeline (#109)", () =
       },
       engine,
       scope,
-      executionStrategy: "sequential",
       chunking: { targetChunkMs: 3_000, maxChunkMs: 4_000, overlapMs: 0 },
     });
 
@@ -316,7 +291,7 @@ describe("Progressive subtitle generation and translation pipeline (#109)", () =
     expect(afterChunk0?.originalTrack?.plainText).toBe("First safe");
   });
 
-  it("enforces bounded translation queue backpressure and skips already completed chunks on resume", async () => {
+  it("translates one cue at a time and skips already completed chunks on resume", async () => {
     let activeTranslates = 0;
     let maxConcurrentTranslates = 0;
     const scope: ChromeAIGlobalScope = {
@@ -376,8 +351,6 @@ describe("Progressive subtitle generation and translation pipeline (#109)", () =
       targetLanguage: "ko",
       engine,
       scope,
-      executionStrategy: "pipelined",
-      maxQueuedBatches: 1,
       skipChunkIndices: new Set([0]),
       initialCues: [
         {
@@ -404,6 +377,10 @@ describe("Progressive subtitle generation and translation pipeline (#109)", () =
 
   it("preserves already finalized partial output cleanly when cancelled mid-job", async () => {
     const controller = new AbortController();
+    let firstTranslated: () => void = () => undefined;
+    const translated = new Promise<void>((resolve) => {
+      firstTranslated = resolve;
+    });
     const destroyStt = vi.fn();
     const destroyTr = vi.fn();
 
@@ -432,6 +409,8 @@ describe("Progressive subtitle generation and translation pipeline (#109)", () =
           timingProvenance: "accurate",
           transcribeChunk: async (input) => {
             if (input.chunkIndex === 1) {
+              // Translation goes on while this piece is being recognized.
+              await translated;
               controller.abort();
               throw new DOMException("Aborted", "AbortError");
             }
@@ -454,6 +433,9 @@ describe("Progressive subtitle generation and translation pipeline (#109)", () =
       engine,
       scope,
       signal: controller.signal,
+      onSnapshot: (snapshot) => {
+        if (snapshot.completedTranslatedCues === 1) firstTranslated();
+      },
       chunking: { targetChunkMs: 3_500, maxChunkMs: 4_000, overlapMs: 500 },
     });
 
@@ -461,7 +443,6 @@ describe("Progressive subtitle generation and translation pipeline (#109)", () =
     if (!result.ok) return;
     expect(result.cancelled).toBe(true);
     expect(result.isPartial).toBe(true);
-    expect(result.snapshot.strategyUsed).toBe("sequential");
     expect(result.track.plainText).toBe("First line");
     expect(result.translatedTrack?.plainText).toBe("KO:First line");
     expect(destroyStt).toHaveBeenCalledTimes(1);

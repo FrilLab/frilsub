@@ -7,6 +7,10 @@ import { computeRms, DEFAULT_CHUNKING_OPTIONS } from "../stt-poc/audio";
 
 /** Configurable internal defaults for bounded progressive window decoding. */
 export const DEFAULT_WINDOW_DURATION_MS = 25_000;
+/** The first window where the user watches is short, so its cues come sooner. */
+export const FIRST_WINDOW_DURATION_MS = 8_000;
+/** Nearer to the beginning than this, the layout just starts at zero. */
+const MIN_LAYOUT_START_MS = 5_000;
 export const DEFAULT_LOOKAHEAD_MS = 90_000;
 export const DEFAULT_MAX_PENDING_WINDOWS = 2;
 export const DEFAULT_WINDOW_OVERLAP_MS = 500;
@@ -120,6 +124,62 @@ export async function readSpokenProbeSamples(
   return probe.subarray(0, written);
 }
 
+/** Hands windows decoded for language detection on to recognition. */
+export function keepProbedWindows(
+  decode: (index: number) => Promise<DecodedAudioWindow>,
+  limit = 2,
+) {
+  const kept = new Map<number, DecodedAudioWindow>();
+  return {
+    async decode(index: number): Promise<DecodedAudioWindow> {
+      const window = kept.get(index);
+      kept.delete(index);
+      return window ?? decode(index);
+    },
+    keep(window: DecodedAudioWindow): void {
+      if (kept.size < limit) kept.set(window.index, window);
+      else window.samples.fill(0);
+    },
+    clear(): void {
+      for (const window of kept.values()) window.samples.fill(0);
+      kept.clear();
+    },
+  };
+}
+
+/**
+ * End of the window that begins at `startMs`, for a layout in which a short
+ * window begins at `firstMs` and no window crosses that point.
+ */
+export function windowEndMs(
+  startMs: number,
+  firstMs: number | undefined,
+  durationMs: number,
+  windowDurationMs = DEFAULT_WINDOW_DURATION_MS,
+): number {
+  const limit =
+    firstMs !== undefined && startMs < firstMs ? firstMs : durationMs;
+  const length =
+    // Each window costs about a second on its own, so what fits into one
+    // normal window is not split.
+    startMs === firstMs && durationMs - startMs > windowDurationMs
+      ? Math.min(FIRST_WINDOW_DURATION_MS, windowDurationMs)
+      : windowDurationMs;
+  return Math.min(limit, startMs + length);
+}
+
+/** Where the short first window begins; without a playhead there is none. */
+export function layoutStartMs(
+  playheadMs: number | undefined,
+  durationMs: number,
+): number | undefined {
+  if (playheadMs === undefined) return undefined;
+  return playheadMs >= MIN_LAYOUT_START_MS &&
+    playheadMs < durationMs - MIN_LAYOUT_START_MS
+    ? Math.round(playheadMs)
+    : 0;
+}
+
 export interface WindowSchedulingOptions {
   readonly windowDurationMs?: number;
   readonly overlapMs?: number;
@@ -177,6 +237,8 @@ export function buildWindowDescriptors(
   durationMs: number,
   windowDurationMs = DEFAULT_WINDOW_DURATION_MS,
   overlapMs = DEFAULT_WINDOW_OVERLAP_MS,
+  /** Begins with a short window here. Left out, every window is equal. */
+  firstMs?: number,
 ): WindowDescriptor[] {
   if (!Number.isFinite(durationMs) || durationMs <= 0) return [];
   const stepMs = Math.max(5_000, Math.round(windowDurationMs));
@@ -188,7 +250,7 @@ export function buildWindowDescriptors(
   let cursor = 0;
   let index = 0;
   while (cursor < durationMs) {
-    const coreEnd = Math.min(durationMs, cursor + stepMs);
+    const coreEnd = windowEndMs(cursor, firstMs, durationMs, stepMs);
     const sourceStartMs = index === 0 ? 0 : Math.max(0, cursor - safeOverlapMs);
     const sourceEndMs = coreEnd;
     const coreDurationMs = Math.max(0, coreEnd - cursor);

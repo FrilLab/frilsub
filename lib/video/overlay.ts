@@ -1544,25 +1544,13 @@ export function mountFloatingSubtitlePanel(
     }
   };
 
-  const onVideoSeeked = () => {
-    onVideoSyncEvent();
-    if (boundVideo && Number.isFinite(boundVideo.currentTime)) {
-      void chrome.runtime
-        .sendMessage({
-          type: "PANEL_PLAYHEAD_SEEK",
-          timeMs: Math.max(0, Math.round(boundVideo.currentTime * 1000)),
-        })
-        .catch(() => undefined);
-    }
-  };
-
   const detachVideo = () => {
     stopRaf();
     clearNativeTrack();
     if (!boundVideo) return;
     boundVideo.removeEventListener("timeupdate", onVideoSyncEvent);
     boundVideo.removeEventListener("seeking", onVideoSyncEvent);
-    boundVideo.removeEventListener("seeked", onVideoSeeked);
+    boundVideo.removeEventListener("seeked", onVideoSyncEvent);
     boundVideo.removeEventListener("play", onVideoSyncEvent);
     boundVideo.removeEventListener("pause", onVideoSyncEvent);
     boundVideo.removeEventListener("ratechange", onVideoSyncEvent);
@@ -1619,7 +1607,7 @@ export function mountFloatingSubtitlePanel(
     boundVideoSrc = boundVideo.currentSrc || boundVideo.src || "";
     boundVideo.addEventListener("timeupdate", onVideoSyncEvent);
     boundVideo.addEventListener("seeking", onVideoSyncEvent);
-    boundVideo.addEventListener("seeked", onVideoSeeked);
+    boundVideo.addEventListener("seeked", onVideoSyncEvent);
     boundVideo.addEventListener("play", onVideoSyncEvent);
     boundVideo.addEventListener("pause", onVideoSyncEvent);
     boundVideo.addEventListener("ratechange", onVideoSyncEvent);

@@ -23,10 +23,7 @@ import {
 } from "../stt-poc/audio";
 import type { AuthorizedByteReader } from "./range-reader";
 import {
-  buildWindowDescriptors,
-  type DecodedAudioWindow,
-  keepProbedWindows,
-  layoutStartMs,
+  createWindowPlanner,
   MAX_WINDOWED_DURATION_MS,
   readSpokenProbeSamples,
   type WindowedAudioSource,
@@ -100,7 +97,7 @@ async function decodeRange(
   startSec: number,
   endSec: number,
   targetRate: number,
-  signal?: AbortSignal,
+  isCancelled: () => boolean,
 ): Promise<Float32Array> {
   const sourceRate = await track.getSampleRate();
   const mono = new Float32Array(
@@ -112,7 +109,7 @@ async function decodeRange(
     endSec,
   )) {
     try {
-      if (signal?.aborted) throw new Error("audioCancelled");
+      if (isCancelled()) throw new Error("audioCancelled");
       const offset = Math.round((sample.timestamp - startSec) * sourceRate);
       if (plane.length < sample.numberOfFrames) {
         plane = new Float32Array(sample.numberOfFrames);
@@ -155,7 +152,7 @@ export async function decodeMediaSegment(
       start,
       start + durationMs / 1000,
       targetRate,
-      signal,
+      () => signal?.aborted === true,
     );
   } finally {
     input.dispose();
@@ -202,11 +199,7 @@ export async function createDemuxedWindowedSource(
     WindowedAudioSourceMeta,
     "durationMs" | "sampleRate" | "byteLength" | "decodingStrategy"
   >,
-  options: {
-    readonly signal?: AbortSignal;
-    /** Media time the user is watching. */
-    readonly playheadMs?: number;
-  } = {},
+  options: { readonly signal?: AbortSignal } = {},
 ): Promise<{ source: WindowedAudioSource; fingerprint: string }> {
   const input = new Input({
     formats: FORMATS,
@@ -240,33 +233,15 @@ export async function createDemuxedWindowedSource(
 
     const sampleRate = DEFAULT_TARGET_SAMPLE_RATE;
     const silence = DEFAULT_CHUNKING_OPTIONS.silenceThresholdRms;
-    const windows = buildWindowDescriptors(
-      durationMs,
-      undefined,
-      undefined,
-      layoutStartMs(options.playheadMs, durationMs),
-    );
-    const decode = async (index: number): Promise<DecodedAudioWindow> => {
-      const window = windows[index];
-      if (!window) throw new RangeError(`Window index out of bounds: ${index}`);
-      const samples = await decodeRange(
+    const { windows, planWindow } = createWindowPlanner(durationMs);
+    const read = (startMs: number, endMs: number, signal?: AbortSignal) =>
+      decodeRange(
         track,
-        window.sourceStartMs / 1000,
-        window.sourceEndMs / 1000,
+        startMs / 1000,
+        endMs / 1000,
         sampleRate,
-        options.signal,
+        () => options.signal?.aborted === true || signal?.aborted === true,
       );
-      const rms = computeRms(samples);
-      return {
-        ...window,
-        samples,
-        sampleRate,
-        rms,
-        isSilence: rms < silence,
-        ownsSamples: true,
-      };
-    };
-    const probed = keepProbedWindows(decode);
     const source: WindowedAudioSource = {
       meta: {
         ...meta,
@@ -276,12 +251,31 @@ export async function createDemuxedWindowedSource(
         decodingStrategy: "demuxed-windowed",
       },
       windows,
-      decodeWindow: probed.decode,
+      planWindow,
+      async decodeWindow(index, signal) {
+        const window = windows[index];
+        if (!window) {
+          throw new RangeError(`Window index out of bounds: ${index}`);
+        }
+        const samples = await read(
+          window.sourceStartMs,
+          window.sourceEndMs,
+          signal,
+        );
+        const rms = computeRms(samples);
+        return {
+          ...window,
+          samples,
+          sampleRate,
+          rms,
+          isSilence: rms < silence,
+          ownsSamples: true,
+        };
+      },
       readProbeSamples(maxSeconds = 30, startMs = 0) {
         return readSpokenProbeSamples(
-          windows,
-          decode,
-          probed.keep,
+          read,
+          durationMs,
           sampleRate,
           Math.max(1, maxSeconds),
           silence,
@@ -292,7 +286,6 @@ export async function createDemuxedWindowedSource(
         window.samples.fill(0);
       },
       releaseAll() {
-        probed.clear();
         input.dispose();
         reader.release();
       },

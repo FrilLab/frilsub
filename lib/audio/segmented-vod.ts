@@ -26,15 +26,11 @@ import {
 } from "./media-payload";
 import { openRecordedMediaSource } from "./recorded-media";
 import {
-  DEFAULT_WINDOW_DURATION_MS,
+  createWindowPlanner,
   type DecodedAudioWindow,
-  keepProbedWindows,
-  layoutStartMs,
   MAX_WINDOWED_DURATION_MS,
   readSpokenProbeSamples,
-  type WindowDescriptor,
   type WindowedAudioSource,
-  windowEndMs,
 } from "./windowed-decoder";
 
 export const VOD_SEGMENT_TIMEOUT_MS = 20_000;
@@ -1091,61 +1087,13 @@ async function fetchBoundedBytes(
   }
 }
 
-interface SegmentedWindowGroup {
-  readonly descriptor: WindowDescriptor;
-  readonly segments: readonly VodSegmentItem[];
-}
-
-function groupSegmentsIntoWindows(
-  segments: readonly VodSegmentItem[],
-  windowDurationMs: number,
-  playheadMs: number | undefined,
-): SegmentedWindowGroup[] {
-  const groups: SegmentedWindowGroup[] = [];
-  let bucket: VodSegmentItem[] = [];
-  const totalMs = segments.at(-1)?.endMs ?? 0;
-  const layoutMs = layoutStartMs(playheadMs, totalMs);
-  // Windows hold whole segments, so begin with the one being watched.
-  const firstMs =
-    layoutMs === undefined
-      ? undefined
-      : segments.find((segment) => segment.endMs > layoutMs)?.startMs;
-
-  const flush = () => {
-    if (bucket.length === 0) return;
-    const first = bucket[0];
-    const last = bucket[bucket.length - 1];
-    if (!first || !last) return;
-    const dur = Math.max(1, last.endMs - first.startMs);
-    groups.push({
-      descriptor: {
-        index: groups.length,
-        sourceStartMs: first.startMs,
-        sourceEndMs: last.endMs,
-        coreDurationMs: dur,
-        durationMs: dur,
-      },
-      segments: bucket,
-    });
-    bucket = [];
-  };
-
-  for (const seg of segments) {
-    bucket.push(seg);
-    const startMs = bucket[0]?.startMs ?? seg.startMs;
-    if (seg.endMs >= windowEndMs(startMs, firstMs, totalMs, windowDurationMs)) {
-      flush();
-    }
-  }
-  flush();
-  return groups;
-}
+/** Decoded segments at a window's edge also belong to the next window. */
+const KEPT_SEGMENTS_MS = 40_000;
 
 /**
  * Wraps a validated, unencrypted on-demand HLS or DASH segment plan as a
- * bounded `WindowedAudioSource`. Only fetches the segments required for each
- * active ~25s window, decodes that single window to 16 kHz mono PCM, and
- * immediately releases raw segment and decoded sample buffers.
+ * bounded `WindowedAudioSource`. Fetches only the segments that a window needs
+ * and keeps the decoded sound of the last few in memory.
  */
 export function createSegmentedVodWindowedSource(
   plan: VodSegmentPlan,
@@ -1158,9 +1106,6 @@ export function createSegmentedVodWindowedSource(
     readonly timelineOffsetMs?: number;
   },
   options: {
-    readonly windowDurationMs?: number;
-    /** Media time the user is watching. */
-    readonly playheadMs?: number;
     readonly targetSampleRate?: number;
     readonly silenceThresholdRms?: number;
     readonly decodeSegment?: typeof decodeMediaSegment;
@@ -1172,13 +1117,7 @@ export function createSegmentedVodWindowedSource(
   const targetRate = options.targetSampleRate ?? DEFAULT_TARGET_SAMPLE_RATE;
   const silenceThresholdRms =
     options.silenceThresholdRms ?? DEFAULT_CHUNKING_OPTIONS.silenceThresholdRms;
-  const groups = groupSegmentsIntoWindows(
-    plan.segments,
-    options.windowDurationMs ?? DEFAULT_WINDOW_DURATION_MS,
-    options.playheadMs,
-  );
-  const windows = groups.map((g) => g.descriptor);
-
+  const { windows, planWindow } = createWindowPlanner(plan.totalDurationMs);
   const planInit: VodInitSegment | undefined = plan.initSegmentUrl
     ? {
         url: plan.initSegmentUrl,
@@ -1192,13 +1131,14 @@ export function createSegmentedVodWindowedSource(
   /** Playback moves forward, so only the header last used is kept. */
   const readInit = async (
     init: VodInitSegment | undefined,
+    signal: AbortSignal,
   ): Promise<Uint8Array | null> => {
     if (!init) return null;
     const key = `${init.url}#${init.byteRange?.start ?? 0}`;
     if (currentInit?.key === key) return currentInit.bytes;
     const { bytes } = await fetchBoundedBytes(init.url, {
       maxBytes: Math.min(4 * 1024 * 1024, MAX_AUDIO_INPUT_BYTES),
-      ...(options.signal ? { signal: options.signal } : {}),
+      signal,
       ...(init.byteRange ? { byteRange: init.byteRange } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       authorizeUrl: options.authorizeUrl,
@@ -1208,67 +1148,88 @@ export function createSegmentedVodWindowedSource(
     return bytes;
   };
 
-  const decodeSingleWindow = async (
-    group: SegmentedWindowGroup,
-  ): Promise<Float32Array> => {
-    if (released) return new Float32Array(0);
-    const decodeSegment = options.decodeSegment ?? decodeMediaSegment;
-    const { sourceStartMs, durationMs } = group.descriptor;
-    const joined = new Float32Array(
-      Math.round((durationMs / 1000) * targetRate),
-    );
-    let windowBytes = 0;
-    for (const seg of group.segments) {
-      if (seg.gap) continue;
-      const init = await readInit(seg.init ?? planInit);
-      const { bytes } = await fetchBoundedBytes(seg.url, {
-        maxBytes: MAX_AUDIO_INPUT_BYTES - windowBytes,
-        ...(options.signal ? { signal: options.signal } : {}),
-        ...(seg.byteRange ? { byteRange: seg.byteRange } : {}),
-        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-        authorizeUrl: options.authorizeUrl,
-      });
-      if (isKnownNonMediaText(bytes)) throw new Error("mediaNotAudio");
-      windowBytes += bytes.byteLength;
-      const media = new Uint8Array((init?.byteLength ?? 0) + bytes.byteLength);
-      if (init) media.set(init, 0);
-      media.set(bytes, init?.byteLength ?? 0);
-      const leadMs = seg.leadMs ?? 0;
-      const pcm = await decodeSegment(
-        media,
-        seg.durationMs + leadMs,
-        targetRate,
-        options.signal,
-      );
-      const heard = pcm.subarray(Math.round((leadMs / 1000) * targetRate));
-      // Place by playlist time so one short segment cannot shift later cues.
-      const at = Math.round(
-        ((seg.startMs - sourceStartMs) / 1000) * targetRate,
-      );
-      joined.set(heard.subarray(0, Math.max(0, joined.length - at)), at);
-      pcm.fill(0);
-      media.fill(0);
-      bytes.fill(0);
+  /** Sound of recently read segments, oldest first. */
+  const kept = new Map<VodSegmentItem, Float32Array>();
+  const keep = (segment: VodSegmentItem, pcm: Float32Array) => {
+    kept.set(segment, pcm);
+    let keptMs = 0;
+    for (const { durationMs } of kept.keys()) keptMs += durationMs;
+    for (const [oldest, samples] of kept) {
+      if (oldest === segment || keptMs <= KEPT_SEGMENTS_MS) break;
+      samples.fill(0);
+      kept.delete(oldest);
+      keptMs -= oldest.durationMs;
     }
-    return joined;
   };
 
-  const decode = async (index: number): Promise<DecodedAudioWindow> => {
-    const group = groups[index];
-    if (!group)
-      throw new RangeError(`VOD window index out of bounds: ${index}`);
-    const samples = await decodeSingleWindow(group);
-    const rms = computeRms(samples);
-    return {
-      ...group.descriptor,
-      samples,
-      sampleRate: targetRate,
-      rms,
-      isSilence: rms < silenceThresholdRms,
-      ownsSamples: true,
-    };
+  const readSegment = async (
+    segment: VodSegmentItem,
+    signal: AbortSignal,
+  ): Promise<Float32Array> => {
+    const known = kept.get(segment);
+    if (known) return known;
+    const init = await readInit(segment.init ?? planInit, signal);
+    const { bytes } = await fetchBoundedBytes(segment.url, {
+      maxBytes: MAX_AUDIO_INPUT_BYTES,
+      signal,
+      ...(segment.byteRange ? { byteRange: segment.byteRange } : {}),
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      authorizeUrl: options.authorizeUrl,
+    });
+    if (isKnownNonMediaText(bytes)) throw new Error("mediaNotAudio");
+    const media = new Uint8Array((init?.byteLength ?? 0) + bytes.byteLength);
+    if (init) media.set(init, 0);
+    media.set(bytes, init?.byteLength ?? 0);
+    const leadMs = segment.leadMs ?? 0;
+    const pcm = await (options.decodeSegment ?? decodeMediaSegment)(
+      media,
+      segment.durationMs + leadMs,
+      targetRate,
+      signal,
+    );
+    media.fill(0);
+    bytes.fill(0);
+    const heard = pcm.subarray(Math.round((leadMs / 1000) * targetRate));
+    if (released || signal.aborted) {
+      pcm.fill(0);
+      throw new Error("audioCancelled");
+    }
+    keep(segment, heard);
+    return heard;
   };
-  const probed = keepProbedWindows(decode);
+
+  const readRange = async (
+    startMs: number,
+    endMs: number,
+    signal?: AbortSignal,
+  ): Promise<Float32Array> => {
+    const toSamples = (ms: number) => Math.round((ms / 1000) * targetRate);
+    const joined = new Float32Array(toSamples(endMs - startMs));
+    // `AbortSignal.any` needs Chrome 116.
+    const reading = new AbortController();
+    const stop = () => reading.abort();
+    const signals = [options.signal, signal];
+    for (const each of signals) {
+      each?.addEventListener("abort", stop, { once: true });
+      if (each?.aborted) stop();
+    }
+    try {
+      for (const segment of plan.segments) {
+        if (segment.gap || segment.endMs <= startMs) continue;
+        if (segment.startMs >= endMs) break;
+        const heard = await readSegment(segment, reading.signal);
+        // Place by playlist time so one short segment cannot shift later cues.
+        const at = toSamples(segment.startMs - startMs);
+        const from = Math.max(0, -at);
+        const to = Math.max(0, at);
+        if (from >= heard.length || to >= joined.length) continue;
+        joined.set(heard.subarray(from, from + joined.length - to), to);
+      }
+      return joined;
+    } finally {
+      for (const each of signals) each?.removeEventListener("abort", stop);
+    }
+  };
 
   return {
     meta: {
@@ -1285,15 +1246,34 @@ export function createSegmentedVodWindowedSource(
       decodingStrategy: "demuxed-windowed",
     },
     windows,
-    decodeWindow: probed.decode,
+    planWindow,
+    async decodeWindow(index, signal) {
+      const window = windows[index];
+      if (!window) {
+        throw new RangeError(`VOD window index out of bounds: ${index}`);
+      }
+      const samples = await readRange(
+        window.sourceStartMs,
+        window.sourceEndMs,
+        signal,
+      );
+      const rms = computeRms(samples);
+      return {
+        ...window,
+        samples,
+        sampleRate: targetRate,
+        rms,
+        isSilence: rms < silenceThresholdRms,
+        ownsSamples: true,
+      };
+    },
     async readProbeSamples(
       maxSeconds = 30,
       startMs = 0,
     ): Promise<Float32Array> {
       return readSpokenProbeSamples(
-        windows,
-        decode,
-        probed.keep,
+        readRange,
+        plan.totalDurationMs,
         targetRate,
         Math.max(1, maxSeconds),
         silenceThresholdRms,
@@ -1309,8 +1289,9 @@ export function createSegmentedVodWindowedSource(
       }
     },
     releaseAll(): void {
-      probed.clear();
       released = true;
+      for (const samples of kept.values()) samples.fill(0);
+      kept.clear();
       currentInit?.bytes.fill(0);
       currentInit = null;
     },
@@ -1530,7 +1511,6 @@ export async function loadSegmentedVodWindowedSource(
   },
   options: VodLoadOptions & {
     readonly decodeSegment?: typeof decodeMediaSegment;
-    readonly playheadMs?: number;
   },
 ): Promise<{ source: WindowedAudioSource; fingerprint: string | null }> {
   const { media } = await loadVodPlan(manifestUrl, kind, options);

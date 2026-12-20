@@ -16,6 +16,7 @@ import {
   parseDashManifest,
   parseHlsManifest,
 } from "../lib/audio/segmented-vod";
+import type { WindowedAudioSource } from "../lib/audio/windowed-decoder";
 import { isRunnerRuntimeMessage } from "../lib/messaging";
 import type { VideoPlayer } from "../lib/video/players";
 
@@ -41,6 +42,11 @@ function box(type: string, ...children: Uint8Array[]): Uint8Array {
   }
   return out;
 }
+
+const readAll = (source: WindowedAudioSource) =>
+  source.decodeWindow(
+    source.planWindow?.(0, source.meta.durationMs).index ?? -1,
+  );
 
 describe("HLS audio choice", () => {
   const media = (attrs: string) => `#EXT-X-MEDIA:TYPE=AUDIO,${attrs}`;
@@ -146,7 +152,7 @@ describe("HLS segments", () => {
         return new Float32Array(16_000).fill(0.5);
       },
     });
-    await source.decodeWindow(0);
+    await readAll(source);
     expect(decoded).toEqual(["|a.mp4|1.m4s", "|b.mp4|2.m4s"]);
   });
 
@@ -157,14 +163,18 @@ describe("HLS segments", () => {
     );
     if (!parsed.ok || parsed.kind !== "media") throw new Error("not media");
     const read = (init: Uint8Array, segment: Uint8Array) =>
-      createSegmentedVodWindowedSource(parsed.plan, meta, {
-        authorizeUrl: allow,
-        fetchImpl: (async (url: string) =>
-          new Response(
-            (url.endsWith("i.mp4") ? init : segment) as Uint8Array<ArrayBuffer>,
-          )) as unknown as typeof fetch,
-        decodeSegment: async () => new Float32Array(1),
-      }).decodeWindow(0);
+      readAll(
+        createSegmentedVodWindowedSource(parsed.plan, meta, {
+          authorizeUrl: allow,
+          fetchImpl: (async (url: string) =>
+            new Response(
+              (url.endsWith("i.mp4")
+                ? init
+                : segment) as Uint8Array<ArrayBuffer>,
+            )) as unknown as typeof fetch,
+          decodeSegment: async () => new Float32Array(1),
+        }),
+      );
     await expect(
       read(box("ftyp"), text("<!doctype html><title>Sign in")),
     ).rejects.toThrow("mediaNotAudio");
@@ -289,7 +299,7 @@ describe("DASH audio", () => {
           i < 32_000 ? 0.1 : 0.2,
         ),
     });
-    const { samples } = await source.decodeWindow(0);
+    const { samples } = await readAll(source);
     expect(samples[0]).toBeCloseTo(0.2);
     expect(samples[2 * 16_000]).toBeCloseTo(0.1);
   });

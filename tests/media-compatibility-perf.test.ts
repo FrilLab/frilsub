@@ -180,21 +180,24 @@ seg3.wav
         kind: "hls-manifest",
       },
       {
-        windowDurationMs: 20_000,
         decodeSegment: async (bytes) =>
           decodePcm16WavToMono(bytes.buffer).samples,
         fetchImpl: mockFetch,
         authorizeUrl: async () => true,
       },
     );
-    expect(source.windows).toHaveLength(2);
-    // Decode ONLY window 1 (20s-40s): must fetch only seg2.wav & seg3.wav, never seg0/seg1!
-    const w1 = await source.decodeWindow(1);
+    // Only 20-40 s is wanted, so seg0 and seg1 must not be fetched.
+    const planned = source.planWindow?.(20_000, 40_000);
+    const w1 = await source.decodeWindow(planned?.index ?? -1);
     expect(fetchedUrls).toEqual([
       "https://vod.example/seg2.wav",
       "https://vod.example/seg3.wav",
     ]);
     expect(w1.samples.length).toBeGreaterThan(0);
+    // A window at the same place needs no second download.
+    const again = source.planWindow?.(30_000, 40_000);
+    await source.decodeWindow(again?.index ?? -1);
+    expect(fetchedUrls).toHaveLength(2);
     source.releaseWindow(w1);
     expect(w1.samples.every((s) => s === 0)).toBe(true);
     source.releaseAll();
@@ -256,6 +259,7 @@ https://media.example/segment.m4s
         authorizeUrl: async (url) => url.startsWith("https://media.example/"),
       },
     );
+    initSource.planWindow?.(0, 4_000);
     await expect(initSource.decodeWindow(0)).rejects.toThrow(
       "permissionDenied",
     );
@@ -284,6 +288,7 @@ https://cdn.example/segment.wav
         authorizeUrl: async (url) => url.startsWith("https://media.example/"),
       },
     );
+    segmentSource.planWindow?.(0, 4_000);
     await expect(segmentSource.decodeWindow(0)).rejects.toThrow(
       "permissionDenied",
     );

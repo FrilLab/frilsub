@@ -2,6 +2,8 @@
 export interface PlaybackAnchor {
   /** `Date.now()` in the page; the same clock as in extension pages. */
   readonly at: number;
+  /** Grows with every seek and every replaced media, never with playback. */
+  readonly epoch: number;
   readonly timeMs: number;
   readonly rate: number;
   readonly playing: boolean;
@@ -17,6 +19,7 @@ export interface PlaybackAnchor {
 export interface PlaybackAnchorMessage {
   readonly type: "PLAYBACK_ANCHOR";
   readonly jobId: string;
+  readonly playerId: string;
   readonly anchor: PlaybackAnchor;
 }
 
@@ -28,43 +31,69 @@ export function isPlaybackAnchorMessage(
   return (
     message?.type === "PLAYBACK_ANCHOR" &&
     typeof message.jobId === "string" &&
+    typeof message.playerId === "string" &&
     typeof anchor === "object" &&
-    [anchor.at, anchor.timeMs, anchor.rate, anchor.volume].every(
+    anchor !== null &&
+    [anchor.at, anchor.epoch, anchor.timeMs, anchor.rate, anchor.volume].every(
       (number) => Number.isFinite(number) && number >= 0,
     ) &&
     (anchor.durationMs === null || Number.isFinite(anchor.durationMs))
   );
 }
 
+/** Steady playback checks in every second; trust an older report no further. */
+const MAX_EXTRAPOLATION_MS = 3_000;
+
+/** Where the player is now, judging by its last report. */
+export function playbackPositionMs(
+  anchor: PlaybackAnchor,
+  now: number,
+): number {
+  const sinceMs = Math.min(MAX_EXTRAPOLATION_MS, Math.max(0, now - anchor.at));
+  return anchor.timeMs + (anchor.playing ? sinceMs * anchor.rate : 0);
+}
+
 /**
- * Reports playback changes of one discovered player. Serialized by Chrome, so
- * it must stay self-contained. `jobId === null` stops an earlier report.
+ * Reports playback changes of one discovered player to one job. Serialized by
+ * Chrome, so it must stay self-contained. Only the job that a report belongs
+ * to can stop it; a newer job simply takes over.
  */
 export function reportPlaybackInDocument(
   playerId: string,
-  jobId: string | null,
+  jobId: string,
+  active: boolean,
 ): boolean {
   const scope = globalThis as typeof globalThis & {
     __frilsubPlayers?: {
       elements: Map<string, WeakRef<HTMLMediaElement>>;
     };
-    __frilsubStopPlaybackReport?: () => void;
+    __frilsubPlaybackReport?: { jobId: string; stop: () => void };
   };
-  scope.__frilsubStopPlaybackReport?.();
-  delete scope.__frilsubStopPlaybackReport;
-  if (jobId === null) return true;
+  const earlier = scope.__frilsubPlaybackReport;
+  if (active || earlier?.jobId === jobId) {
+    earlier?.stop();
+    delete scope.__frilsubPlaybackReport;
+  }
+  if (!active) return true;
   const media = scope.__frilsubPlayers?.elements.get(playerId)?.deref();
   if (!media) return false;
 
+  // Also greater than any epoch of an earlier report to the same job.
+  let epoch = Date.now();
   let lastSentAt = 0;
+  let delayed: ReturnType<typeof setTimeout> | undefined;
   const send = () => {
+    clearTimeout(delayed);
+    delayed = undefined;
     lastSentAt = Date.now();
     void chrome.runtime
       .sendMessage({
         type: "PLAYBACK_ANCHOR",
         jobId,
+        playerId,
         anchor: {
           at: lastSentAt,
+          epoch,
           timeMs: media.currentTime * 1000,
           rate: media.playbackRate,
           playing:
@@ -88,25 +117,35 @@ export function reportPlaybackInDocument(
   const tick = () => {
     if (Date.now() - lastSentAt >= 1_000) send();
   };
+  // Dragging the seek bar fires many of these; the last one always counts.
+  const onJump = () => {
+    epoch += 1;
+    const waitMs = lastSentAt + 100 - Date.now();
+    if (waitMs <= 0) send();
+    else delayed ??= setTimeout(send, waitMs);
+  };
+  const jumps = ["seeking", "emptied"];
   const events = [
     "play",
     "playing",
     "pause",
     "waiting",
-    "seeking",
     "seeked",
     "ratechange",
     "volumechange",
     "durationchange",
-    "emptied",
     "ended",
   ];
   for (const event of events) media.addEventListener(event, send);
+  for (const event of jumps) media.addEventListener(event, onJump);
   media.addEventListener("timeupdate", tick);
-  scope.__frilsubStopPlaybackReport = () => {
+  const stop = () => {
+    clearTimeout(delayed);
+    for (const event of jumps) media.removeEventListener(event, onJump);
     for (const event of events) media.removeEventListener(event, send);
     media.removeEventListener("timeupdate", tick);
   };
+  scope.__frilsubPlaybackReport = { jobId, stop };
   send();
   return true;
 }

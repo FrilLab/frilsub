@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ChromeAIGlobalScope } from "../lib/ai/types";
-import {
-  buildWindowDescriptors,
-  type WindowedAudioSource,
-} from "../lib/audio/windowed-decoder";
+import type { WindowedAudioSource } from "../lib/audio/windowed-decoder";
 import {
   foldZeroLengthSegments,
   type ProgressiveJobControls,
@@ -21,7 +18,12 @@ const RATE = 16_000;
 function makeSource(
   decode: (index: number) => void = () => undefined,
 ): WindowedAudioSource {
-  const windows = buildWindowDescriptors(40_000, 10_000, 0);
+  const windows = [0, 1, 2, 3].map((index) => ({
+    index,
+    sourceStartMs: index * 10_000,
+    sourceEndMs: (index + 1) * 10_000,
+    durationMs: 10_000,
+  }));
   return {
     meta: {
       id: "media",
@@ -406,10 +408,54 @@ describe("reading ahead", () => {
     ]);
   });
 
+  it("gives up a window that keeps the viewer waiting, then returns to it", async () => {
+    const transcribed: number[] = [];
+    let playheadMs = 0;
+    let controls: ProgressiveJobControls | undefined;
+    const engine = makeEngine([]);
+    const result = await runProgressiveWindowedSubtitleJob(makeSource(), {
+      mode: "generate-only",
+      sourceLanguage: "en",
+      engine: {
+        ...engine,
+        prepare: async (options) => {
+          const prepared = await engine.prepare(options);
+          if (!prepared.ok) return prepared;
+          const { session } = prepared;
+          return {
+            ok: true,
+            session: {
+              ...session,
+              transcribeChunk: async (input, chunkOptions) => {
+                transcribed.push(input.chunkIndex);
+                if (transcribed.length === 2) {
+                  playheadMs = 30_000;
+                  controls?.playheadJumped();
+                  expect(chunkOptions?.interrupt?.aborted).toBe(true);
+                  throw new Error("stt_interrupted");
+                }
+                return session.transcribeChunk(input, chunkOptions);
+              },
+            },
+          };
+        },
+      },
+      getPriorityStartMs: () => playheadMs,
+      onControls: (given) => {
+        controls = given;
+      },
+    });
+    if (!result.ok) throw new Error("expected subtitles");
+    expect(transcribed).toEqual([0, 1, 3, 1, 2]);
+    expect(result.isPartial).toBe(false);
+    expect(result.track.plainText).toBe("cue 0\ncue 1\ncue 2\ncue 3");
+  });
+
   it("drops what it read ahead when the user seeks", async () => {
     const released: number[] = [];
     const transcribed: number[] = [];
     let playheadMs = 0;
+    let controls: ProgressiveJobControls | undefined;
     const source = makeSource();
     const result = await runProgressiveWindowedSubtitleJob(
       {
@@ -424,14 +470,18 @@ describe("reading ahead", () => {
         engine: makeEngine(transcribed),
         getPriorityStartMs: () => playheadMs,
         onSnapshot: (snapshot) => {
-          if (snapshot.completedOriginalCues === 1) playheadMs = 30_000;
+          if (snapshot.completedOriginalCues !== 1 || playheadMs > 0) return;
+          playheadMs = 30_000;
+          controls?.playheadJumped();
+        },
+        onControls: (given) => {
+          controls = given;
         },
       },
     );
     expect(result.ok).toBe(true);
     expect(transcribed).toEqual([0, 3, 1, 2]);
-    // Window 1 was read twice: ahead of time, and again when it was due.
-    expect(released.filter((index) => index === 1)).toHaveLength(2);
+    expect([...released].sort()).toEqual([0, 1, 1, 2, 3]);
   });
 });
 

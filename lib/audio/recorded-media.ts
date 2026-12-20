@@ -31,7 +31,7 @@ type RecordedMediaMeta = Pick<
 export async function openRecordedMediaSource(
   url: string,
   meta: RecordedMediaMeta,
-  options: ByteReaderOptions & { readonly playheadMs?: number },
+  options: ByteReaderOptions,
 ): Promise<{ source: WindowedAudioSource; fingerprint: string | null }> {
   return readRecordedMedia(
     await openAuthorizedByteReader(url, options),
@@ -44,7 +44,7 @@ export async function openRecordedMediaSource(
 export async function readRecordedMedia(
   reader: AuthorizedByteReader,
   meta: RecordedMediaMeta,
-  options: { readonly signal?: AbortSignal; readonly playheadMs?: number },
+  options: { readonly signal?: AbortSignal },
 ): Promise<{ source: WindowedAudioSource; fingerprint: string | null }> {
   try {
     return await createDemuxedWindowedSource(reader, meta, options);

@@ -1,6 +1,8 @@
 import {
   type AutomaticSpeechRecognitionPipeline,
   env,
+  LogitsProcessor,
+  LogitsProcessorList,
   pipeline,
   Tensor,
 } from "@huggingface/transformers";
@@ -13,6 +15,7 @@ import type {
 import {
   createLocalOnlyModelFetch,
   normalizeWhisperLanguage,
+  STT_INTERRUPTED,
   WHISPER_BASE_Q8_MODEL_ID,
   WHISPER_LANGUAGE_NAMES,
   type WhisperSupportedLanguage,
@@ -25,6 +28,8 @@ export type WhisperWorkerRequest =
       readonly preferWebGpu: boolean;
       /** More than one needs a cross-origin isolated page. */
       readonly threads: number;
+      /** Holds the id of a transcription to give up, see `createStopFlag`. */
+      readonly stopFlag?: Int32Array | undefined;
     }
   | {
       readonly id: number;
@@ -78,6 +83,29 @@ const THREADED_INIT_TIMEOUT_MS = 10_000;
 
 let activePipeline: AutomaticSpeechRecognitionPipeline | null = null;
 let activeBackend: "webgpu" | "wasm" | null = null;
+let stopFlag: Int32Array | undefined;
+
+/**
+ * Ends a transcription between two words once nobody needs it any more. The
+ * library does not pass stopping criteria on to Whisper, but it does pass this.
+ * On a GPU the break would leave buffers behind, so there the window finishes.
+ */
+class StopOnRequest extends LogitsProcessor {
+  constructor(private readonly id: number) {
+    super();
+  }
+
+  override _call(_inputIds: bigint[][], logits: Tensor): Tensor {
+    if (
+      activeBackend === "wasm" &&
+      stopFlag &&
+      Atomics.load(stopFlag, 0) === this.id
+    ) {
+      throw new Error(STT_INTERRUPTED);
+    }
+    return logits;
+  }
+}
 
 function configureLocalRuntime(threads: number): void {
   const origin = self.location.origin;
@@ -504,6 +532,7 @@ if (
     void (async () => {
       try {
         if (req.type === "init") {
+          stopFlag = req.stopFlag;
           const backend = await initializePipeline(
             req.preferWebGpu,
             req.threads,
@@ -540,6 +569,8 @@ if (
           if (!activePipeline) {
             throw new Error("Whisper pipeline is not initialized.");
           }
+          const processors = new LogitsProcessorList();
+          processors.push(new StopOnRequest(req.id));
           try {
             const raw = (await activePipeline(req.samples, {
               language: WHISPER_LANGUAGE_NAMES[req.language],
@@ -547,7 +578,8 @@ if (
               return_timestamps: true,
               chunk_length_s: 30,
               stride_length_s: 5,
-            })) as RawWhisperResult;
+              logits_processor: processors,
+            } as Parameters<AutomaticSpeechRecognitionPipeline>[1])) as RawWhisperResult;
             const output = normalizeWhisperOutput(raw, req.durationMs);
             const reply: WhisperWorkerResponse = {
               id: req.id,

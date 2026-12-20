@@ -351,7 +351,7 @@ describe("Progressive subtitle generation and translation pipeline (#109)", () =
       targetLanguage: "ko",
       engine,
       scope,
-      skipChunkIndices: new Set([0]),
+      completedRanges: [[0, 6_000]],
       initialCues: [
         {
           id: "cue-5100-5900",

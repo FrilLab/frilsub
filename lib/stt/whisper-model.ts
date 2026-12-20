@@ -10,6 +10,9 @@ import {
   type WhisperSupportedLanguage,
 } from "./languages";
 
+/** A chunk was given up on request; the model is still usable. */
+export const STT_INTERRUPTED = "stt_interrupted";
+
 export {
   isAutoSpeechLanguage,
   normalizeWhisperLanguage,

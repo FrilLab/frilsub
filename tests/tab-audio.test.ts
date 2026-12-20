@@ -25,6 +25,7 @@ const player = (over: Partial<VideoPlayer> = {}): VideoPlayer => ({
 });
 
 const anchor = (over: Partial<PlaybackAnchor> = {}): PlaybackAnchor => ({
+  epoch: 0,
   at: Date.now(),
   timeMs: 0,
   rate: 1,
@@ -45,7 +46,7 @@ function stubTab(
   const emit = (next: PlaybackAnchor) => {
     for (const listener of [...listeners]) {
       listener(
-        { type: "PLAYBACK_ANCHOR", jobId: "job", anchor: next },
+        { type: "PLAYBACK_ANCHOR", jobId: "job", playerId: "p", anchor: next },
         { tab: { id: 7 } },
       );
     }

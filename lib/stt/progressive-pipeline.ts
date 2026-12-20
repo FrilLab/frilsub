@@ -39,6 +39,7 @@ import {
   type DerivedTimedCueInput,
 } from "../subtitles/serializer";
 import { timed } from "../timing";
+import { audibleStartMs, findAudibleFrames } from "./cue-start";
 import { getDefaultLocalSttEngine } from "./engine";
 import {
   isAutoSpeechLanguage,
@@ -1542,6 +1543,8 @@ export async function runProgressiveSubtitleJob(
         }
       }
 
+      // Read before recognition, which may take the samples away.
+      const audible = findAudibleFrames(chunkSamples, chunkSampleRate);
       try {
         const output = await session.transcribeChunk(
           {
@@ -1573,7 +1576,12 @@ export async function runProgressiveSubtitleJob(
           const startMs = hasOffsets
             ? Math.round(
                 chunkAbsStartMs +
-                  (segment.startOffsetMs ?? 0) * mediaPerAudioMs,
+                  audibleStartMs(
+                    audible,
+                    segment.startOffsetMs ?? 0,
+                    segment.endOffsetMs ?? 0,
+                  ) *
+                    mediaPerAudioMs,
               )
             : null;
           const endMs = hasOffsets

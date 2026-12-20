@@ -478,5 +478,8 @@
   },
   "activityFinishing": {
     "message": "Finishing"
+  },
+  "activityVerifying": {
+    "message": "Checking model"
   }
 }

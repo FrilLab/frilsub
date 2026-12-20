@@ -4267,6 +4267,9 @@ async function handle(
       const origin = webOrigin(tab?.url);
       if (!origin) return { ok: false, error: "invalidTab" };
       const existing = await getOrCreatePanelState(message.tabId, origin);
+      // Opened or closed from the popup, the panel starts on the page again;
+      // it hands over by itself if the player's frame is still fullscreen.
+      panelInPlayerFrame.delete(message.tabId);
       const next: TabPanelState = {
         ...existing,
         panelOpen: message.open,

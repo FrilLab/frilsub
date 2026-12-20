@@ -521,15 +521,21 @@ export function mountFloatingSubtitlePanel(
       addEventListener: target.addEventListener.bind(target),
       removeEventListener: target.removeEventListener.bind(target),
     };
+    const element = media as unknown as HTMLMediaElement;
     return {
       playerId,
-      media: media as unknown as HTMLMediaElement,
+      media: element,
       /** A playing player reports several times a second. */
       isQuiet: () => !clock || performance.now() - receivedAt > 5_000,
       receive(event: string, next: PanelClock) {
+        const first = clock === null;
         const wasConnected = clock?.connected ?? true;
         clock = next;
         receivedAt = performance.now();
+        // Its source is known only now; that is no replacement.
+        if (first && boundVideo === element && !boundVideoSrc) {
+          boundVideoSrc = source();
+        }
         target.dispatchEvent(
           new Event(event === "check" ? "timeupdate" : event),
         );

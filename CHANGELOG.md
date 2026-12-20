@@ -13,6 +13,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Start everything with one button, "Show subtitles": the video's captions, or else its media file, or else the sound of the tab, then the translation.
 - Download the shown subtitles from the floating panel.
 - Listen to the tab, with an optional permission, when a recorded video shares no captions, file or supported stream.
+- Listen to a live broadcast in the tab, for up to 2 hours of sound at a time. Its stream is never read, and protected broadcasts are refused.
 - Show the stored speech model's size in the popup and let the user delete it.
 - Translate while generating, change the target language mid-job, and cancel and resume without losing finished cues.
 - Bundle third-party licence notices.
@@ -34,7 +35,8 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Count sound as finished only once it was recognized. While listening, sound that was merely heard counted before.
 - Find the stream of a `blob:` player when the user asks for subtitles, from the popup as well as from the panel, instead of asking which file to use.
 - Go on when a frame of the page, such as an advert, never answers. "Generate subtitles" used to wait forever.
-- Refuse live and encrypted streams completely. Listening was still offered after the refusal.
+- Refuse encrypted streams completely. Listening was still offered after the refusal.
+- Go on to listening when a media file turns out to be unreadable after the popup was closed during the model download.
 - Start a cue where the sound begins instead of in the silence before it. The first cue of one HLS test came 8 seconds early.
 - Read HLS playlists whose header changes or that have missing parts, and DASH manifests with signed addresses or a time offset.
 - Refuse web pages and data that a server sends in place of media.

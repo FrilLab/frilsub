@@ -1,10 +1,12 @@
-# Maintainer decision: recorded-playback tab capture
+# Maintainer decision: tab capture while a video plays
 
-**Status: approved for v2.0 on 2026-12-18, for recorded video only.** Microphone, live broadcasts, meetings and translated voice stay out of scope under #78.
+**Status: approved for v2.0 on 2026-12-18 for recorded video, and on 2026-12-20 for live broadcasts.** Microphone, meetings and translated voice stay out of scope under #78.
 
 ## Decision
 
 FrilSub may transcribe the sound of one tab while the user plays a recorded video there, when that video offers no captions and no audio FrilSub can read. The maintainer considers support for every recorded video with sound essential.
+
+Since 2026-12-20 the same applies to a live broadcast that plays in the tab. It needs no new permission: the click, the notice, the stop control and the limits below are the same.
 
 ## Why it is needed
 
@@ -31,8 +33,9 @@ Reading that stream would mean rebuilding the player's private requests, which t
 | Privacy | One selected tab only. Sound stays in memory until it is recognized and is never saved or sent. Capture stops on stop, navigation, tab close, OFF, failure or revoked access. No fallback to microphone, screen or another tab. |
 | When it ends | When the video ends, when a looping video was heard in full, when the page stops reporting its player for 10 seconds, when a page that is not in focus keeps its video away for 30 seconds, or when another video takes over. Capture stops at once; the sound already heard is still recognized and translated. |
 | Next video | Never followed. When a longer video takes over, capture ends and FrilSub offers to listen to the new one. Subtitles of a clip of up to 60 seconds that was not heard in full are dropped, because it was probably an advert. Shorter videos in between, such as adverts in the middle, are not heard. |
-| DRM and live | Refused before any sound is captured. |
-| Speed | Tied to playback: a 30-minute video takes 30 minutes, and unplayed parts have no subtitles. |
+| DRM | Refused before any sound is captured, and so are encrypted streams, recorded or live. |
+| Live broadcasts | Only heard, never read from the stream. A video counts as a broadcast when its player gives no end, gives a length over 2 hours, or keeps getting longer. A recorded video of over 2 hours is therefore heard like a broadcast too. Listening ends after 2 hours of sound, or when the page loads the broadcast again with its time starting over; the user can then press the button again. What was heard is kept as finished subtitles and is never resumed or reused, because the same times can mean another part later. |
+| Speed | Tied to playback; a broadcast's subtitles follow several seconds late: a 30-minute video takes 30 minutes, and unplayed parts have no subtitles. |
 | Muted video | Chrome captures what the player outputs, so a muted video gives nothing. FrilSub asks for the sound to be turned on. |
 | Other sound in the tab | Captured too, because Chrome captures the whole tab. |
 

@@ -25,6 +25,7 @@ import type { CapabilityStatus, ChromeAIGlobalScope } from "../ai/types";
 import {
   createPcmWindowedAudioSource,
   type DecodedAudioWindow,
+  NO_END,
   type TimeRange,
   type WindowedAudioSource,
 } from "../audio/windowed-decoder";
@@ -788,6 +789,11 @@ export async function runProgressiveSubtitleJob(
     );
   };
 
+  const withinLength = (ms: number) =>
+    source.meta.durationMs === NO_END
+      ? ms
+      : Math.min(source.meta.durationMs, ms);
+
   const makeSnapshot = (phase: ProgressiveJobPhase): ProgressiveJobSnapshot => {
     const built = buildTracks();
     const isPartial =
@@ -811,12 +817,8 @@ export async function runProgressiveSubtitleJob(
       totalDurationMs: source.meta.durationMs,
       timelineOffsetMs: source.meta.timelineOffsetMs,
       completedRanges: finishedRanges(),
-      completedAudioDurationMs: Math.min(
-        source.meta.durationMs,
-        feed?.coveredMs() ?? 0,
-      ),
-      completedTranslatedDurationMs: Math.min(
-        source.meta.durationMs,
+      completedAudioDurationMs: withinLength(feed?.coveredMs() ?? 0),
+      completedTranslatedDurationMs: withinLength(
         completedTranslatedDurationMs,
       ),
       completedChunks,

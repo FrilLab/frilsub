@@ -4,6 +4,8 @@ export interface PlaybackAnchor {
   readonly at: number;
   /** Grows with every seek and every replaced media, never with playback. */
   readonly epoch: number;
+  /** Changes only when the player loads something else, or the same again. */
+  readonly load?: number;
   readonly timeMs: number;
   readonly rate: number;
   readonly playing: boolean;
@@ -82,6 +84,7 @@ export function reportPlaybackInDocument(
 
   // Also greater than any epoch of an earlier report to the same job.
   let epoch = Date.now();
+  let load = 0;
   let lastSentAt = 0;
   let delayed: ReturnType<typeof setTimeout> | undefined;
   const send = () => {
@@ -96,6 +99,7 @@ export function reportPlaybackInDocument(
         anchor: {
           at: lastSentAt,
           epoch,
+          load,
           timeMs: media.currentTime * 1000,
           rate: media.playbackRate,
           playing:
@@ -127,7 +131,10 @@ export function reportPlaybackInDocument(
     if (waitMs <= 0) send();
     else delayed ??= setTimeout(send, waitMs);
   };
-  const jumps = ["seeking", "emptied"];
+  const onEmptied = () => {
+    load += 1;
+    onJump();
+  };
   const events = [
     "play",
     "playing",
@@ -140,11 +147,13 @@ export function reportPlaybackInDocument(
     "ended",
   ];
   for (const event of events) media.addEventListener(event, send);
-  for (const event of jumps) media.addEventListener(event, onJump);
+  media.addEventListener("seeking", onJump);
+  media.addEventListener("emptied", onEmptied);
   media.addEventListener("timeupdate", tick);
   const stop = () => {
     clearTimeout(delayed);
-    for (const event of jumps) media.removeEventListener(event, onJump);
+    media.removeEventListener("seeking", onJump);
+    media.removeEventListener("emptied", onEmptied);
     for (const event of events) media.removeEventListener(event, send);
     media.removeEventListener("timeupdate", tick);
   };

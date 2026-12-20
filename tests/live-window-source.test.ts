@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { createLiveWindowSource } from "../lib/audio/live-window-source";
+import {
+  MAX_WINDOWED_DURATION_MS,
+  NO_END,
+} from "../lib/audio/windowed-decoder";
 import type { PlaybackAnchor } from "../lib/video/playback-clock";
 
 const RATE = 16_000;
@@ -19,6 +23,7 @@ const anchor = (over: Partial<PlaybackAnchor> = {}): PlaybackAnchor => ({
 
 function makeSource(durationMs = 60_000) {
   const states: string[] = [];
+  const ends: string[] = [];
   const source = createLiveWindowSource(
     {
       id: "tab",
@@ -29,7 +34,10 @@ function makeSource(durationMs = 60_000) {
       timelineOffsetMs: 0,
       durationMs,
     },
-    { onState: (state) => states.push(state) },
+    {
+      onState: (state) => states.push(state),
+      onBroadcastEnd: (reason) => ends.push(reason),
+    },
   );
   /** Feeds 100 ms blocks from one wall-clock moment to another. */
   const play = (
@@ -51,7 +59,7 @@ function makeSource(durationMs = 60_000) {
       source.live.settle(index, true);
     }
   };
-  return { source, play, spans, states };
+  return { source, play, spans, states, ends };
 }
 
 describe("listening to a playing tab", () => {
@@ -283,5 +291,86 @@ describe("listening to a playing tab", () => {
     source.setAnchor(anchor({ at: 19_000, durationMs: 19_000 }));
     play(19_000, 30_000);
     expect(states.filter((state) => state === "ended")).toHaveLength(1);
+  });
+
+  describe("a broadcast", () => {
+    const live = (over: Partial<PlaybackAnchor> = {}) =>
+      anchor({ live: true, durationMs: null, load: 0, ...over });
+
+    it("is heard until it ends, and then nothing is missing", async () => {
+      const { source, play, spans, states } = makeSource(NO_END);
+      source.setAnchor(live({ timeMs: 500_000 }));
+      play(0, 10_000);
+      source.setAnchor(
+        live({
+          at: 10_000,
+          timeMs: 510_000,
+          live: false,
+          durationMs: 510_000,
+          playing: false,
+          ended: true,
+        }),
+      );
+      source.finishIfOver(11_000);
+      expect(states.at(-1)).toBe("ended");
+      const heard = await spans();
+      expect(heard.at(0)?.[0]).toBe(500_000);
+      expect(heard.at(-1)?.[1]).toBe(510_000);
+      expect(source.live.isComplete()).toBe(true);
+    });
+
+    it("waits while it is paused and does not take that for the end", () => {
+      const { source, states } = makeSource(NO_END);
+      source.setAnchor(live());
+      source.setAnchor(live({ at: 5_000, timeMs: 5_000, playing: false }));
+      source.finishIfOver(600_000);
+      expect(states.at(-1)).toBe("waiting");
+    });
+
+    it("does not cut speech when the player changes its speed a little", async () => {
+      const { source, play, spans } = makeSource(NO_END);
+      source.setAnchor(live());
+      source.setAnchor(live({ at: 2_000, timeMs: 2_000, rate: 1.03 }));
+      source.setAnchor(live({ at: 4_000, timeMs: 4_060 }));
+      play(0, 6_000);
+      source.finish();
+      expect(await spans()).toHaveLength(1);
+    });
+
+    it("goes on after a reload that continues, ends when it starts over", () => {
+      const { source, play, states, ends } = makeSource(NO_END);
+      source.setAnchor(live({ timeMs: 100_000 }));
+      play(0, 5_000);
+      const gone = { live: false, playing: false, away: true };
+      source.setAnchor(live({ at: 5_000, ...gone }));
+      source.finishIfOver(30_000);
+      source.setAnchor(live({ at: 30_000, timeMs: 128_000, load: 1 }));
+      expect(states.at(-1)).toBe("listening");
+      source.setAnchor(live({ at: 40_000, timeMs: 12_000, load: 2 }));
+      expect(states.at(-1)).toBe("ended");
+      expect(ends).toEqual(["reloaded"]);
+    });
+
+    it("sits through an advert, also before it begins", async () => {
+      const { source, play, spans } = makeSource(NO_END);
+      const advert = { live: false, durationMs: 15_000 };
+      source.setAnchor(live({ ...advert }));
+      source.setAnchor(live({ at: 3_000, timeMs: 900_000, load: 1 }));
+      source.setAnchor(live({ at: 8_000, ...advert, load: 2 }));
+      play(0, 12_000);
+      source.finish();
+      expect(await spans()).toEqual([[900_000, 905_000]]);
+    });
+
+    it("stops at what the session can store", async () => {
+      const { source, play, states, ends } = makeSource(NO_END);
+      source.cover([[0, MAX_WINDOWED_DURATION_MS - 1_000]]);
+      const at = MAX_WINDOWED_DURATION_MS;
+      source.setAnchor(live({ timeMs: at }));
+      play(0, 10_000);
+      source.live.settle((await source.live.next()) ?? -1, true);
+      expect(ends).toEqual(["limit"]);
+      expect(states.at(-1)).toBe("ended");
+    });
   });
 });

@@ -315,7 +315,7 @@
     "message": "DRM-protected video audio cannot be accessed."
   },
   "mediaUnsupportedLive": {
-    "message": "Live streams are not supported for subtitle generation."
+    "message": "This is a live broadcast. Press Show subtitles to make them from its sound."
   },
   "generatingSubtitles": {
     "message": "Generating subtitles…"
@@ -505,5 +505,11 @@
   },
   "mediaSelectAuto": {
     "message": "Find the source automatically"
+  },
+  "listenReloaded": {
+    "message": "The broadcast was loaded again. Open FrilSub and press Show subtitles to go on."
+  },
+  "listenLimit": {
+    "message": "Listening stopped after 2 hours. Open FrilSub and press Show subtitles to go on."
   }
 }

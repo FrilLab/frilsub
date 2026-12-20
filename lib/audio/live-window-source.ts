@@ -3,7 +3,9 @@ import { computeRms, DEFAULT_TARGET_SAMPLE_RATE } from "../stt-poc/audio";
 import type { PlaybackAnchor } from "../video/playback-clock";
 import {
   type DecodedAudioWindow,
+  MAX_WINDOWED_DURATION_MS,
   mergeRanges,
+  NO_END,
   quietestPoint,
   type TimeRange,
   type WindowDescriptor,
@@ -52,6 +54,10 @@ const LOST_PLAYER_MS = 10_000;
 const AWAY_PLAYER_MS = 30_000;
 /** Longest advert to sit through before assuming another video took over. */
 const MAX_OTHER_MEDIA_MS = 5 * 60_000;
+/** A broadcast that was loaded again goes on about where it would be now. */
+const SAME_BROADCAST_MS = 60_000;
+/** Players of broadcasts change their speed this little to stay in step. */
+const SAME_RATE = 0.06;
 
 interface Run {
   /** Counts the viewer's jumps, so speech around a seek is never mixed. */
@@ -64,9 +70,14 @@ interface Run {
 
 export type LiveAudioState = "listening" | "waiting" | "muted" | "ended";
 
+/** Why listening to a broadcast ended before the broadcast did. */
+export type BroadcastEnd = "reloaded" | "limit";
+
 export interface LiveWindowSource extends WindowedAudioSource {
   readonly live: NonNullable<WindowedAudioSource["live"]>;
   setAnchor(anchor: PlaybackAnchor): void;
+  /** The player's media turned out to go on and on: it is a broadcast. */
+  becomeEndless(anchor: PlaybackAnchor): void;
   /** Adds captured mono audio that started at wall-clock time `at`. */
   pushBlock(samples: Float32Array, at: number): void;
   /** Skips media time that an earlier run already recognized. */
@@ -112,6 +123,14 @@ function soundFrames(
 }
 
 /**
+ * Endless, or longer than FrilSub handles as a whole. Players show many
+ * broadcasts with the length of what can be rewound.
+ */
+export function isBroadcast(anchor: PlaybackAnchor): boolean {
+  return anchor.live || (anchor.durationMs ?? 0) > MAX_WINDOWED_DURATION_MS;
+}
+
+/**
  * Turns audio that arrives while a video plays into windows of media time.
  * Pauses, seeks, adverts and parts already heard never reach recognition.
  */
@@ -124,8 +143,15 @@ export function createLiveWindowSource(
     readonly signal?: AbortSignal;
     readonly onState?: (state: LiveAudioState) => void;
     readonly onRelease?: () => void;
+    readonly onBroadcastEnd?: (reason: BroadcastEnd) => void;
   } = {},
 ): LiveWindowSource {
+  let durationMs = meta.durationMs;
+  const isEndless = () => durationMs === NO_END;
+  /** The loading of the player that is heard. Tells a broadcast, not its length. */
+  let load: number | null | undefined = null;
+  /** Where the broadcast last played. */
+  let lastPlayed: PlaybackAnchor | null = null;
   const windows: WindowDescriptor[] = [];
   const decoded = new Map<number, DecodedAudioWindow>();
   /** Media time that was recognized, not merely heard. */
@@ -173,12 +199,13 @@ export function createLiveWindowSource(
   const isAtEnd = (anchor: PlaybackAnchor) =>
     isThisMedia(anchor) &&
     !anchor.playing &&
-    (anchor.ended || meta.durationMs - anchor.timeMs <= NEAR_END_MS);
+    (anchor.ended ||
+      (!isEndless() && durationMs - anchor.timeMs <= NEAR_END_MS));
 
   const isWhole = (ranges: readonly TimeRange[]) =>
-    meta.durationMs -
-      ranges.reduce((sum, [start, end]) => sum + end - start, 0) <=
-    Math.max(3_000, meta.durationMs * 0.02);
+    !isEndless() &&
+    durationMs - ranges.reduce((sum, [start, end]) => sum + end - start, 0) <=
+      Math.max(3_000, durationMs * 0.02);
 
   const closeRun = () => {
     if (run && toMs(run.length) >= MIN_LEFTOVER_MS) closed.push(run);
@@ -193,7 +220,7 @@ export function createLiveWindowSource(
     if (
       run &&
       (run.epoch !== anchor.epoch ||
-        run.rate !== anchor.rate ||
+        Math.abs(run.rate - anchor.rate) > SAME_RATE ||
         Math.abs(startMs - (run.startMs + toMs(run.length) * run.rate)) >
           JUMP_MS)
     ) {
@@ -223,9 +250,41 @@ export function createLiveWindowSource(
     dropExcess();
   };
 
+  const hasMedia = (anchor: PlaybackAnchor) =>
+    anchor.live || anchor.durationMs !== null;
+
   const isThisMedia = (anchor: PlaybackAnchor) =>
-    anchor.durationMs !== null &&
-    Math.abs(anchor.durationMs - meta.durationMs) <= SAME_MEDIA_TOLERANCE_MS;
+    isEndless()
+      ? load !== null && anchor.load === load && hasMedia(anchor)
+      : anchor.durationMs !== null &&
+        Math.abs(anchor.durationMs - durationMs) <= SAME_MEDIA_TOLERANCE_MS;
+
+  /**
+   * Keeps to the chosen broadcast when the player loads something. The same one
+   * goes on at about the same place. One that starts over cannot be followed:
+   * its times would fall on subtitles that are already there.
+   */
+  const followBroadcast = (anchor: PlaybackAnchor) => {
+    if (anchor.load !== load || load === null) {
+      if (lastPlayed === null) {
+        if (isBroadcast(anchor)) load = anchor.load;
+      } else if (hasMedia(anchor) && anchor.playing) {
+        const expectedMs =
+          lastPlayed.timeMs + (anchor.at - lastPlayed.at) * lastPlayed.rate;
+        if (
+          Math.abs(anchor.timeMs - expectedMs) <= SAME_BROADCAST_MS &&
+          anchor.timeMs >= lastPlayed.timeMs - 1_000
+        ) {
+          load = anchor.load;
+        } else if (isBroadcast(anchor)) {
+          source.finish();
+          options.onBroadcastEnd?.("reloaded");
+          return;
+        }
+      }
+    }
+    if (anchor.playing && isThisMedia(anchor)) lastPlayed = anchor;
+  };
 
   /** Pending sound, most useful first: what plays now, then earlier places. */
   const pending = (): Run[] =>
@@ -352,6 +411,9 @@ export function createLiveWindowSource(
   const source: LiveWindowSource = {
     meta: {
       ...meta,
+      get durationMs() {
+        return durationMs;
+      },
       sampleRate: RATE,
       byteLength: 0,
       decodingStrategy: "pcm-subarray",
@@ -377,6 +439,15 @@ export function createLiveWindowSource(
         if (!range) return;
         inRecognition.delete(index);
         if (recognized) covered = mergeRanges([...covered, range]);
+        // The transcript must stay within what the session can store.
+        if (
+          isEndless() &&
+          !finished &&
+          source.live.coveredMs() >= MAX_WINDOWED_DURATION_MS
+        ) {
+          source.finish();
+          options.onBroadcastEnd?.("limit");
+        }
         const tookMs = performance.now() - handedOutAt;
         minPieceMs = Math.min(
           MAX_MIN_PIECE_MS,
@@ -386,7 +457,8 @@ export function createLiveWindowSource(
       completedRanges: () => covered,
       coveredMs: () =>
         covered.reduce((sum, [start, end]) => sum + end - start, 0),
-      isComplete: () => isWhole(covered),
+      // Nothing is missing from a broadcast: there is no whole to compare with.
+      isComplete: () => isEndless() || isWhole(covered),
     },
     heardToEnd: () =>
       isWhole(
@@ -403,7 +475,7 @@ export function createLiveWindowSource(
       const over = !isThisMedia(last)
         ? source.heardToEnd() ||
           now - (otherMediaSince ?? now) >
-            (last.durationMs !== null
+            (hasMedia(last)
               ? MAX_OTHER_MEDIA_MS
               : last.away
                 ? AWAY_PLAYER_MS
@@ -415,7 +487,13 @@ export function createLiveWindowSource(
             : isAtEnd(last) && idleMs >= 2 * END_SETTLE_MS;
       if (over) source.finish();
     },
+    becomeEndless(anchor) {
+      durationMs = NO_END;
+      load = anchor.load;
+    },
     setAnchor(anchor) {
+      if (finished) return;
+      if (isEndless()) followBroadcast(anchor);
       if (finished) return;
       otherMediaSince = isThisMedia(anchor)
         ? null

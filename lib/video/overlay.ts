@@ -85,6 +85,8 @@ export interface FloatingPanelPayload {
   /** The shown subtitles are unfinished and the rest can be made. */
   readonly canResume?: boolean;
   readonly canOpenPopup?: boolean;
+  /** Listening to a broadcast ended and needs another click to go on. */
+  readonly listensAgain?: boolean;
   readonly sources?: readonly PanelSource[];
   readonly selectedSourceId?: string | null;
   /** A model download the job waits for, and who may allow it. */
@@ -1563,9 +1565,10 @@ export function mountFloatingSubtitlePanel(
     const needsPopup = waitsForConsent
       ? payload.consent?.kind !== "speech"
       : !isProcessing &&
-        !payload.hasOriginalTrack &&
-        (payload.emptyHintKind === "detection_off" ||
-          payload.emptyHintKind === "unsupported_stream");
+        (payload.listensAgain ||
+          (!payload.hasOriginalTrack &&
+            (payload.emptyHintKind === "detection_off" ||
+              payload.emptyHintKind === "unsupported_stream")));
     const nextAction =
       waitsForConsent && !needsPopup
         ? "speech"

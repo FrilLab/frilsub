@@ -149,24 +149,23 @@ describe("resolveAudioAction", () => {
     expect(decide({ kind: "unsupported_segmented" })).toBe("listen");
   });
 
-  it("does not listen to media that turned out to be encrypted or live", () => {
-    for (const [errorKey, reason] of [
-      ["mediaUnsupportedDrm", "drm"],
-      ["mediaUnsupportedLive", "live"],
-    ] as const) {
-      expect(
-        resolveAudioAction({
-          mediaAvailability: { kind: "unresolved" },
-          selectedPlayer: player({ srcKind: "blob", srcHash: "h1" }),
-          ...audioActionHistory({
-            generationStatus: { state: "error", errorKey },
-          }),
+  it("listens to media that turned out to be live, never to encrypted media", () => {
+    const actionAfter = (errorKey: string) =>
+      resolveAudioAction({
+        mediaAvailability: { kind: "unresolved" },
+        selectedPlayer: player({ srcKind: "blob", srcHash: "h1" }),
+        ...audioActionHistory({
+          generationStatus: { state: "error", errorKey },
         }),
-      ).toEqual({ kind: "unsupported", reason });
-    }
+      });
+    expect(actionAfter("mediaUnsupportedDrm")).toEqual({
+      kind: "unsupported",
+      reason: "drm",
+    });
+    expect(actionAfter("mediaUnsupportedLive")).toEqual({ kind: "listen" });
   });
 
-  it("never offers audio for DRM or live media", () => {
+  it("listens to broadcasts and never offers audio for DRM media", () => {
     expect(
       resolveAudioAction({
         mediaAvailability: accessible,
@@ -176,10 +175,16 @@ describe("resolveAudioAction", () => {
     ).toEqual({ kind: "unsupported", reason: "drm" });
     expect(
       resolveAudioAction({
-        mediaAvailability: noMedia,
-        selectedPlayer: player({ isLive: true }),
+        mediaAvailability: { kind: "live" },
+        selectedPlayer: player({ isLive: true, duration: null }),
       }),
-    ).toEqual({ kind: "unsupported", reason: "live" });
+    ).toEqual({ kind: "listen" });
+    expect(
+      resolveAudioAction({
+        mediaAvailability: { kind: "live" },
+        selectedPlayer: player({ isLive: true, drmProtected: true }),
+      }),
+    ).toEqual({ kind: "unsupported", reason: "drm" });
     expect(
       resolveAudioAction({
         mediaAvailability: { kind: "unsupported_drm" },
@@ -188,13 +193,13 @@ describe("resolveAudioAction", () => {
     ).toBe("unsupported");
   });
 
-  it("does not offer listening for media longer than the listening limit", () => {
+  it("listens to very long media, as broadcasts are often shown", () => {
     expect(
       resolveAudioAction({
         mediaAvailability: noMedia,
         selectedPlayer: player({ duration: 3 * 60 * 60 }),
       }),
-    ).toEqual({ kind: "none" });
+    ).toEqual({ kind: "listen" });
   });
 
   it("keeps an action available while no player has been found yet", () => {

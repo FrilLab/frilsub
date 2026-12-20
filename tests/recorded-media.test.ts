@@ -262,14 +262,15 @@ describe("media recovered from the page", () => {
         '#EXT-X-KEY:METHOD=AES-128,URI="k"\n#EXTINF',
       ),
     };
-    const match = (...names: string[]) =>
+    const match = (...names: string[]) => matchLength(300_000, ...names);
+    const matchLength = (lengthMs: number | null, ...names: string[]) =>
       matchManifestToDuration(
         names.map((name) => ({
           id: name,
           url: `https://v.example/${name}.m3u8`,
           kind: "hls-manifest" as const,
         })),
-        300_000,
+        lengthMs,
         {
           authorizeUrl: allow,
           fetchImpl: asFetch(
@@ -287,9 +288,12 @@ describe("media recovered from the page", () => {
       kind: "unsupported",
       reason: "drm",
     });
-    expect(await match("ad", "live")).toEqual({
+    // A broadcast is not read, but it can be listened to.
+    expect(await match("ad", "live")).toEqual({ kind: "none" });
+    expect(await matchLength(null, "low")).toEqual({ kind: "none" });
+    expect(await matchLength(null, "live", "locked")).toEqual({
       kind: "unsupported",
-      reason: "live",
+      reason: "drm",
     });
     // An encrypted advert does not hide the readable video.
     expect(await match("low", "locked")).toEqual({ kind: "match", id: "low" });

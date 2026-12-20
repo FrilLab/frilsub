@@ -12,7 +12,8 @@ export type MediaAvailabilityState =
       readonly candidates: readonly AudioResourceSummary[];
     }
   | { readonly kind: "unsupported_drm" }
-  | { readonly kind: "unsupported_live" }
+  /** A broadcast has no file to read, only its sound while it plays. */
+  | { readonly kind: "live" }
   | { readonly kind: "unsupported_segmented" }
   /** A `blob:` player nothing is known about: a file, or an unseen stream. */
   | { readonly kind: "unresolved" }
@@ -50,7 +51,7 @@ export function assessTabMediaAvailability(params: {
     return { kind: "unsupported_drm" };
   }
   if (selectedPlayer?.isLive) {
-    return { kind: "unsupported_live" };
+    return { kind: "live" };
   }
 
   const accessible = audioResources.filter(

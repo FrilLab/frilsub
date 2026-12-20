@@ -166,7 +166,7 @@ export type AudioAction =
     }
   /** Hear the tab, after a click on a button that says so. */
   | { readonly kind: "listen" }
-  | { readonly kind: "unsupported"; readonly reason: "drm" | "live" }
+  | { readonly kind: "unsupported"; readonly reason: "drm" }
   | { readonly kind: "none" };
 
 /**
@@ -179,11 +179,11 @@ export function playerSourceKey(player: VideoPlayer): string {
 
 function foundUnsupportedIn(
   state: Parameters<typeof lastFailureStageOf>[0],
-): "drm" | "live" | undefined {
-  if (state?.generationStatus.state !== "error") return undefined;
-  if (state.generationStatus.errorKey === "mediaUnsupportedDrm") return "drm";
-  if (state.generationStatus.errorKey === "mediaUnsupportedLive") return "live";
-  return undefined;
+): "drm" | undefined {
+  return state?.generationStatus.state === "error" &&
+    state.generationStatus.errorKey === "mediaUnsupportedDrm"
+    ? "drm"
+    : undefined;
 }
 
 /** The parts of the tab's state that decide about the audio action. */
@@ -212,17 +212,14 @@ export function resolveAudioAction(params: {
   readonly selectedPlayer: VideoPlayer | null | undefined;
   /** Stage of the last failed attempt for this player, if any. */
   readonly lastFailureStage?: FailureStage | undefined;
-  /** The last attempt found that the media is encrypted or live. */
-  readonly foundUnsupported?: "drm" | "live" | undefined;
+  /** The last attempt found that the media is encrypted. */
+  readonly foundUnsupported?: "drm" | undefined;
   /** `playerSourceKey` of media whose source could not be told with certainty. */
   readonly unmatchedSource?: string | undefined;
 }): AudioAction {
   const { mediaAvailability: avail, selectedPlayer } = params;
   if (avail.kind === "unsupported_drm" || selectedPlayer?.drmProtected) {
     return { kind: "unsupported", reason: "drm" };
-  }
-  if (avail.kind === "unsupported_live" || selectedPlayer?.isLive) {
-    return { kind: "unsupported", reason: "live" };
   }
   if (params.foundUnsupported) {
     // Such media is not listened to either. Another file can be chosen.

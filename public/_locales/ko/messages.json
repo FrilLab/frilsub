@@ -315,7 +315,7 @@
     "message": "DRM으로 보호된 동영상 오디오에는 접근할 수 없습니다."
   },
   "mediaUnsupportedLive": {
-    "message": "실시간 스트림은 자막 생성을 지원하지 않습니다."
+    "message": "생방송입니다. 자막 띄우기를 누르면 소리로 자막을 만듭니다."
   },
   "generatingSubtitles": {
     "message": "자막 생성 중…"
@@ -505,5 +505,11 @@
   },
   "mediaSelectAuto": {
     "message": "영상 소스 자동 선택"
+  },
+  "listenReloaded": {
+    "message": "방송이 새로 불러와졌습니다. FrilSub를 열고 자막 띄우기를 누르면 이어집니다."
+  },
+  "listenLimit": {
+    "message": "2시간 동안 들어서 멈췄습니다. FrilSub를 열고 자막 띄우기를 누르면 이어집니다."
   }
 }

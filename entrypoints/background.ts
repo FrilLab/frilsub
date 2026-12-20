@@ -51,6 +51,7 @@ import {
   getDetectionSettings,
   saveDetectionSettings,
 } from "../lib/detection-state";
+import { diagnose } from "../lib/diagnostics";
 import {
   isExtensionMessage,
   isPanelRuntimeMessage,
@@ -925,6 +926,9 @@ async function startTranslationForTab(
       tabRevision: rev,
       jobId,
       playerId: existing.selectedPlayerId,
+      frameId:
+        existing.players.find(({ id }) => id === existing.selectedPlayerId)
+          ?.frameId ?? 0,
       sourceTrack: effectiveSourceTrack,
       sourceLanguage: existing.sourceLanguage,
       detectedSourceLanguage: existing.detectedSourceLanguage,
@@ -946,17 +950,17 @@ function isListening(state: TabPanelState): boolean {
   );
 }
 
-/** Whether this is the listening job the user started in an allowed tab. */
-async function isCurrentListeningJob(job: {
+/** The state of an allowed tab while this job runs there, otherwise null. */
+async function stateOfCurrentJob(job: {
   readonly tabId: number;
   readonly jobId: string;
-}): Promise<boolean> {
+}): Promise<TabPanelState | null> {
   const state = await getTabPanelState(job.tabId);
-  return Boolean(
-    state?.activeJob?.jobId === job.jobId &&
-      isListening(state) &&
-      (await authorizedOrigin(job.tabId)) === state.pageOrigin,
-  );
+  return state?.activeJob?.jobId === job.jobId &&
+    isActiveJobRunning(state.activeJob) &&
+    (await authorizedOrigin(job.tabId)) === state.pageOrigin
+    ? state
+    : null;
 }
 
 /** Starts hearing the tab for a player whose media FrilSub cannot read. */
@@ -2067,6 +2071,15 @@ async function runPrimaryActionForTab(
             : undefined
           : undefined;
 
+    diagnose("source-search", () => ({
+      playerId: selectedPlayer?.id,
+      playheadMs: selectedPlayer?.currentTimeMs,
+      availability: avail.kind,
+      search: search.kind,
+      reason: search.kind === "unsupported" ? search.reason : undefined,
+      kind: audioResources.find(({ id }) => id === resourceId)?.kind,
+    }));
+
     // A partial transcript resumes generation when its media is still reachable.
     const record = eligibleGenerated.find(
       (entry) => entry.status !== "partial" || !resourceId,
@@ -2230,21 +2243,30 @@ async function handleRunnerMessage(
   }
 
   if (message.type === "RUNNER_REPORT_PLAYBACK") {
-    if (message.active && !(await isCurrentListeningJob(message))) {
-      return { ok: false, error: "staleJob" };
+    if (message.active) {
+      const state = await stateOfCurrentJob(message);
+      const player = state?.players.find(({ id }) => id === message.playerId);
+      if (
+        state?.activeJob?.playerId !== message.playerId ||
+        (player?.frameId ?? 0) !== message.frameId
+      ) {
+        return { ok: false, error: "staleJob" };
+      }
     }
     const [injected] = await chrome.scripting.executeScript({
       target: { tabId: message.tabId, frameIds: [message.frameId] },
       func: reportPlaybackInDocument,
-      args: [message.playerId, message.active ? message.jobId : null],
+      args: [message.playerId, message.jobId, message.active],
     });
     return { ok: injected?.result === true };
   }
 
   if (message.type === "RUNNER_GET_STREAM_ID") {
     // The sound of a tab is only for the listening job the user started there.
+    const state = await stateOfCurrentJob(message);
     if (
-      !(await isCurrentListeningJob(message)) ||
+      !state ||
+      !isListening(state) ||
       !(await chrome.permissions.contains(TAB_AUDIO_PERMISSION))
     ) {
       return { ok: false, error: "staleJob" };
@@ -3046,16 +3068,6 @@ async function handlePanelMessage(
       return { ok: true };
     }
 
-    if (message.type === "PANEL_PLAYHEAD_SEEK") {
-      void chrome.runtime
-        .sendMessage({
-          type: "RUNNER_PLAYHEAD_SEEK",
-          tabId,
-          timeMs: message.timeMs,
-        })
-        .catch(() => undefined);
-      return { ok: true };
-    }
     if (message.type === "PANEL_CLOSED_BY_USER") {
       const next: TabPanelState = {
         ...existing,

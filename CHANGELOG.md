@@ -17,6 +17,8 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ### Fixed
 
+- Read a video whose address looks like a part of a stream when it is the player's own address. Only listening was offered before.
+- Count sound as finished only once it was recognized. While listening, sound that was merely heard counted before.
 - Find the stream of a `blob:` player when the user asks for subtitles, from the popup as well as from the panel, instead of asking which file to use.
 - Go on when a frame of the page, such as an advert, never answers. "Generate subtitles" used to wait forever.
 - Refuse live and encrypted streams completely. Listening was still offered after the refusal.
@@ -38,6 +40,8 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Make subtitles without opening an extension tab in Chrome 116 and later. This adds the `offscreen` permission, which shows no warning. Older versions keep the background tab.
 - Stop listening when another video takes over, instead of starting again with that video.
 - Show the first subtitles of a longer video sooner, starting where the user is watching.
+- After a jump in the video, make subtitles for the new position next, also without the floating panel. Work that nobody waits for any more is stopped.
+- While listening, recognize what plays now first, and hold at most about half a minute of sound in memory instead of five minutes.
 - Translate next to recognition, the cues at the playhead first, so that a slow or missing translator no longer delays the original subtitles.
 - Recognize speech on several processor threads, about twice as fast on the tested Apple M2.
 - Download the speech model two files at a time, show the received size, and continue a cancelled or dropped download where it stopped.

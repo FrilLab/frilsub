@@ -1,8 +1,10 @@
+import { diagnose } from "../diagnostics";
 import { computeRms, DEFAULT_TARGET_SAMPLE_RATE } from "../stt-poc/audio";
 import type { PlaybackAnchor } from "../video/playback-clock";
 import {
-  completedWindowRanges,
   type DecodedAudioWindow,
+  mergeRanges,
+  quietestPoint,
   type TimeRange,
   type WindowDescriptor,
   type WindowedAudioSource,
@@ -10,18 +12,32 @@ import {
 } from "./windowed-decoder";
 
 const RATE = DEFAULT_TARGET_SAMPLE_RATE;
-/** Shortest piece worth recognizing while more audio keeps arriving. */
-const MIN_PIECE_MS = 5_000;
+/**
+ * Shortest piece to recognize while more audio keeps arriving. Shorter ones get
+ * clearly more words wrong (docs/RELEASE_2.0.md). Recognizing a piece costs
+ * about the same at any length, so a slow computer gets longer ones.
+ */
+const MIN_PIECE_MS = 4_000;
+const MAX_MIN_PIECE_MS = 10_000;
 /** Sound for the first guess at the language; later guesses wait for more. */
 const FIRST_PROBE_MS = 3_000;
+const NEXT_PROBE_MS = 5_000;
 /** After this long, cut at the quietest point even without a real pause. */
-const SOFT_PIECE_MS = 10_000;
-const MAX_PIECE_MS = 25_000;
+const SOFT_PIECE_MS = 8_000;
+const MAX_PIECE_MS = 15_000;
+/**
+ * Sound waiting to be recognized. Beyond this the subtitles would be too late,
+ * so the oldest is dropped and stays open for another hearing.
+ */
+const MAX_PENDING_MS = 15_000;
+/** The language is not known yet, and telling it may need this much. */
+const MAX_PROBE_PENDING_MS = 30_000;
+/** Drops at least this much at once, not a block at a time. */
+const DROP_STEP_MS = 2_000;
 const MIN_LEFTOVER_MS = 400;
 /** Blocks wait this long so a pause or seek reported late still applies. */
-const SETTLE_MS = 400;
+const SETTLE_MS = 250;
 const JUMP_MS = 350;
-const MAX_PENDING_MS = 5 * 60_000;
 const SILENCE_RMS = 0.004;
 const QUIET_FRAME_MS = 200;
 /** Another length this different means an advert or another video is showing. */
@@ -36,6 +52,8 @@ const LOST_PLAYER_MS = 10_000;
 const MAX_OTHER_MEDIA_MS = 5 * 60_000;
 
 interface Run {
+  /** Counts the viewer's jumps, so speech around a seek is never mixed. */
+  readonly epoch: number;
   startMs: number;
   rate: number;
   samples: Float32Array;
@@ -91,21 +109,6 @@ function soundFrames(
   return joined;
 }
 
-/** Finds the middle of the quietest short frame, and how quiet it is. */
-function quietestPoint(
-  samples: Float32Array,
-  from: number,
-  to: number,
-): { at: number; rms: number } {
-  const frame = toSamples(QUIET_FRAME_MS);
-  let best = { at: to, rms: Number.POSITIVE_INFINITY };
-  for (let start = from; start + frame <= to; start += frame >> 1) {
-    const rms = computeRms(samples, start, start + frame);
-    if (rms <= best.rms) best = { at: start + (frame >> 1), rms };
-  }
-  return best;
-}
-
 /**
  * Turns audio that arrives while a video plays into windows of media time.
  * Pauses, seeks, adverts and parts already heard never reach recognition.
@@ -123,10 +126,16 @@ export function createLiveWindowSource(
 ): LiveWindowSource {
   const windows: WindowDescriptor[] = [];
   const decoded = new Map<number, DecodedAudioWindow>();
+  /** Media time that was recognized, not merely heard. */
   let covered: TimeRange[] = [];
+  const inRecognition = new Map<number, TimeRange>();
+  let minPieceMs = MIN_PIECE_MS;
+  let handedOutAt = 0;
+  /** Recognition has begun, so the language is known. */
+  let probing = true;
   let anchors: PlaybackAnchor[] = [];
   let blocks: { samples: Float32Array; at: number }[] = [];
-  const closed: Run[] = [];
+  let closed: Run[] = [];
   let run: Run | null = null;
   let finished = false;
   let state: LiveAudioState = "waiting";
@@ -153,7 +162,7 @@ export function createLiveWindowSource(
   ];
   /** Heard before: recognized, or still waiting to be. */
   const isHeard = (ms: number) =>
-    [...covered, ...closed.map(spanOf)].some(
+    [...covered, ...inRecognition.values(), ...closed.map(spanOf)].some(
       ([start, end]) => ms >= start && ms < end,
     ) ||
     (run !== null && ms >= run.startMs && ms < spanOf(run)[1] - JUMP_MS);
@@ -181,13 +190,15 @@ export function createLiveWindowSource(
   ) => {
     if (
       run &&
-      (run.rate !== anchor.rate ||
+      (run.epoch !== anchor.epoch ||
+        run.rate !== anchor.rate ||
         Math.abs(startMs - (run.startMs + toMs(run.length) * run.rate)) >
           JUMP_MS)
     ) {
       closeRun();
     }
     run ??= {
+      epoch: anchor.epoch,
       startMs,
       rate: anchor.rate,
       samples: new Float32Array(toSamples(MAX_PIECE_MS)),
@@ -207,14 +218,49 @@ export function createLiveWindowSource(
       );
     }
     run.length += block.length;
+    dropExcess();
   };
 
   const isThisMedia = (anchor: PlaybackAnchor) =>
     anchor.durationMs !== null &&
     Math.abs(anchor.durationMs - meta.durationMs) <= SAME_MEDIA_TOLERANCE_MS;
 
-  const pendingMs = () =>
-    toMs(closed.reduce((sum, item) => sum + item.length, run ? run.length : 0));
+  /** Pending sound, most useful first: what plays now, then earlier places. */
+  const pending = (): Run[] =>
+    [...closed, ...(run ? [run] : [])].sort((a, b) => b.epoch - a.epoch);
+
+  const removeFront = (source: Run, length: number) => {
+    source.samples.copyWithin(0, length, source.length);
+    source.samples.fill(0, source.length - length, source.length);
+    source.length -= length;
+    source.startMs += toMs(length) * source.rate;
+  };
+
+  const dropExcess = () => {
+    const limit = toSamples(probing ? MAX_PROBE_PENDING_MS : MAX_PENDING_MS);
+    while (true) {
+      const waiting = pending();
+      const excess =
+        waiting.reduce((sum, item) => sum + item.length, 0) - limit;
+      if (excess <= 0) return;
+      const oldestEpoch = waiting.at(-1)?.epoch;
+      const oldest = waiting.find((item) => item.epoch === oldestEpoch);
+      if (!oldest) return;
+      const dropped = Math.min(
+        oldest.length,
+        Math.max(excess, toSamples(DROP_STEP_MS)),
+      );
+      diagnose("audio-dropped", () => ({
+        fromMs: Math.round(oldest.startMs),
+        audioMs: Math.round(toMs(dropped)),
+      }));
+      removeFront(oldest, dropped);
+      if (oldest.length === 0) {
+        closed = closed.filter((item) => item !== oldest);
+        if (run === oldest) run = null;
+      }
+    }
+  };
 
   const drain = (untilAt: number) => {
     while (blocks[0] && blocks[0].at <= untilAt) {
@@ -235,8 +281,7 @@ export function createLiveWindowSource(
         !anchor.playing ||
         anchor.volume === 0 ||
         !isThisMedia(anchor) ||
-        replaying ||
-        pendingMs() > MAX_PENDING_MS
+        replaying
       ) {
         closeRun();
         continue;
@@ -250,20 +295,16 @@ export function createLiveWindowSource(
     const samples = source.samples.slice(0, length);
     const sourceStartMs = Math.round(source.startMs);
     const sourceEndMs = Math.round(source.startMs + toMs(length) * source.rate);
-    source.samples.copyWithin(0, length, source.length);
-    source.samples.fill(0, source.length - length, source.length);
-    source.length -= length;
-    source.startMs += toMs(length) * source.rate;
+    removeFront(source, length);
     const descriptor = {
       index: windows.length,
       sourceStartMs,
       sourceEndMs,
-      coreDurationMs: sourceEndMs - sourceStartMs,
       // Length of the audio itself; shorter than its media time when sped up.
       durationMs: toMs(length),
     };
     windows.push(descriptor);
-    covered = completedWindowRanges([descriptor], [descriptor.index], covered);
+    inRecognition.set(descriptor.index, [sourceStartMs, sourceEndMs]);
     const rms = computeRms(samples);
     return {
       ...descriptor,
@@ -279,26 +320,31 @@ export function createLiveWindowSource(
   const nextCut = (source: Run, open: boolean): number => {
     const availableMs = toMs(source.length);
     if (!open && availableMs <= MAX_PIECE_MS) return source.length;
-    if (availableMs < MIN_PIECE_MS) return 0;
+    if (availableMs < minPieceMs) return 0;
     const end = Math.min(source.length, toSamples(MAX_PIECE_MS));
     const quiet = quietestPoint(
       source.samples,
-      toSamples(MIN_PIECE_MS - 1_000),
+      toSamples(minPieceMs - 1_000),
       end,
+      RATE,
     );
     const pause = computeRms(source.samples, 0, end) * 0.25;
-    return availableMs >= SOFT_PIECE_MS || quiet.rms <= pause ? quiet.at : 0;
+    const overdue = availableMs >= Math.max(SOFT_PIECE_MS, 1.5 * minPieceMs);
+    return overdue || quiet.rms <= pause ? quiet.at : 0;
   };
 
   const takeNext = (): DecodedAudioWindow | null => {
-    const first = closed[0];
-    if (first) {
-      const window = takeFrom(first, nextCut(first, false));
-      if (toMs(first.length) < MIN_LEFTOVER_MS) closed.shift();
+    for (const item of pending()) {
+      const cutAt = nextCut(item, item === run);
+      if (cutAt === 0) continue;
+      const window = takeFrom(item, cutAt);
+      if (item !== run && toMs(item.length) < MIN_LEFTOVER_MS) {
+        item.samples.fill(0);
+        closed = closed.filter((other) => other !== item);
+      }
       return window;
     }
-    const cut = run ? nextCut(run, true) : 0;
-    return run && cut > 0 ? takeFrom(run, cut) : null;
+    return null;
   };
 
   const source: LiveWindowSource = {
@@ -311,10 +357,12 @@ export function createLiveWindowSource(
     windows,
     live: {
       async next() {
+        probing = false;
         while (!options.signal?.aborted) {
           const window = takeNext();
           if (window) {
             decoded.set(window.index, window);
+            handedOutAt = performance.now();
             return window.index;
           }
           if (finished) return null;
@@ -322,17 +370,29 @@ export function createLiveWindowSource(
         }
         return null;
       },
+      settle(index, recognized) {
+        const range = inRecognition.get(index);
+        if (!range) return;
+        inRecognition.delete(index);
+        if (recognized) covered = mergeRanges([...covered, range]);
+        const tookMs = performance.now() - handedOutAt;
+        minPieceMs = Math.min(
+          MAX_MIN_PIECE_MS,
+          Math.max(MIN_PIECE_MS, 2 * tookMs),
+        );
+      },
+      completedRanges: () => covered,
       coveredMs: () =>
         covered.reduce((sum, [start, end]) => sum + end - start, 0),
       isComplete: () => isWhole(covered),
     },
     heardToEnd: () =>
       isWhole(
-        completedWindowRanges(
-          [],
-          [],
-          [...covered, ...[...closed, ...(run ? [run] : [])].map(spanOf)],
-        ),
+        mergeRanges([
+          ...covered,
+          ...inRecognition.values(),
+          ...pending().map(spanOf),
+        ]),
       ),
     finishIfOver(now) {
       const last = anchors.at(-1);
@@ -376,7 +436,7 @@ export function createLiveWindowSource(
       if (replaying && !run && source.heardToEnd()) source.finish();
     },
     cover(ranges) {
-      covered = completedWindowRanges([], [], [...covered, ...ranges]);
+      covered = mergeRanges([...covered, ...ranges]);
     },
     finish() {
       if (finished) return;
@@ -400,10 +460,12 @@ export function createLiveWindowSource(
     async readProbeSamples() {
       probes += 1;
       const wanted = toSamples(
-        probes === 1 ? FIRST_PROBE_MS : Math.min(24_000, MIN_PIECE_MS * probes),
+        probes === 1
+          ? FIRST_PROBE_MS
+          : Math.min(24_000, NEXT_PROBE_MS * probes),
       );
       while (!options.signal?.aborted) {
-        const parts = [...closed, ...(run ? [run] : [])].map((item) =>
+        const parts = pending().map((item) =>
           item.samples.subarray(0, item.length),
         );
         const probe = soundFrames(parts, wanted);
@@ -417,10 +479,8 @@ export function createLiveWindowSource(
       window.samples.fill(0);
     },
     releaseAll() {
-      for (const item of [...closed, ...(run ? [run] : []), ...blocks]) {
-        item.samples.fill(0);
-      }
-      closed.length = 0;
+      for (const item of [...pending(), ...blocks]) item.samples.fill(0);
+      closed = [];
       blocks = [];
       run = null;
       finished = true;

@@ -42,7 +42,7 @@ Remove the sentence saying FrilSub does not generate or translate captions. Add 
 
 - After the user asks for subtitles, FrilSub reads the selected video's audio from its original server, without cookies or credentials. Audio is processed in memory and never saved or sent.
 - New on 2026-12-20, still to be approved as text: if the page holds the video as a file in its own memory, FrilSub reads it there, after the same request and only for the selected video. To tell which audio track is playing, it compares the addresses the page has requested. The comparison is not kept or sent.
-- If the user presses "Listen to this tab", FrilSub hears that one tab's sound while the video plays. The sound is held in memory until it is recognized, normally for seconds and never more than about five minutes, and is never saved or sent. Listening ends on stop, navigation, tab close, OFF or revoked access. The microphone and other tabs are never used.
+- If the user presses "Listen to this tab", FrilSub hears that one tab's sound while the video plays. The sound is held in memory until it is recognized, normally for seconds and never more than about half a minute, and is never saved or sent. Listening ends on stop, navigation, tab close, OFF or revoked access. The microphone and other tabs are never used.
 - Generated and translated subtitles stay in session storage for the tab. They are cleared on navigation, tab close, OFF or revoked access.
 - The speech model comes from Hugging Face, only after confirmation, and is checked against a fixed SHA-256. Chrome downloads translation models itself.
 - The speech model stays on the device until the user deletes it from the popup.
@@ -274,6 +274,60 @@ Chrome 159.0.8154.60 on the same machine, on mains power, unless another version
 | Listening permission prompt not answered, real manifest | PASS | No job, no capture (`06168a3`) |
 | No saved model or capture before consent, fresh profile | PASS | 3 of 3 (`247db51`) |
 | Pressing "Allow" or "Deny" in Chrome's own prompts; fullscreen; YouTube listening for 5 minutes and autoplay; Windows, Linux, ChromeOS, other computers, other Chrome versions | NOT TESTED | Needs a person |
+
+### Playback first, 2026-12-20
+
+Chrome 159.0.8154.112 on the same machine (Apple M2, 8 GB), with other programs running. "Before" is `main` at `1714bca`; both builds carry the same local diagnostics (`pnpm build:diagnostics`, never part of the package) and ran in turns. Local pages with public-domain or synthetic speech, speech model stored, permissions granted in advance in a copy of the manifest. Few runs each, so ranges are given instead of tail values unless stated. The figures for directly read media come from earlier states of the same work; only the length of pieces while listening changed after them. The word errors before are those from the section above. These numbers describe this computer and these pages only.
+
+**Where sound comes from.** Checked before anything was changed, because a media address on the page is not yet readable sound.
+
+| Page | Route | Read ahead of playback |
+| --- | --- | --- |
+| MP4, HLS, DASH, paused at the start | Direct | Yes, the whole recording while paused |
+| MP4 whose own address looks like a stream part | Before: listening only. Now: direct | Yes |
+| YouTube without captions, one 19-second video | Listening, after the user asks for it | **No.** Only sound that has played |
+
+**Jumps in directly read media,** from the jump to the first cue at the new position, two rounds:
+
+| | Before | After |
+| --- | --- | --- |
+| MP4, not yet recognized | 1.7–4.2 s, only with the floating panel | 1.6–2.4 s, with or without it |
+| HLS, not yet recognized | 2.7–5.6 s, only with the floating panel | 1.6–2.7 s, with or without it |
+| Already recognized | – | 3–80 ms |
+| Ten quick jumps | – | About 2.1 s after the last one; two recognitions given up |
+| First cue after the start, MP4 | 3.8–4.2 s | 3.2–3.4 s |
+| First cue after the start, HLS | About 3.05 s | About 3.1 s |
+| Words recognized wrongly, real English, MP4 / HLS / DASH | 6.3 / 7.2 / 6.7% | 5.4 / 5.6 / 6.1% |
+
+The first translated cue followed 0.1–0.35 s after the original one.
+
+**Listening,** 100 seconds with five jumps, two runs each, from the last word of a cue to the cue:
+
+| | Before | After |
+| --- | --- | --- |
+| Median | 2.2 and 2.4 s | 2.0 and 2.1 s |
+| 90% within | 4.6 and 4.7 s | 4.0 and 4.3 s |
+| Longest | 5.3 and 5.4 s | 4.4 and 4.5 s |
+| First cue after a jump that is not followed by another | 6.4–7.8 s | 5.4–6.6 s |
+
+The aim of 1–2 seconds is met by about half of the cues. Shorter pieces would be faster but get more words wrong. Ten minutes of real English speech, cut by the rule for listening:
+
+| A piece ends at a pause after | or at a quiet point after | Words wrong | Average piece |
+| --- | --- | --- | --- |
+| 3 s | 7 s | 11.8% | 2.9 s |
+| **4 s (now)** | **8 s** | **9.6%** | **3.9 s** |
+| 5 s (before) | 10 s | 9.2% | 4.9 s |
+| 12 s | 15 s | 6.0% | 12.0 s |
+
+**Length of a window in directly read media,** synthetic speech, characters recognized wrongly and typical time for one window:
+
+| Window | Time | English | Korean | Japanese | Spanish |
+| --- | --- | --- | --- | --- | --- |
+| 5 s | 1.1–1.3 s | 0.1% | 3.3% | 12.3% | 3.5% |
+| 12 s | 1.4–2.6 s | 0.1% | 2.8% | 8.5% | 0.9% |
+| 25 s | 2.5–3.8 s | 0.1% | 2.6% | 11.4% | 0.3% |
+
+Windows of 3 s cut in the middle of speech failed badly (Korean 153%), so the shortest planned window is 6 s, and longer ones follow as soon as there is time. Synthetic voices are clearer than real ones; the Korean and Japanese figures only compare window lengths.
 
 ## Maintainer decisions
 

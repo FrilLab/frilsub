@@ -391,7 +391,6 @@ export type PanelRuntimeMessage =
   | { type: "PANEL_CANCEL_JOB" }
   | { type: "PANEL_CLOSED_BY_USER" }
   | { type: "PANEL_VIDEO_REPLACED" }
-  | { type: "PANEL_PLAYHEAD_SEEK"; timeMs: number }
   | {
       type: "PANEL_SET_POSITION";
       position: {

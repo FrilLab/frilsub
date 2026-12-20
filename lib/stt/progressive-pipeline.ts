@@ -24,12 +24,11 @@ import {
 import type { CapabilityStatus, ChromeAIGlobalScope } from "../ai/types";
 import {
   createPcmWindowedAudioSource,
-  DEFAULT_LOOKAHEAD_MS,
-  DEFAULT_MAX_PENDING_WINDOWS,
   type DecodedAudioWindow,
+  type TimeRange,
   type WindowedAudioSource,
-  WindowedPlaybackScheduler,
 } from "../audio/windowed-decoder";
+import { diagnose } from "../diagnostics";
 import { segmentAudioBuffer } from "../stt-poc/audio";
 import type { AudioChunkWindow, ChunkingOptions } from "../stt-poc/types";
 import { normalizeLanguageTag } from "../subtitles/parser";
@@ -47,6 +46,8 @@ import {
   WHISPER_AUTO_LANGUAGE,
 } from "./languages";
 import { trimOverlappingBoundaryDuplicate } from "./pipeline";
+import { STT_INTERRUPTED } from "./whisper-model";
+import { createWindowFeed, type WindowFeed } from "./window-feed";
 
 export type ProgressiveJobMode = "generate-only" | "generate-and-translate";
 export type ProgressiveJobPhase =
@@ -126,6 +127,8 @@ export interface ProgressiveJobControls {
     targetLanguage: string | null,
     allowDownload: boolean,
   ): void;
+  /** The viewer jumped to another position; `getPriorityStartMs` knows it. */
+  playheadJumped(): void;
 }
 
 export interface ProgressiveSubtitleJobOptions {
@@ -149,13 +152,12 @@ export interface ProgressiveSubtitleJobOptions {
   readonly priorityStartMs?: number;
   /** Optional live playhead getter (ms) so seeks dynamically reprioritize unprocessed windows. */
   readonly getPriorityStartMs?: () => number | undefined;
-  /** Lookahead window (ms) ahead of current playhead. Defaults to 90s. */
-  readonly lookaheadMs?: number;
   /** Optional format-aware windowed source (e.g. RIFF/WAVE windowed decoder) to avoid full-PCM allocation. */
   readonly windowedSource?: WindowedAudioSource;
   /** Optional pre-completed chunks/cues (e.g. from session cache or partial retry). */
   readonly initialCues?: readonly TimedSubtitleCue[];
-  readonly skipChunkIndices?: ReadonlySet<number>;
+  /** Media time that needs no recognition, without the timeline offset. */
+  readonly completedRanges?: readonly TimeRange[];
   readonly initialTranslations?: ReadonlyMap<string, string>;
   readonly initialIntermediateEnglish?: ReadonlyMap<string, string>;
   readonly scope?: ChromeAIGlobalScope;
@@ -188,7 +190,8 @@ export type ProgressiveSubtitleJobResult =
       readonly requestedLanguage: string;
       readonly outputLanguage: string;
       readonly languageDetection?: LocalSttLanguageDetectionResult;
-      readonly completedChunkIndices: readonly number[];
+      /** Recognized or silent media time, without the timeline offset. */
+      readonly completedRanges: readonly TimeRange[];
       readonly failedSttChunkIndices: readonly number[];
       readonly failedTranslationCueIds: readonly string[];
       readonly cancelled: boolean;
@@ -248,6 +251,8 @@ export function createStableCueId(
     : base;
 }
 
+/** Speech for the first guess at the language; more follows if it is unsure. */
+const FIRST_PROBE_SECONDS = 10;
 /** Cues translated between two progress reports. */
 const TRANSLATION_BATCH_SIZE = 6;
 /** Stops a job whose media has become unreachable, keeping finished cues. */
@@ -301,16 +306,6 @@ async function withStallLimit<T>(
   }
 }
 
-function zeroChunkBuffers(chunks: readonly AudioChunkWindow[]): void {
-  for (const chunk of chunks) {
-    try {
-      chunk.samples.fill(0);
-    } catch {
-      // Ignore already detached buffers.
-    }
-  }
-}
-
 async function safeDestroyStt(session: LocalSttSession | null): Promise<void> {
   if (!session) return;
   try {
@@ -320,27 +315,53 @@ async function safeDestroyStt(session: LocalSttSession | null): Promise<void> {
   }
 }
 
-function buildProbeSamples(
-  spokenChunks: readonly AudioChunkWindow[],
-  sampleRate: number,
-  maxSeconds = 30,
-): Float32Array {
-  const maxSamples = Math.max(1, Math.round(sampleRate * maxSeconds));
-  let total = 0;
-  for (const chunk of spokenChunks) {
-    total += chunk.samples.length;
-    if (total >= maxSamples) break;
-  }
-  const length = Math.min(total, maxSamples);
-  const probe = new Float32Array(length);
-  let offset = 0;
-  for (const chunk of spokenChunks) {
-    if (offset >= length) break;
-    const take = Math.min(chunk.samples.length, length - offset);
-    probe.set(chunk.samples.subarray(0, take), offset);
-    offset += take;
-  }
-  return probe;
+/** Gives already extracted audio the same shape as media read in windows. */
+function createChunkSource(
+  audio: ExtractedAudioSource,
+  chunks: readonly AudioChunkWindow[],
+): WindowedAudioSource {
+  return {
+    meta: {
+      id: audio.id,
+      sourceType: audio.sourceType,
+      name: audio.name,
+      format: audio.format,
+      kind: audio.kind,
+      timelineOffsetMs: audio.timelineOffsetMs,
+      durationMs: audio.durationMs,
+      sampleRate: audio.sampleRate,
+      byteLength: audio.byteLength,
+      decodingStrategy: "pcm-subarray",
+    },
+    windows: chunks.map((chunk, index) => ({
+      ...chunk,
+      index,
+    })),
+    async decodeWindow(index) {
+      const chunk = chunks[index];
+      if (!chunk) throw new RangeError(`Chunk is not available: ${index}`);
+      return {
+        ...chunk,
+        index,
+        ownsSamples: true,
+      };
+    },
+    async readProbeSamples(maxSeconds = 30) {
+      const probe = new Float32Array(Math.round(audio.sampleRate * maxSeconds));
+      let length = 0;
+      for (const { isSilence, samples } of chunks) {
+        if (isSilence) continue;
+        const part = samples.subarray(0, probe.length - length);
+        probe.set(part, length);
+        length += part.length;
+      }
+      return probe.subarray(0, length);
+    },
+    releaseWindow: ({ samples }) => void samples.fill(0),
+    releaseAll() {
+      for (const { samples } of chunks) samples.fill(0);
+    },
+  };
 }
 
 /**
@@ -398,22 +419,21 @@ export async function runProgressiveSubtitleJob(
     };
   }
 
-  const windowedSource = options.windowedSource;
-
+  const emptyAudio = !options.windowedSource && audio.samples.length === 0;
+  const source =
+    options.windowedSource ??
+    createChunkSource(
+      audio,
+      emptyAudio || audio.sampleRate <= 0
+        ? []
+        : segmentAudioBuffer(audio.samples, audio.sampleRate, options.chunking),
+    );
+  const live = source.live;
+  /** Windows are cut on demand, so their number is not known ahead. */
+  const open = Boolean(live || source.planWindow);
   if (
-    !windowedSource &&
-    (audio.samples.length === 0 || audio.sampleRate <= 0)
+    open ? !live && source.meta.durationMs <= 0 : source.windows.length === 0
   ) {
-    return {
-      ok: false,
-      status: "empty",
-      errorCode: "audio_empty",
-      message: "Extracted audio contains no samples to transcribe.",
-      elapsedMs: Math.max(0, now() - startTime),
-    };
-  }
-  const live = windowedSource?.live;
-  if (windowedSource && !live && windowedSource.windows.length === 0) {
     return {
       ok: false,
       status: "empty",
@@ -444,35 +464,6 @@ export async function runProgressiveSubtitleJob(
   const languageMode: "auto" | "manual" = autoMode ? "auto" : "manual";
   const engine = options.engine ?? getDefaultLocalSttEngine();
   const skipSilence = options.skipSilenceChunks ?? true;
-  const skipChunkIndices = options.skipChunkIndices ?? new Set<number>();
-
-  const chunks: AudioChunkWindow[] = windowedSource
-    ? []
-    : segmentAudioBuffer(audio.samples, audio.sampleRate, options.chunking);
-  const nonSilentChunks = windowedSource
-    ? []
-    : skipSilence
-      ? chunks.filter((chunk) => !chunk.isSilence)
-      : chunks;
-  const totalUnitCount = windowedSource
-    ? windowedSource.windows.length
-    : chunks.length;
-
-  if (
-    !windowedSource &&
-    nonSilentChunks.length === 0 &&
-    (!options.initialCues || options.initialCues.length === 0)
-  ) {
-    zeroChunkBuffers(chunks);
-    return {
-      ok: false,
-      status: "empty",
-      errorCode: "stt_no_speech",
-      message: "No spoken audio was found to transcribe.",
-      elapsedMs: Math.max(0, now() - startTime),
-    };
-  }
-
   const prepared = await timed("model-init", () =>
     engine.prepare({
       language: requestedLanguage,
@@ -484,7 +475,7 @@ export async function runProgressiveSubtitleJob(
   );
 
   if (!prepared.ok) {
-    zeroChunkBuffers(chunks);
+    source.releaseAll();
     if (prepared.cancelled || options.signal?.aborted) {
       return {
         ok: false,
@@ -531,8 +522,6 @@ export async function runProgressiveSubtitleJob(
   let pendingTranslatedDeltas: ProgressiveCueDelta[] = [];
 
   // Genuine completed audio & translated duration tracking (independent of seek jumps).
-  const completedChunkIndexSet = new Set<number>();
-  let completedAudioDurationMs = 0;
   let completedTranslatedDurationMs = 0;
 
   // State accumulated across finalized units
@@ -546,7 +535,6 @@ export async function runProgressiveSubtitleJob(
   );
   const failedTranslationCueIds: string[] = [];
   const failedSttChunkIndices: number[] = [];
-  const completedChunkIndices: number[] = [];
 
   // Seed pre-completed cues if resuming a partial job or reusing cached ranges.
   if (options.initialCues) {
@@ -565,6 +553,9 @@ export async function runProgressiveSubtitleJob(
 
   let completedChunks = 0;
   let spokenChunks = 0;
+  let feed: WindowFeed | null = null;
+  /** Gives up the window being recognized, but not the model. */
+  let currentChunk: AbortController | null = null;
   let skippedSilenceChunks = 0;
   let generatedThroughMs = finalizedUnits.reduce(
     (max, u) => Math.max(max, u.endMs ?? u.startMs ?? 0),
@@ -789,7 +780,7 @@ export async function runProgressiveSubtitleJob(
       cancelled ||
       failedSttChunkIndices.length > 0 ||
       failedTranslationCueIds.length > 0 ||
-      (live ? !live.isComplete() : completedChunks < totalUnitCount) ||
+      !(feed?.isComplete() ?? false) ||
       (translationEnabled &&
         Boolean(routeKind) &&
         translatedById.size < finalizedUnits.length);
@@ -803,26 +794,20 @@ export async function runProgressiveSubtitleJob(
       jobId,
       phase,
       mode: options.mode,
-      totalDurationMs: windowedSource
-        ? windowedSource.meta.durationMs
-        : audio.durationMs,
-      timelineOffsetMs: windowedSource
-        ? windowedSource.meta.timelineOffsetMs
-        : audio.timelineOffsetMs,
+      totalDurationMs: source.meta.durationMs,
+      timelineOffsetMs: source.meta.timelineOffsetMs,
       generatedThroughMs,
       translatedThroughMs,
       completedAudioDurationMs: Math.min(
-        windowedSource ? windowedSource.meta.durationMs : audio.durationMs,
-        live ? live.coveredMs() : completedAudioDurationMs,
+        source.meta.durationMs,
+        feed?.coveredMs() ?? 0,
       ),
       completedTranslatedDurationMs: Math.min(
-        windowedSource ? windowedSource.meta.durationMs : audio.durationMs,
+        source.meta.durationMs,
         completedTranslatedDurationMs,
       ),
       completedChunks,
-      totalChunks: live
-        ? (windowedSource?.windows.length ?? 0)
-        : totalUnitCount,
+      totalChunks: source.windows.length,
       spokenChunks,
       skippedSilenceChunks,
       failedSttChunkIndices: [...failedSttChunkIndices],
@@ -884,6 +869,10 @@ export async function runProgressiveSubtitleJob(
         if (epoch !== translationEpoch) return;
         translationTimeouts = 0;
         translatedById.set(unit.id, res.text);
+        diagnose("cue-translated", () => ({
+          fromMs: unit.startMs,
+          toMs: unit.endMs,
+        }));
         pendingTranslatedDeltas.push({
           id: unit.id,
           startMs: unit.startMs,
@@ -1066,6 +1055,9 @@ export async function runProgressiveSubtitleJob(
 
   let pendingPreparation: Promise<void> | null = null;
   options.onControls?.({
+    playheadJumped() {
+      if (feed?.reconsider()) currentChunk?.abort();
+    },
     setTranslationTarget(targetLanguage, allowDownload) {
       translationEpoch += 1;
       routeTranslator?.destroy();
@@ -1170,7 +1162,12 @@ export async function runProgressiveSubtitleJob(
   };
   options.signal?.addEventListener("abort", onAbort, { once: true });
 
-  let releasePrefetched: (() => Promise<void>) | null = null;
+  const playheadMs = () =>
+    Math.max(
+      0,
+      (options.getPriorityStartMs?.() ?? options.priorityStartMs ?? 0) -
+        source.meta.timelineOffsetMs,
+    );
   try {
     emitSnapshot("preparing");
 
@@ -1197,22 +1194,10 @@ export async function runProgressiveSubtitleJob(
         };
       }
 
-      const probe = windowedSource
-        ? await timed("probe-audio", () =>
-            windowedSource.readProbeSamples(
-              30,
-              Math.max(
-                0,
-                (options.getPriorityStartMs?.() ??
-                  options.priorityStartMs ??
-                  0) - windowedSource.meta.timelineOffsetMs,
-              ),
-            ),
-          )
-        : buildProbeSamples(nonSilentChunks, audio.sampleRate);
-      const probeSampleRate = windowedSource
-        ? windowedSource.meta.sampleRate
-        : audio.sampleRate;
+      const probe = await timed("probe-audio", () =>
+        source.readProbeSamples(FIRST_PROBE_SECONDS, playheadMs()),
+      );
+      const probeSampleRate = source.meta.sampleRate;
       try {
         if (probe.length === 0) {
           return {
@@ -1227,17 +1212,15 @@ export async function runProgressiveSubtitleJob(
           { samples: probe, sampleRate: probeSampleRate },
           options.signal ? { signal: options.signal } : undefined,
         );
-        // A live source starts with whatever was playing; hear more if unsure.
+        // A few seconds usually tell the language; hear more if unsure.
         for (
           let retry = 0;
-          live &&
-          windowedSource &&
-          retry < 3 &&
+          retry < (live ? 3 : 1) &&
           (!languageDetection.language || languageDetection.mixedOrUncertain);
           retry += 1
         ) {
-          const longer = await windowedSource.readProbeSamples();
-          if (longer.length === 0) break;
+          const longer = await source.readProbeSamples(30, playheadMs());
+          if (longer.length <= probe.length) break;
           languageDetection = await session.detectLanguage(
             { samples: longer, sampleRate: probeSampleRate },
             options.signal ? { signal: options.signal } : undefined,
@@ -1313,183 +1296,84 @@ export async function runProgressiveSubtitleJob(
 
     emitSnapshot("processing");
 
-    const baseTimelineOffsetMs = windowedSource
-      ? windowedSource.meta.timelineOffsetMs
-      : audio.timelineOffsetMs;
-
-    // Build unified window descriptors for playback-priority & seek-aware scheduling.
-    const descriptors = windowedSource
-      ? windowedSource.windows
-      : chunks.map((c, idx) => {
-          const prev = idx > 0 ? chunks[idx - 1] : undefined;
-          const overlapLead =
-            prev && c.sourceStartMs < prev.sourceEndMs
-              ? prev.sourceEndMs - c.sourceStartMs
-              : 0;
-          return {
-            index: c.index,
-            sourceStartMs: c.sourceStartMs,
-            sourceEndMs: c.sourceEndMs,
-            coreDurationMs: Math.max(0, c.durationMs - overlapLead),
-            durationMs: c.durationMs,
-          };
-        });
-
-    // Precompute next spoken chunk start timestamp for overlap boundary holding.
-    const nextSpokenStartByIndex = new Map<number, number>();
-    for (let i = 0; i < descriptors.length; i += 1) {
-      for (let j = i + 1; j < descriptors.length; j += 1) {
-        const nextDesc = descriptors[j];
-        if (!nextDesc) continue;
-        if (!windowedSource) {
-          const nextChunk = chunks[j];
-          if (skipSilence && nextChunk?.isSilence) continue;
-        }
-        nextSpokenStartByIndex.set(
-          i,
-          baseTimelineOffsetMs + nextDesc.sourceStartMs,
-        );
-        break;
-      }
-    }
-
-    // Account for any already-skipped chunk durations upfront.
-    for (const idx of skipChunkIndices) {
-      const desc = descriptors[idx];
-      if (desc && !completedChunkIndexSet.has(idx)) {
-        completedChunkIndexSet.add(idx);
-        completedChunkIndices.push(idx);
-        completedChunks += 1;
-        completedAudioDurationMs += desc.coreDurationMs;
-        generatedThroughMs = Math.max(
-          generatedThroughMs,
-          baseTimelineOffsetMs + desc.sourceEndMs,
-        );
-      }
-    }
-
-    const scheduler = new WindowedPlaybackScheduler({
-      windows: descriptors,
-      timelineOffsetMs: baseTimelineOffsetMs,
-      initialPlayheadMs:
-        options.getPriorityStartMs?.() ?? options.priorityStartMs ?? 0,
-      lookaheadMs: options.lookaheadMs ?? DEFAULT_LOOKAHEAD_MS,
-      maxPendingWindows: DEFAULT_MAX_PENDING_WINDOWS,
-      skipIndices: skipChunkIndices,
+    const baseTimelineOffsetMs = source.meta.timelineOffsetMs;
+    feed = createWindowFeed(source, {
+      playheadMs,
+      completed: options.completedRanges ?? [],
+      ...(options.signal ? { signal: options.signal } : {}),
     });
+    /** Fixed windows may overlap; both then hear the words in between. */
+    const overlapStartMs = (index: number): number | undefined => {
+      if (open) return undefined;
+      const next = source.windows
+        .slice(index + 1)
+        .find((window) => !("isSilence" in window && window.isSilence));
+      return next && baseTimelineOffsetMs + next.sourceStartMs;
+    };
 
-    let previousChunkOrderIdx: number | null = null;
+    let previous: DecodedAudioWindow | null = null;
     let consecutiveReadFailures = 0;
-    /** Reads the next window while the current one is being recognized. */
-    let prefetched: {
-      readonly index: number;
-      readonly window: Promise<DecodedAudioWindow>;
-    } | null = null;
-    const discardPrefetched = async () => {
-      const unused = prefetched;
-      prefetched = null;
-      const window = await unused?.window.catch(() => null);
-      if (window) windowedSource?.releaseWindow(window);
-    };
-    const readWindow = async (
-      source: WindowedAudioSource,
-      index: number,
-    ): Promise<DecodedAudioWindow> => {
-      if (prefetched?.index === index) {
-        const { window } = prefetched;
-        prefetched = null;
-        return window;
-      }
-      // After a seek another window is due; never read two at once.
-      await discardPrefetched();
-      return source.decodeWindow(index);
-    };
-    releasePrefetched = discardPrefetched;
     while (true) {
+      const requestedAt = now();
+      const fed = await timed("decode-window", () =>
+        (feed as WindowFeed).next(),
+      );
       if (options.signal?.aborted) {
         cancelled = true;
+        if (fed && "window" in fed) source.releaseWindow(fed.window);
         break;
       }
-      const livePlayhead =
-        options.getPriorityStartMs?.() ?? options.priorityStartMs;
-      const i = live
-        ? await live.next()
-        : scheduler.nextWindowIndex(livePlayhead);
-      if (i === null) break;
-      scheduler.markInFlight(i);
+      if (!fed) break;
+      const i = fed.index;
 
-      if (previousChunkOrderIdx !== null && i !== previousChunkOrderIdx + 1) {
-        // Flush boundary segments when seeking or wrapping around non-sequentially.
-        if (heldBoundary.length > 0 && !options.signal?.aborted) {
-          const toFlush = heldBoundary;
-          heldBoundary = [];
-          commitSegments(toFlush);
+      if ("error" in fed) {
+        // One unreadable window must not discard the rest of the recording.
+        mediaErrorCode =
+          fed.error instanceof Error ? fed.error.message : "audioUnavailable";
+        consecutiveReadFailures += 1;
+        feed.settle("failed");
+        failedSttChunkIndices.push(i);
+        completedChunks += 1;
+        emitSnapshot("processing");
+        if (
+          mediaErrorCode === "permissionDenied" ||
+          consecutiveReadFailures >= MAX_CONSECUTIVE_READ_FAILURES
+        ) {
+          break;
         }
+        continue;
+      }
+      consecutiveReadFailures = 0;
+      const { window } = fed;
+      const readyAt = now();
+      const {
+        samples: chunkSamples,
+        sampleRate: chunkSampleRate,
+        sourceStartMs: chunkSourceStartMs,
+        sourceEndMs: chunkSourceEndMs,
+        durationMs: chunkDurationMs,
+      } = window;
+      diagnose("window-decoded", () => ({
+        index: i,
+        fromMs: chunkSourceStartMs,
+        toMs: chunkSourceEndMs,
+        audioMs: Math.round((chunkSamples.length / chunkSampleRate) * 1000),
+        silence: window.isSilence,
+        waitedMs: Math.round(readyAt - requestedAt),
+      }));
+
+      const follows =
+        previous !== null &&
+        chunkSourceStartMs > previous.sourceStartMs &&
+        chunkSourceStartMs <= previous.sourceEndMs + 50;
+      if (previous && !follows) {
+        // Another place in the recording: nothing is left to reconcile.
+        const toFlush = heldBoundary;
+        heldBoundary = [];
+        commitSegments(toFlush);
         lastFinalizedSegment = null;
       }
-      previousChunkOrderIdx = i;
-
-      let decodedWin: DecodedAudioWindow | null = null;
-      let chunkIndex: number;
-      let chunkSamples: Float32Array;
-      let chunkSampleRate: number;
-      let chunkSourceStartMs: number;
-      let chunkSourceEndMs: number;
-      let chunkDurationMs: number;
-      let chunkCoreDurationMs: number;
-      let chunkIsSilence: boolean;
-
-      if (windowedSource) {
-        try {
-          decodedWin = await timed("decode-window", () =>
-            readWindow(windowedSource, i),
-          );
-          consecutiveReadFailures = 0;
-        } catch (error) {
-          if (options.signal?.aborted) {
-            cancelled = true;
-            break;
-          }
-          // One unreadable window must not discard the rest of the recording.
-          mediaErrorCode =
-            error instanceof Error ? error.message : "audioUnavailable";
-          consecutiveReadFailures += 1;
-          scheduler.markFailed(i);
-          failedSttChunkIndices.push(i);
-          completedChunks += 1;
-          emitSnapshot("processing");
-          if (
-            mediaErrorCode === "permissionDenied" ||
-            consecutiveReadFailures >= MAX_CONSECUTIVE_READ_FAILURES
-          ) {
-            break;
-          }
-          continue;
-        }
-        chunkIndex = decodedWin.index;
-        chunkSamples = decodedWin.samples;
-        chunkSampleRate = decodedWin.sampleRate;
-        chunkSourceStartMs = decodedWin.sourceStartMs;
-        chunkSourceEndMs = decodedWin.sourceEndMs;
-        chunkDurationMs = decodedWin.durationMs;
-        chunkCoreDurationMs = decodedWin.coreDurationMs;
-        chunkIsSilence = decodedWin.isSilence;
-      } else {
-        const chunk = chunks[i];
-        const desc = descriptors[i];
-        if (!chunk || !desc) {
-          scheduler.markCompleted(i);
-          continue;
-        }
-        chunkIndex = chunk.index;
-        chunkSamples = chunk.samples;
-        chunkSampleRate = chunk.sampleRate;
-        chunkSourceStartMs = chunk.sourceStartMs;
-        chunkSourceEndMs = chunk.sourceEndMs;
-        chunkDurationMs = chunk.durationMs;
-        chunkCoreDurationMs = desc.coreDurationMs;
-        chunkIsSilence = chunk.isSilence;
-      }
+      previous = window;
 
       const chunkAbsStartMs = baseTimelineOffsetMs + chunkSourceStartMs;
       const chunkAbsEndMs = baseTimelineOffsetMs + chunkSourceEndMs;
@@ -1499,30 +1383,14 @@ export async function runProgressiveSubtitleJob(
           ? (chunkSourceEndMs - chunkSourceStartMs) / chunkDurationMs
           : 1;
 
-      if (chunkIsSilence && skipSilence) {
-        // Release window memory immediately on silence skip.
-        if (decodedWin && windowedSource) {
-          windowedSource.releaseWindow(decodedWin);
-        } else {
-          try {
-            chunkSamples.fill(0);
-          } catch {
-            // Ignore detached buffer.
-          }
-        }
-        // Silence cleanly separates overlapping regions, so flush held boundary segments.
-        if (heldBoundary.length > 0) {
-          const toFlush = heldBoundary;
-          heldBoundary = [];
-          commitSegments(toFlush);
-        }
+      if (window.isSilence && skipSilence) {
+        source.releaseWindow(window);
+        // Silence cleanly separates overlapping regions.
+        const toFlush = heldBoundary;
+        heldBoundary = [];
+        commitSegments(toFlush);
         skippedSilenceChunks += 1;
-        scheduler.markCompleted(i);
-        if (!completedChunkIndexSet.has(chunkIndex)) {
-          completedChunkIndexSet.add(chunkIndex);
-          completedChunkIndices.push(chunkIndex);
-          completedAudioDurationMs += chunkCoreDurationMs;
-        }
+        feed.settle("recognized");
         completedChunks += 1;
         generatedThroughMs = Math.max(generatedThroughMs, chunkAbsEndMs);
         emitSnapshot("processing");
@@ -1531,24 +1399,15 @@ export async function runProgressiveSubtitleJob(
 
       spokenChunks += 1;
 
-      if (windowedSource && !live) {
-        const index = scheduler.nextWindowIndex(
-          options.getPriorityStartMs?.() ?? options.priorityStartMs,
-        );
-        if (index !== null) {
-          const window = windowedSource.decodeWindow(index);
-          // A failure counts when, and only if, this window is needed.
-          window.catch(() => undefined);
-          prefetched = { index, window };
-        }
-      }
+      feed.readAhead();
 
       // Read before recognition, which may take the samples away.
       const audible = findAudibleFrames(chunkSamples, chunkSampleRate);
+      currentChunk = new AbortController();
       try {
         const output = await session.transcribeChunk(
           {
-            chunkIndex,
+            chunkIndex: i,
             samples: chunkSamples,
             sampleRate: chunkSampleRate,
             sourceStartMs: chunkAbsStartMs,
@@ -1556,7 +1415,10 @@ export async function runProgressiveSubtitleJob(
             durationMs: chunkDurationMs,
             language: outputLanguage,
           },
-          options.signal ? { signal: options.signal } : undefined,
+          {
+            ...(options.signal ? { signal: options.signal } : {}),
+            interrupt: currentChunk.signal,
+          },
         );
 
         const chunkSegments: NormalizedSegment[] = [];
@@ -1599,7 +1461,7 @@ export async function runProgressiveSubtitleJob(
             endMs >= startMs;
 
           chunkSegments.push({
-            chunkIndex,
+            chunkIndex: i,
             chunkStartMs: chunkAbsStartMs,
             chunkEndMs: chunkAbsEndMs,
             startMs: validRange ? startMs : null,
@@ -1618,7 +1480,7 @@ export async function runProgressiveSubtitleJob(
         ];
         heldBoundary = [];
 
-        const nextSpokenStartMs = nextSpokenStartByIndex.get(i);
+        const nextSpokenStartMs = overlapStartMs(i);
         const overlapsNext =
           nextSpokenStartMs !== undefined && nextSpokenStartMs < chunkAbsEndMs;
 
@@ -1626,7 +1488,7 @@ export async function runProgressiveSubtitleJob(
         for (const seg of combinedToProcess) {
           if (
             overlapsNext &&
-            seg.chunkIndex === chunkIndex &&
+            seg.chunkIndex === i &&
             seg.endMs !== null &&
             nextSpokenStartMs !== undefined &&
             seg.endMs > nextSpokenStartMs
@@ -1638,13 +1500,15 @@ export async function runProgressiveSubtitleJob(
           }
         }
 
+        feed.settle("recognized");
         commitSegments(readyNow);
-        scheduler.markCompleted(i);
-        if (!completedChunkIndexSet.has(chunkIndex)) {
-          completedChunkIndexSet.add(chunkIndex);
-          completedChunkIndices.push(chunkIndex);
-          completedAudioDurationMs += chunkCoreDurationMs;
-        }
+        diagnose("window-recognized", () => ({
+          index: i,
+          fromMs: chunkSourceStartMs,
+          toMs: chunkSourceEndMs,
+          cues: readyNow.length,
+          tookMs: Math.round(now() - readyAt),
+        }));
         generatedThroughMs = Math.max(
           generatedThroughMs,
           overlapsNext && nextSpokenStartMs !== undefined
@@ -1659,25 +1523,28 @@ export async function runProgressiveSubtitleJob(
           cancelled = true;
           break;
         }
+        if (error instanceof Error && error.message === STT_INTERRUPTED) {
+          // The viewer waits elsewhere; this part is recognized another time.
+          diagnose("window-interrupted", () => ({
+            index: i,
+            tookMs: Math.round(now() - readyAt),
+          }));
+          feed.settle(null);
+          spokenChunks -= 1;
+          continue;
+        }
         // Flush any already valid held segments before recording this chunk failure.
         if (heldBoundary.length > 0) {
           const toFlush = heldBoundary;
           heldBoundary = [];
           commitSegments(toFlush);
         }
-        scheduler.markFailed(i);
-        failedSttChunkIndices.push(chunkIndex);
+        feed.settle("failed");
+        failedSttChunkIndices.push(i);
       } finally {
-        // Release temporary chunk/window audio memory immediately after transcription.
-        if (decodedWin && windowedSource) {
-          windowedSource.releaseWindow(decodedWin);
-        } else {
-          try {
-            chunkSamples.fill(0);
-          } catch {
-            // Ignore detached buffer.
-          }
-        }
+        // Release window audio immediately after transcription.
+        currentChunk = null;
+        source.releaseWindow(window);
       }
 
       completedChunks += 1;
@@ -1746,10 +1613,9 @@ export async function runProgressiveSubtitleJob(
     // A translator that becomes ready from here on is closed by its own step.
     translationEpoch += 1;
     options.signal?.removeEventListener("abort", onAbort);
-    zeroChunkBuffers(chunks);
-    const prefetchReleased = releasePrefetched?.();
-    windowedSource?.releaseAll();
-    await Promise.all([safeDestroyStt(session), prefetchReleased]);
+    const feedReleased = (feed as WindowFeed | null)?.release();
+    source.releaseAll();
+    await Promise.all([safeDestroyStt(session), feedReleased]);
     (routeTranslator as ReusableRouteTranslator | null)?.destroy();
   }
 
@@ -1825,7 +1691,7 @@ export async function runProgressiveSubtitleJob(
     requestedLanguage,
     outputLanguage,
     ...(languageDetection ? { languageDetection } : {}),
-    completedChunkIndices,
+    completedRanges: (feed as WindowFeed | null)?.completedRanges() ?? [],
     failedSttChunkIndices,
     failedTranslationCueIds,
     cancelled,

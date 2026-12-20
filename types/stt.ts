@@ -79,7 +79,14 @@ export interface LocalSttSession {
   ): Promise<LocalSttLanguageDetectionResult>;
   transcribeChunk(
     input: LocalSttChunkInput,
-    options?: { signal?: AbortSignal },
+    options?: {
+      signal?: AbortSignal;
+      /**
+       * Asks to give up only this chunk and keep the model. The promise then
+       * rejects with `stt_interrupted`, or still resolves if it was too late.
+       */
+      interrupt?: AbortSignal;
+    },
   ): Promise<LocalSttChunkOutput>;
   destroy(): void | Promise<void>;
 }

@@ -183,6 +183,7 @@ describe("demuxed windowed source", () => {
       timelineOffsetMs: 0,
     });
     expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    source.planWindow?.(0, 2_000);
     const window = await source.decodeWindow(0);
     expect(window.isSilence).toBe(false);
     expect(window.samples.length).toBe(

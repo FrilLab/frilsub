@@ -248,12 +248,6 @@ export function isPanelRuntimeMessage(
     case "PANEL_CLOSED_BY_USER":
     case "PANEL_VIDEO_REPLACED":
       return true;
-    case "PANEL_PLAYHEAD_SEEK":
-      return (
-        typeof message.timeMs === "number" &&
-        Number.isFinite(message.timeMs) &&
-        message.timeMs >= 0
-      );
     case "PANEL_SET_POSITION": {
       const pos = message.position as Record<string, unknown> | undefined;
       return (

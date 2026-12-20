@@ -1,4 +1,5 @@
 import type { AudioEntry } from "../../types/audio";
+import type { LocalSttEngine } from "../../types/stt";
 import type {
   CancelledGeneration,
   RunnerProgressText,
@@ -25,12 +26,8 @@ import {
 } from "../audio/recorded-media";
 import { loadSegmentedVodWindowedSource } from "../audio/segmented-vod";
 import { openTabAudioSource } from "../audio/tab-audio";
-import {
-  completedWindowRanges,
-  type TimeRange,
-  type WindowedAudioSource,
-  windowsWithinRanges,
-} from "../audio/windowed-decoder";
+import type { TimeRange, WindowedAudioSource } from "../audio/windowed-decoder";
+import { diagnose } from "../diagnostics";
 import { webOrigin } from "../permissions";
 import { getDefaultLocalSttEngine } from "../stt/engine";
 import {
@@ -52,6 +49,12 @@ import {
 import { WHISPER_BASE_Q8_REVISION } from "../stt/whisper-model";
 import { clearTimings, timed } from "../timing";
 import { type FailureStage, failureStageFor } from "../video/audio-action";
+import {
+  isPlaybackAnchorMessage,
+  type PlaybackAnchor,
+  type PlaybackAnchorMessage,
+  playbackPositionMs,
+} from "../video/playback-clock";
 import {
   RUNNER_PORT,
   type RunnerConsent,
@@ -85,6 +88,7 @@ type StartTranslationCommand = {
   tabRevision: number;
   jobId: string;
   playerId: string | null;
+  frameId?: number;
   sourceTrack: SubtitleTrack;
   sourceLanguage: string;
   detectedSourceLanguage: string;
@@ -105,12 +109,6 @@ type ConfirmConsentCommand = {
   jobId: string;
 };
 
-type PlayheadSeekCommand = {
-  type: "RUNNER_PLAYHEAD_SEEK";
-  tabId: number;
-  timeMs: number;
-};
-
 type SetTranslationCommand = {
   type: "RUNNER_SET_TRANSLATION";
   tabId: number;
@@ -125,7 +123,6 @@ type RunnerCommand =
   | StartTranslationCommand
   | CancelJobCommand
   | ConfirmConsentCommand
-  | PlayheadSeekCommand
   | SetTranslationCommand
   | { type: "RUNNER_PING" };
 
@@ -134,6 +131,13 @@ interface ActiveRunnerTask extends RunnerTaskView {
   readonly playerId: string | null;
   readonly controller: AbortController;
   status: RunnerProgressText;
+  /** Last valid report of the player this job belongs to. */
+  playback?: PlaybackAnchor | undefined;
+  /** Length of the job's media once known, to tell it from an advert. */
+  mediaMs?: number;
+  readonly startMs: number;
+  /** The viewer jumped; what is being read may not be needed next. */
+  onJump?: (() => void) | undefined;
   /** Present while speech recognition runs; changes translation in place. */
   setTranslation?: ProgressiveJobControls["setTranslationTarget"] | undefined;
   /** Resolves with the finished cues once a cancelled recognition run stops. */
@@ -145,7 +149,6 @@ interface ActiveRunnerTask extends RunnerTaskView {
 
 let host: RunnerHost;
 const activeTasks = new Map<number, ActiveRunnerTask>();
-const livePlayheadByTab = new Map<number, number>();
 const translatorPool = new TranslatorSessionPool();
 let idleCloseTimer: number | null = null;
 const IDLE_CLOSE_MS = 4_000;
@@ -196,6 +199,68 @@ async function readPageBlob(
     end,
   } satisfies RunnerRuntimeMessage)) as { part?: PageBlobPart | null } | null;
   return reply?.part ?? null;
+}
+
+/** Has the page report the position of the job's player, or stop doing so. */
+async function reportPlayback(
+  job: {
+    readonly tabId: number;
+    readonly jobId: string;
+    readonly playerId: string | null;
+    readonly frameId?: number;
+  },
+  active: boolean,
+): Promise<boolean> {
+  if (!job.playerId) return false;
+  const reply = (await chrome.runtime
+    .sendMessage({
+      type: "RUNNER_REPORT_PLAYBACK",
+      tabId: job.tabId,
+      frameId: job.frameId ?? 0,
+      playerId: job.playerId,
+      jobId: job.jobId,
+      active,
+    } satisfies RunnerRuntimeMessage)
+    .catch(() => null)) as { ok?: boolean } | null;
+  return reply?.ok === true;
+}
+
+/** The viewer's position in the job's media, newest report first. */
+function playheadOf(task: ActiveRunnerTask): number {
+  return task.playback
+    ? playbackPositionMs(task.playback, Date.now())
+    : task.startMs;
+}
+
+/** An advert in the same player says nothing about the job's media. */
+function showsJobMedia(
+  { mediaMs }: ActiveRunnerTask,
+  { durationMs }: PlaybackAnchor,
+): boolean {
+  return (
+    mediaMs === undefined ||
+    (durationMs !== null &&
+      Math.abs(durationMs - mediaMs) <= 1_500 + mediaMs * 0.005)
+  );
+}
+
+function takePlaybackReport(
+  { jobId, playerId, anchor }: PlaybackAnchorMessage,
+  tabId: number | undefined,
+) {
+  const task = tabId === undefined ? undefined : activeTasks.get(tabId);
+  if (!task || task.jobId !== jobId || task.playerId !== playerId) return;
+  const last = task.playback;
+  if (last && (anchor.at < last.at || anchor.epoch < last.epoch)) return;
+  if (!showsJobMedia(task, anchor)) return;
+  task.playback = anchor;
+  if (last?.epoch === anchor.epoch) return;
+  diagnose("playhead", () => ({
+    playheadMs: Math.round(anchor.timeMs),
+    epoch: anchor.epoch,
+    playing: anchor.playing,
+  }));
+  task.onJump?.();
 }
 
 function formatDuration(ms: number): string {
@@ -357,6 +422,8 @@ function mapKnownErrorKey(error: unknown, fallback: string): string {
 }
 
 const SNAPSHOT_INTERVAL_MS = 250;
+/** Subtitles this close to the playhead are shown without waiting. */
+const SOON_MS = 5_000;
 
 const ACTIVITY_LABELS: Readonly<Record<JobActivity, string>> = {
   waiting_audio: "activityWaiting",
@@ -394,6 +461,7 @@ async function executeGenerationInsideTask(
   cmd: StartGenerationCommand,
 ) {
   const { controller } = task;
+  let earlySession: ReturnType<LocalSttEngine["prepare"]> | null = null;
   let reportListening: (() => void) | undefined;
   let windowedSource: WindowedAudioSource | null = null;
   const isCurrent = () =>
@@ -409,6 +477,13 @@ async function executeGenerationInsideTask(
     window.clearTimeout(snapTimer);
     windowedSource?.releaseAll();
     windowedSource = null;
+    task.onJump = undefined;
+    void reportPlayback(cmd, false);
+    void earlySession?.then(
+      (early) => early.ok && early.session.destroy(),
+      () => undefined,
+    );
+    earlySession = null;
     if (activeTasks.get(cmd.tabId)?.jobId === cmd.jobId) {
       activeTasks.delete(cmd.tabId);
     }
@@ -538,6 +613,17 @@ async function executeGenerationInsideTask(
       }
     }
 
+    // The model loads while the media opens, unless finished subtitles of this
+    // page may make it unnecessary.
+    const loadModel = () =>
+      timed("model-load", () =>
+        engine.prepare({ language: sttLang, signal: attempt.signal }),
+      );
+    if (cmd.existingGeneratedRecords.every((it) => it.status === "partial")) {
+      earlySession = loadModel();
+      earlySession.catch(() => undefined);
+    }
+
     // Fetch & decode authorized recorded media offline.
     task.stage = "acquisition";
     task.status = { key: "audioStage_fetching" };
@@ -566,11 +652,8 @@ async function executeGenerationInsideTask(
     let fingerprint: string | null = null;
     let heardState: LiveAudioState = "waiting";
     let otherVideo = false;
-    const playheadMs = Math.max(
-      0,
-      (livePlayheadByTab.get(cmd.tabId) ?? cmd.priorityStartMs ?? 0) -
-        (cmd.resource.timelineOffsetMs ?? 0),
-    );
+    // Listening starts its own reports, which its sound depends on.
+    if (cmd.resource.kind !== "tab-audio") void reportPlayback(cmd, true);
     let coverEarlier: ((ranges: readonly TimeRange[]) => void) | undefined;
     if (cmd.resource.kind === "tab-audio") {
       if (!cmd.playerId) throw new Error("audioUnavailable");
@@ -595,17 +678,7 @@ async function executeGenerationInsideTask(
             endAttempt();
           },
           getStreamId: () => host.getTabStreamId(cmd),
-          reportPlayback: async (active) => {
-            const reply = (await chrome.runtime.sendMessage({
-              type: "RUNNER_REPORT_PLAYBACK",
-              tabId: cmd.tabId,
-              frameId: cmd.frameId ?? 0,
-              playerId,
-              jobId: cmd.jobId,
-              active,
-            } satisfies RunnerRuntimeMessage)) as { ok?: boolean } | null;
-            return reply?.ok === true;
-          },
+          reportPlayback: (active) => reportPlayback(cmd, active),
         }),
       );
       windowedSource = opened.source;
@@ -620,7 +693,6 @@ async function executeGenerationInsideTask(
         loadSegmentedVodWindowedSource(cmd.resource.url, kind, baseAudioMeta, {
           signal: controller.signal,
           authorizeUrl,
-          playheadMs,
           selection: {
             language: cmd.sourceLanguage,
             observedUrls: cmd.observedUrls ?? [],
@@ -637,7 +709,7 @@ async function executeGenerationInsideTask(
             controller.signal,
           ),
           baseAudioMeta,
-          { signal: controller.signal, playheadMs },
+          { signal: controller.signal },
         ),
       );
       windowedSource = opened.source;
@@ -647,7 +719,6 @@ async function executeGenerationInsideTask(
         openRecordedMediaSource(cmd.resource.url, baseAudioMeta, {
           signal: controller.signal,
           authorizeUrl,
-          playheadMs,
         }),
       );
       windowedSource = opened.source;
@@ -659,7 +730,19 @@ async function executeGenerationInsideTask(
     }
 
     task.stage = "recognition";
-    const { meta: sourceMeta, windows: mediaWindows, live } = windowedSource;
+    const route = windowedSource;
+    diagnose("route", () => ({
+      kind: cmd.resource.kind,
+      strategy: route.live ? "live-capture" : route.meta.decodingStrategy,
+      playerId: cmd.playerId,
+      durationMs: route.meta.durationMs,
+      playheadMs: Math.round(playheadOf(task)),
+    }));
+    const { meta: sourceMeta, live } = windowedSource;
+    task.mediaMs = sourceMeta.durationMs + sourceMeta.timelineOffsetMs;
+    if (task.playback && !showsJobMedia(task, task.playback)) {
+      task.playback = undefined;
+    }
     const cacheQuery = {
       sourceType: sourceMeta.sourceType,
       pageOrigin: sourceMeta.pageOrigin,
@@ -689,7 +772,10 @@ async function executeGenerationInsideTask(
       const cacheTargetLanguage = cmd.withTranslation
         ? await resolveTargetLanguageForJob(cmd, detectedLang)
         : cmd.targetLanguage;
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        finishCleanup();
+        return;
+      }
       const cachedTr = cmd.withTranslation
         ? findMatchingCachedTranslation(
             cachedMatch,
@@ -751,18 +837,14 @@ async function executeGenerationInsideTask(
       return;
     }
 
-    const finishedWindows = windowsWithinRanges(
-      mediaWindows,
-      cachedMatch?.completedRanges ?? [],
-    );
+    const finishedRanges = cachedMatch?.completedRanges ?? [];
     const resumePartial =
       cachedMatch?.status === "partial" &&
       cachedMatch.recognizedTrack.timing === "timed" &&
-      (live ? cachedMatch.completedRanges : finishedWindows)?.length
+      finishedRanges.length > 0
         ? cachedMatch
         : null;
-    const earlierRanges = live ? (resumePartial?.completedRanges ?? []) : [];
-    coverEarlier?.(earlierRanges);
+    if (resumePartial) coverEarlier?.(finishedRanges);
     const partialTargetLanguage =
       resumePartial && cmd.withTranslation
         ? await resolveTargetLanguageForJob(
@@ -770,7 +852,10 @@ async function executeGenerationInsideTask(
             resumePartial.recognizedTrack.language ?? cmd.sourceLanguage,
           )
         : cmd.targetLanguage;
-    if (!isCurrent()) return;
+    if (!isCurrent()) {
+      finishCleanup();
+      return;
+    }
     const cachedPartialTr = resumePartial
       ? findMatchingCachedTranslation(
           resumePartial,
@@ -779,19 +864,15 @@ async function executeGenerationInsideTask(
           resumePartial.recognizedTrack.language,
         )
       : null;
-    // Cues of any window that will be recognized again would appear twice.
+    // Cues of any part that will be recognized again would appear twice.
     const initialCues =
       resumePartial?.recognizedTrack.timing === "timed"
-        ? resumePartial.recognizedTrack.cues.filter(
-            (cue) =>
-              live ||
-              finishedWindows.some((window) => {
-                const atMs = cue.startMs - sourceMeta.timelineOffsetMs;
-                return (
-                  atMs >= window.sourceStartMs && atMs < window.sourceEndMs
-                );
-              }),
-          )
+        ? resumePartial.recognizedTrack.cues.filter((cue) => {
+            const atMs = cue.startMs - sourceMeta.timelineOffsetMs;
+            return finishedRanges.some(
+              ([start, end]) => atMs >= start - 50 && atMs < end,
+            );
+          })
         : [];
     const initialCueIds = new Set(initialCues.map((cue) => cue.id));
     const initialTranslations =
@@ -886,6 +967,21 @@ async function executeGenerationInsideTask(
     if (live) reportListening = reportProgress;
     reportProgress();
 
+    /** New subtitles for what the viewer is seeing or about to see. */
+    const showsSoon = (snap: ProgressiveJobSnapshot) => {
+      const atMs = playheadOf(task);
+      return [
+        ...(snap.newlyFinalizedOriginalCues ?? []),
+        ...(snap.newlyTranslatedCues ?? []),
+      ].some(
+        ({ startMs, endMs }) =>
+          startMs !== null &&
+          endMs !== null &&
+          endMs > atMs - SOON_MS &&
+          startMs < atMs + SOON_MS,
+      );
+    };
+
     const pushProgressiveSnap = (snap: ProgressiveJobSnapshot) => {
       if (!isCurrent()) return;
       window.clearTimeout(snapTimer);
@@ -893,6 +989,7 @@ async function executeGenerationInsideTask(
       const stageChanged = snap.translationStage !== lastReportedTrStage;
       const isImmediate =
         stageChanged ||
+        showsSoon(snap) ||
         snap.completedOriginalCues === 1 ||
         snap.completedTranslatedCues === 1 ||
         snap.recognitionDone !== (lastSnap?.recognitionDone ?? false) ||
@@ -927,16 +1024,9 @@ async function executeGenerationInsideTask(
         translatedThroughMs: snap.translatedThroughMs,
         completedDurationMs: snap.completedAudioDurationMs,
         totalDurationMs: snap.totalDurationMs,
-        // Pieces of a live job are not known ahead; its duration is.
-        ...(live
-          ? {}
-          : {
-              completedUnits: snap.completedChunks,
-              totalUnits: snap.totalChunks,
-            }),
         failedUnits: snap.failedSttChunkIndices.length,
         hasGaps:
-          snap.completedChunks < snap.totalChunks ||
+          snap.completedAudioDurationMs < snap.totalDurationMs ||
           snap.failedSttChunkIndices.length > 0,
         filename: generatedFilename,
         ...(snap.outputLanguage
@@ -984,7 +1074,10 @@ async function executeGenerationInsideTask(
     task.partialResult = new Promise((resolve) => {
       settlePartial = resolve;
     });
+    const session = earlySession ?? loadModel();
+    earlySession = null;
     const result = await runProgressiveWindowedSubtitleJob(windowedSource, {
+      engine: { ...engine, prepare: () => session },
       jobId: cmd.jobId,
       mode: cmd.withTranslation ? "generate-and-translate" : "generate-only",
       // A resumed job already knows its language, so nothing is heard twice.
@@ -999,17 +1092,14 @@ async function executeGenerationInsideTask(
           if (target !== null) targetLanguage = target;
           controls.setTranslationTarget(target, allowDownload);
         };
+        task.onJump = () => controls.playheadJumped();
       },
       allowTranslationDownload: cmd.allowTranslationDownload,
-      ...(cmd.priorityStartMs !== undefined
-        ? { priorityStartMs: cmd.priorityStartMs }
-        : {}),
-      getPriorityStartMs: () =>
-        livePlayheadByTab.get(cmd.tabId) ?? cmd.priorityStartMs,
+      getPriorityStartMs: () => playheadOf(task),
       ...(resumePartial
         ? {
             initialCues,
-            skipChunkIndices: new Set(finishedWindows.map((w) => w.index)),
+            completedRanges: finishedRanges,
             ...(initialTranslations ? { initialTranslations } : {}),
           }
         : {}),
@@ -1046,11 +1136,7 @@ async function executeGenerationInsideTask(
                 ? { cacheIdentity: cancelledIdentity }
                 : {}),
               generatedThroughMs: result.snapshot.generatedThroughMs,
-              completedRanges: completedWindowRanges(
-                mediaWindows,
-                result.completedChunkIndices,
-                earlierRanges,
-              ),
+              completedRanges: result.completedRanges,
               failedChunkIndices: result.failedSttChunkIndices,
               ...(resumePartial ? { continuesId: resumePartial.id } : {}),
               ...(result.translatedTrack?.plainText && result.routeKind
@@ -1079,6 +1165,7 @@ async function executeGenerationInsideTask(
             }
           : null,
       );
+      finishCleanup();
       return;
     }
 
@@ -1142,17 +1229,11 @@ async function executeGenerationInsideTask(
       translatedThroughMs: result.snapshot.translatedThroughMs,
       completedDurationMs: result.snapshot.completedAudioDurationMs,
       totalDurationMs: result.snapshot.totalDurationMs,
-      completedUnits: result.snapshot.completedChunks,
-      totalUnits: result.snapshot.totalChunks,
       failedUnits: result.failedSttChunkIndices.length,
       hasGaps: result.isPartial,
       ...(cacheIdentity ? { cacheIdentity } : {}),
       ...(resumePartial ? { continuesId: resumePartial.id } : {}),
-      completedRanges: completedWindowRanges(
-        mediaWindows,
-        result.completedChunkIndices,
-        earlierRanges,
-      ),
+      completedRanges: result.completedRanges,
       failedChunkIndices: result.failedSttChunkIndices,
       isPartial: result.isPartial,
     });
@@ -1184,6 +1265,7 @@ async function runGenerationTask(cmd: StartGenerationCommand) {
     tabRevision: cmd.tabRevision,
     jobId: cmd.jobId,
     playerId: cmd.playerId,
+    startMs: cmd.priorityStartMs ?? 0,
     controller,
     label: { detail: cmd.resource.name },
     status: { key: "generatingSubtitles" },
@@ -1213,6 +1295,7 @@ async function executeTranslationInsideTask(
     !controller.signal.aborted;
 
   const finishCleanup = () => {
+    void reportPlayback(cmd, false);
     if (activeTasks.get(cmd.tabId)?.jobId === cmd.jobId) {
       activeTasks.delete(cmd.tabId);
     }
@@ -1353,6 +1436,7 @@ async function executeTranslationInsideTask(
       return;
     }
 
+    void reportPlayback(cmd, true);
     task.status = { key: "translatingSubtitles" };
     showTasks();
     sendUpdate({
@@ -1374,11 +1458,7 @@ async function executeTranslationInsideTask(
         allowDownload: cmd.allowTranslationDownload,
         sessionPool: translatorPool,
         contextAwareBatching: true,
-        ...(cmd.priorityStartMs !== undefined
-          ? { priorityStartMs: cmd.priorityStartMs }
-          : {}),
-        getPriorityStartMs: () =>
-          livePlayheadByTab.get(cmd.tabId) ?? cmd.priorityStartMs,
+        getPriorityStartMs: () => playheadOf(task),
         batchSize: 6,
         throttleMs: 220,
         onStateChange: (status) => {
@@ -1504,6 +1584,7 @@ async function runTranslationTask(cmd: StartTranslationCommand) {
     tabRevision: cmd.tabRevision,
     jobId: cmd.jobId,
     playerId: cmd.playerId,
+    startMs: cmd.priorityStartMs ?? 0,
     controller,
     label: { key: "translateSubtitles" },
     status: { key: "translatingSubtitles" },
@@ -1527,6 +1608,10 @@ export function startRunner(runnerHost: RunnerHost): void {
         typeof message !== "object" ||
         !message
       ) {
+        return;
+      }
+      if (isPlaybackAnchorMessage(message)) {
+        takePlaybackReport(message, sender.tab?.id);
         return;
       }
       const cmd = message as RunnerCommand;
@@ -1585,11 +1670,6 @@ export function startRunner(runnerHost: RunnerHost): void {
         const consent = task?.jobId === cmd.jobId ? task.pendingConsent : null;
         if (consent?.kind === "stt") consent.onConfirm();
         sendResponse({ ok: consent?.kind === "stt" });
-        return;
-      }
-      if (cmd.type === "RUNNER_PLAYHEAD_SEEK") {
-        livePlayheadByTab.set(cmd.tabId, cmd.timeMs);
-        sendResponse({ ok: true });
         return;
       }
     },

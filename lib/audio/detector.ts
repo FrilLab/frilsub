@@ -405,19 +405,20 @@ export function detectAudioResource(
 
 /**
  * Describes a media element's own HTTP(S) source. The element already plays
- * it as one file, so a URL without a known extension is still usable media.
+ * it as one file, so a URL without a known extension is still usable media, and
+ * so is one that looks like a request for a part of a stream.
  */
 export function describeVideoElementMedia(
   urlString: string,
 ): DetectedAudioCandidate | null {
   const detected = detectAudioResource(urlString);
-  if (detected) return detected;
+  if (detected && detected.kind !== "unsupported-stream") return detected;
   if (urlString.length > MAX_AUDIO_URL_LENGTH || !webOrigin(urlString)) {
     return null;
   }
   const url = new URL(urlString);
   return {
-    format: "unknown",
+    format: detected?.format ?? "unknown",
     kind: "muxed",
     name:
       url.pathname.split("/").filter(Boolean).at(-1)?.slice(0, 120) ||

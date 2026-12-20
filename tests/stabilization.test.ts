@@ -7,12 +7,7 @@ import {
 } from "../lib/ai/languages";
 import { translateSubtitleTrack } from "../lib/ai/translation-job";
 import type { ChromeAIGlobalScope } from "../lib/ai/types";
-import {
-  buildWindowDescriptors,
-  createPcmWindowedAudioSource,
-  WindowedPlaybackScheduler,
-  type WindowSchedulingOptions,
-} from "../lib/audio/windowed-decoder";
+import { createPcmWindowedAudioSource } from "../lib/audio/windowed-decoder";
 import { computeTrackContentRevision } from "../lib/stt/history";
 import { runProgressiveWindowedSubtitleJob } from "../lib/stt/progressive-pipeline";
 import {
@@ -49,24 +44,20 @@ function createWavSource(
     ExtractedAudioSource,
     "id" | "sourceType" | "name" | "format" | "kind" | "timelineOffsetMs"
   >,
-  options?: WindowSchedulingOptions,
 ) {
   const { samples, sampleRate, channels } = decodePcm16WavToMono(wav);
-  return createPcmWindowedAudioSource(
-    {
-      ...meta,
-      samples,
-      sampleRate,
-      originalChannels: channels,
-      durationMs: (samples.length / sampleRate) * 1000,
-      byteLength: wav.byteLength,
-      intervals: [],
-      speechIntervalCount: 0,
-      silenceIntervalCount: 0,
-      silenceRatio: 0,
-    },
-    options,
-  );
+  return createPcmWindowedAudioSource({
+    ...meta,
+    samples,
+    sampleRate,
+    originalChannels: channels,
+    durationMs: (samples.length / sampleRate) * 1000,
+    byteLength: wav.byteLength,
+    intervals: [],
+    speechIntervalCount: 0,
+    silenceIntervalCount: 0,
+    silenceRatio: 0,
+  });
 }
 
 function stubChromeStorage() {
@@ -406,18 +397,14 @@ describe("generated subtitle translation consent, windowed decoding, and progres
         { startSec: 1, endSec: 28, frequencyHz: 440, amplitude: 0.25 },
       ],
     });
-    const wavSource = createWavSource(
-      fixture.wavBuffer,
-      {
-        id: "audio-wav-1",
-        sourceType: "detected-resource",
-        name: "lesson.wav",
-        format: "wav",
-        kind: "standalone",
-        timelineOffsetMs: 0,
-      },
-      { windowDurationMs: 15_000, overlapMs: 500 },
-    );
+    const wavSource = createWavSource(fixture.wavBuffer, {
+      id: "audio-wav-1",
+      sourceType: "detected-resource",
+      name: "lesson.wav",
+      format: "wav",
+      kind: "standalone",
+      timelineOffsetMs: 0,
+    });
 
     const engine: LocalSttEngine = {
       id: "mock-stt",
@@ -473,34 +460,7 @@ describe("generated subtitle translation consent, windowed decoding, and progres
     expect(res.pendingTranslationPlan?.requiresDownload).toBe(true);
   });
 
-  it("prioritizes seek regions without duplicating completed windows and computes truthful progress", () => {
-    const windows = buildWindowDescriptors(180_000, 25_000, 500);
-    expect(windows.length).toBe(8);
-
-    const scheduler = new WindowedPlaybackScheduler({
-      windows,
-      initialPlayheadMs: 0,
-      lookaheadMs: 60_000,
-      maxPendingWindows: 2,
-    });
-
-    // Starts at window 0.
-    const first = scheduler.nextWindowIndex();
-    expect(first).toBe(0);
-    scheduler.markInFlight(0);
-    scheduler.markCompleted(0);
-
-    // User seeks to 120s -> jumps immediately to window covering 120s (index 4).
-    scheduler.notifySeek(120_000);
-    const afterSeek = scheduler.nextWindowIndex();
-    expect(afterSeek).toBe(4);
-    scheduler.markInFlight(4);
-    scheduler.markCompleted(4);
-
-    // Completed duration is strictly 50s (2 windows), NOT 125s!
-    expect(scheduler.completedDurationMs).toBe(50_000);
-    expect(scheduler.hasGaps).toBe(true);
-
+  it("never reports unfinished work as complete", () => {
     // Truthful progress calculation caps below 100% whenever gaps or failures exist.
     expect(
       computeProgressPercent({
@@ -517,10 +477,6 @@ describe("generated subtitle translation consent, windowed decoding, and progres
       }),
     ).toBe(99);
     expect(computeProgressPercent({})).toBeNull();
-
-    // Seeking back to 0s skips already-completed window 0 and moves to window 1.
-    scheduler.notifySeek(0);
-    expect(scheduler.nextWindowIndex()).toBe(1);
   });
 
   it("clamps and persists floating panel geometry while restoring automatic typography", async () => {

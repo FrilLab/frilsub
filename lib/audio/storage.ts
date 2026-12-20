@@ -42,7 +42,15 @@ export async function addAudioResource(
 ): Promise<boolean> {
   const pending = writeQueue.then(async () => {
     const list = await readAudioEntries(tabId);
-    if (list.some((item) => item.url === entry.url)) return false;
+    const known = list.findIndex((item) => item.url === entry.url);
+    const isPart = (item: AudioEntry | undefined) =>
+      item?.kind === "unsupported-stream";
+    if (known >= 0) {
+      // Its request looked like a part of a stream, but a player has it as its
+      // own source, so it is a file.
+      if (!isPart(list[known]) || isPart(entry)) return false;
+      list.splice(known, 1);
+    }
     // Segments only tell us that a stream exists; one record per format is
     // enough and keeps players from filling the list with chunk URLs.
     if (

@@ -79,6 +79,7 @@ type WorkerPayload =
       readonly type: "init";
       readonly preferWebGpu: boolean;
       readonly threads: number;
+      readonly stopFlag?: Int32Array | undefined;
     }
   | {
       readonly type: "detectLanguage";
@@ -93,7 +94,20 @@ type WorkerPayload =
     }
   | { readonly type: "dispose" };
 
+/**
+ * The worker computes without a break and receives no message meanwhile, so it
+ * reads shared memory instead. That needs a cross-origin isolated page; without
+ * one a chunk is simply finished.
+ */
+function createStopFlag(): Int32Array | undefined {
+  return globalThis.crossOriginIsolated &&
+    typeof SharedArrayBuffer === "function"
+    ? new Int32Array(new SharedArrayBuffer(4))
+    : undefined;
+}
+
 class WorkerRpcClient {
+  readonly stopFlag = createStopFlag();
   private nextId = 1;
   private disposed = false;
   private readonly pending = new Map<
@@ -127,7 +141,11 @@ class WorkerRpcClient {
 
   request(
     payload: WorkerPayload,
-    options?: { signal?: AbortSignal; transfer?: Transferable[] },
+    options?: {
+      signal?: AbortSignal;
+      interrupt?: AbortSignal;
+      transfer?: Transferable[];
+    },
   ): Promise<WhisperWorkerResponse> {
     if (this.disposed) {
       return Promise.reject(new Error("Whisper worker already disposed"));
@@ -142,14 +160,24 @@ class WorkerRpcClient {
         this.terminate();
         reject(new DOMException("Aborted", "AbortError"));
       };
+      const onInterrupt = () => {
+        if (this.stopFlag) Atomics.store(this.stopFlag, 0, id);
+      };
       options?.signal?.addEventListener("abort", onAbort, { once: true });
+      options?.interrupt?.addEventListener("abort", onInterrupt, {
+        once: true,
+      });
+      const settled = () => {
+        options?.signal?.removeEventListener("abort", onAbort);
+        options?.interrupt?.removeEventListener("abort", onInterrupt);
+      };
       this.pending.set(id, {
         resolve: (value) => {
-          options?.signal?.removeEventListener("abort", onAbort);
+          settled();
           resolve(value);
         },
         reject: (error) => {
-          options?.signal?.removeEventListener("abort", onAbort);
+          settled();
           reject(error);
         },
       });
@@ -348,6 +376,7 @@ export function createWhisperLocalSttEngine(
               type: "init",
               preferWebGpu: preferWebGpu && tryGpu,
               threads,
+              stopFlag: client.stopFlag,
             },
             prepOptions.signal ? { signal: prepOptions.signal } : undefined,
           );
@@ -410,7 +439,7 @@ export function createWhisperLocalSttEngine(
           },
           async transcribeChunk(
             input: LocalSttChunkInput,
-            chunkOptions?: { signal?: AbortSignal },
+            chunkOptions?: { signal?: AbortSignal; interrupt?: AbortSignal },
           ): Promise<LocalSttChunkOutput> {
             const chunkLang = normalizeWhisperLanguage(input.language) ?? lang;
             if (!chunkLang) {
@@ -429,9 +458,7 @@ export function createWhisperLocalSttEngine(
                   language: chunkLang,
                 },
                 {
-                  ...(chunkOptions?.signal
-                    ? { signal: chunkOptions.signal }
-                    : {}),
+                  ...chunkOptions,
                   transfer: [copy.buffer],
                 },
               ),

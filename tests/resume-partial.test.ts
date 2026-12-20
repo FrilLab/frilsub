@@ -1,10 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  buildWindowDescriptors,
-  completedWindowRanges,
-  windowsWithinRanges,
-} from "../lib/audio/windowed-decoder";
-import {
   findResumableGeneratedRecord,
   type GeneratedCacheIdentity,
   getTabGeneratedTranscripts,
@@ -110,40 +105,5 @@ describe("resuming an unfinished transcript", () => {
     expect((await getTabGeneratedTranscripts(1)).map((r) => r.id)).toContain(
       "partial",
     );
-  });
-});
-
-describe("finished time spans across renditions", () => {
-  const layout = (stepMs: number, count: number) =>
-    Array.from({ length: count }, (_, index) => ({
-      index,
-      sourceStartMs: index * stepMs,
-      sourceEndMs: (index + 1) * stepMs,
-      coreDurationMs: stepMs,
-      durationMs: stepMs,
-    }));
-  const reusable = (
-    from: ReturnType<typeof layout>,
-    done: number[],
-    to: ReturnType<typeof layout>,
-  ) =>
-    windowsWithinRanges(to, completedWindowRanges(from, done)).map(
-      (window) => window.index,
-    );
-
-  it("repeats a window whose tail was never recognized", () => {
-    // Four-second segments make 28 s windows, six-second ones make 30 s.
-    expect(reusable(layout(28_000, 5), [0], layout(30_000, 5))).toEqual([]);
-    expect(
-      reusable(layout(28_000, 5), [0, 1, 2, 3], layout(30_000, 5)),
-    ).toEqual([0, 1, 2]);
-    expect(reusable(layout(28_000, 5), [0, 2, 3], layout(30_000, 5))).toEqual([
-      2,
-    ]);
-  });
-
-  it("reuses every finished window when the layout is unchanged", () => {
-    const windows = buildWindowDescriptors(120_000);
-    expect(reusable(windows, [3, 0, 1], windows)).toEqual([0, 1, 3]);
   });
 });

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  describeVideoElementMedia,
   detectAudioResource,
   hashMediaUrl,
   isSegmentedMediaRequestUrl,
@@ -86,6 +87,55 @@ describe("video-to-audio association and segmented stream handling", () => {
       false,
     );
     expect(await getTabAudioResources(7)).toHaveLength(1);
+  });
+
+  it("reads a player's own source as a file, whatever its address looks like", async () => {
+    const session = new Map<string, unknown>();
+    vi.stubGlobal("chrome", {
+      storage: {
+        session: {
+          get: async (key: string | null) =>
+            key === null
+              ? Object.fromEntries(session)
+              : { [key]: session.get(key) },
+          set: async (values: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(values)) session.set(k, v);
+          },
+        },
+      },
+    });
+    const url = "https://media.example.com/videoplayback?id=7&itag=18";
+    const entry = (
+      candidate: ReturnType<typeof detectAudioResource>,
+      id: string,
+    ): AudioEntry => {
+      if (!candidate) throw new Error("not detected");
+      return { ...candidate, id, url, contentType: "", detectedAt: 1 };
+    };
+    // The request was seen first and, on its own, looks like a part.
+    const request = entry(detectAudioResource(url, "video/mp4"), "request");
+    expect(request.kind).toBe("unsupported-stream");
+    expect(await addAudioResource(8, request)).toBe(true);
+    const source = entry(describeVideoElementMedia(url), "source");
+    expect(await addAudioResource(8, source)).toBe(true);
+    expect(await addAudioResource(8, { ...request, id: "again" })).toBe(false);
+
+    const audioResources = await getTabAudioResources(8);
+    expect(audioResources.map(({ id }) => id)).toEqual(["source"]);
+    expect(
+      assessTabMediaAvailability({
+        audioResources,
+        selectedPlayer: {
+          id: "doc:1",
+          duration: 120,
+          width: 640,
+          height: 360,
+          paused: true,
+          srcKind: "direct",
+          srcHash: hashMediaUrl(url),
+        },
+      }),
+    ).toMatchObject({ kind: "accessible", resource: { id: "source" } });
   });
 
   describe("assessTabMediaAvailability", () => {

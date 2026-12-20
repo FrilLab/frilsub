@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "wxt",
     "build": "wxt build",
+    "build:diagnostics": "wxt build --mode diagnostics",
     "zip": "wxt zip",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",

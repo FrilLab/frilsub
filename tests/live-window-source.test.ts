@@ -4,6 +4,7 @@ import type { PlaybackAnchor } from "../lib/video/playback-clock";
 
 const RATE = 16_000;
 const anchor = (over: Partial<PlaybackAnchor> = {}): PlaybackAnchor => ({
+  epoch: 0,
   at: 0,
   timeMs: 0,
   rate: 1,
@@ -47,6 +48,7 @@ function makeSource(durationMs = 60_000) {
       if (index === null) return found;
       const window = await source.decodeWindow(index);
       found.push([window.sourceStartMs, window.sourceEndMs]);
+      source.live.settle(index, true);
     }
   };
   return { source, play, spans, states };
@@ -78,6 +80,45 @@ describe("listening to a playing tab", () => {
       [3_000, 5_000],
       [40_000, 42_000],
     ]);
+    expect(source.live.isComplete()).toBe(false);
+  });
+
+  it("recognizes what plays now before what was heard before a seek", async () => {
+    const { source, play, spans } = makeSource();
+    source.setAnchor(anchor());
+    source.setAnchor(anchor({ at: 3_000, timeMs: 40_000, epoch: 1 }));
+    play(0, 6_000);
+    source.finish();
+    expect(await spans()).toEqual([
+      [40_000, 43_000],
+      [0, 3_000],
+    ]);
+  });
+
+  it("drops the oldest sound when recognition cannot keep up", async () => {
+    const { source, play, spans } = makeSource();
+    source.setAnchor(anchor());
+    play(0, 9_000);
+    const first = await source.live.next();
+    // One piece is being recognized while 40 more seconds play.
+    play(9_000, 49_000);
+    expect(source.live.coveredMs()).toBe(0);
+    source.live.settle(first ?? -1, true);
+    source.finish();
+    const late = await spans();
+    expect(late.at(0)?.[0]).toBeGreaterThanOrEqual(32_000);
+    expect(late.at(-1)?.[1]).toBe(49_000);
+    expect(source.live.coveredMs()).toBeLessThan(24_000);
+    expect(source.live.isComplete()).toBe(false);
+  });
+
+  it("does not count a piece that could not be recognized", async () => {
+    const { source, play } = makeSource(4_000);
+    source.setAnchor(anchor({ durationMs: 4_000 }));
+    play(0, 4_000);
+    source.finish();
+    source.live.settle((await source.live.next()) ?? -1, false);
+    expect(source.live.coveredMs()).toBe(0);
     expect(source.live.isComplete()).toBe(false);
   });
 

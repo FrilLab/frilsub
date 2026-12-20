@@ -41,7 +41,7 @@ Remove the sentence saying FrilSub does not generate or translate captions. Add 
 ## Privacy policy changes (approved 2026-12-18)
 
 - After the user asks for subtitles, FrilSub reads the selected video's audio from its original server, without cookies or credentials. Audio is processed in memory and never saved or sent.
-- New on 2026-12-20, still to be approved as text: if the page holds the video as a file in its own memory, FrilSub reads it there, after the same request and only for the selected video. To tell which audio track is playing, it compares the addresses the page has requested. These are not saved or sent.
+- New on 2026-12-20, still to be approved as text: if the page holds the video as a file in its own memory, FrilSub reads it there, after the same request and only for the selected video. To tell which audio track is playing, it compares the addresses the page has requested. The comparison is not kept or sent.
 - If the user presses "Listen to this tab", FrilSub hears that one tab's sound while the video plays. The sound is held in memory until it is recognized, normally for seconds and never more than about five minutes, and is never saved or sent. Listening ends on stop, navigation, tab close, OFF or revoked access. The microphone and other tabs are never used.
 - Generated and translated subtitles stay in session storage for the tab. They are cleared on navigation, tab close, OFF or revoked access.
 - The speech model comes from Hugging Face, only after confirmation, and is checked against a fixed SHA-256. Chrome downloads translation models itself.
@@ -202,6 +202,78 @@ Chrome 159.0.8154.60 on the same machine, on mains power, unless another version
 | Windows, Linux, ChromeOS, other computers, Chrome 103–114 and 117–158 | NOT TESTED | |
 
 See [OFFSCREEN_DECISION.md](OFFSCREEN_DECISION.md) for why the popup asks for the tab's sound, and for a risk in Chromium 102.
+
+### Direct reading, 2026-12-20
+
+Chrome 159.0.8154.60 on the same machine, on mains power, unless another version is named. Tested code: `8e6163d`, package SHA-256 `077b0d9addd024c5471840986da9bd1414c3c08ac61922a6ff45beb13a98203d` (7.09 MB), version still 1.0.2. Rows marked `06168a3`, `247db51` or `46817cd` ran on earlier commits of the same work and were not repeated; `06168a3` differs only in how the end of a job is reported. "Before" is `main` at `83eccf8`. Local pages with public-domain speech, one run each unless noted, speech model already stored, permissions granted in advance in a copy of the manifest unless marked "real manifest". The screen was locked, so Chrome was told to keep drawing hidden windows.
+
+**Finding and reading the sound.** The player is a `blob:` player except in the first three rows. "Read" is what FrilSub loaded from the server.
+
+| Page | Before | After | First cue | Finished | Read |
+| --- | --- | --- | --- | --- | --- |
+| MP3 in `<audio>`, 2 min | Direct | PASS, direct | 3.7 s | 11.6 s | 1.8 MB |
+| MP4, 5 min | Direct | PASS, direct | 3.7 and 4.1 s | 26.2 and 27.4 s | 18.5 MB |
+| MP4 without a file extension, 5 min | Direct | PASS, direct | 3.8 s | 26.5 s | 18.5 MB |
+| HLS with sound in the video, 5 min | User picks the file | PASS, direct | 3.0 s | 28.8 s | 21.3 MB |
+| HLS with separate sound, 2 languages | User picks 1 of 3 files | PASS, sound only | 2.9 s | 12.6 s | 2.1 MB |
+| The same, Spanish playing, English default | English subtitles | PASS, Spanish subtitles | 3.0 s | 15.0 s | 1.7 MB |
+| HLS address without an extension, 2 min | Not compared | PASS, direct | 2.9 s | 12.8 s | 2.2 MB |
+| DASH, separate sound, 5 min | User picks the file | PASS, sound only | 2.9 s | 34.3 s | 4.4 MB |
+| DASH, English playing, Spanish listed first | Spanish subtitles | PASS, English subtitles | 3.0 s | 15.7 s | 2.2 MB |
+| DASH, sound in one file (two layouts) | Refused | PASS, direct | 2.9 and 3.8 s | 13.2 and 13.5 s | 2.2 and 1.8 MB |
+| File held by the page, WebM, 2 min | Listening only | PASS, direct | 5.5 s | 16.6 s | None |
+| The same, with a strict content policy | Listening only | PASS, direct | 5.5 s | 16.3 s | None |
+| Video beside an advert and background music | User picks 1 of 3 files | PASS, the video's sound | 2.9 s | 13.1 s | 2.1 MB |
+| Stream that cannot be found | Listening | PASS, listening offered after 0.1 s | – | – | None |
+| The same, another audio file on the page | Listening | PASS, the user picks the file or listening | – | – | None |
+| HLS with AES-128, live HLS | Refused, then listening offered | PASS, refused only | – | – | Manifest |
+| Page with valid captions | Captions | PASS, captions, no speech model | 0.1 s | 0.2 s | Captions |
+| Thumbnail WebVTT beside a stream | Not used as captions | PASS, not used as captions | – | – | – |
+
+**Speed and memory against `main`,** run in turns under the same conditions (`06168a3`):
+
+| | Before | After |
+| --- | --- | --- |
+| MP4, 5 min, finished (average of 3) | 28.4 s | 28.4 s |
+| MP4, 30 min, finished | 197 s | 180 s |
+| MP4, 30 min, peak memory of all Chrome processes | 2.1 GB | 2.2 GB |
+| Words recognized wrongly, 4 min of English against the book | 6.3% | 6.3% |
+
+- Both builds were a little slower than on 2026-12-19 (27 s and 164 s), because other programs were running. Quieter runs of the new code earlier that day took 163 s for 30 minutes and 331 s for 60 minutes, with all cues translated and peaks of 2.0 and 2.1 GB (`247db51`, which differs in cue starts and frame discovery).
+- Word errors were 7.2% for HLS and 6.7% for DASH. Speech begins at 8.2 s in this recording: the first HLS and DASH cue started at 0 s before and starts at 5.8 s now.
+- Started at 2:30 of a 5-minute MP4, the cue at the playhead came after 3.6 s (`06168a3`). The existing order of work met this, so it was not changed.
+
+**Real websites** (`06168a3` unless noted). Results apply to these pages on this day, not to the sites in general.
+
+| Page | Result | Evidence |
+| --- | --- | --- |
+| hls.js demo, 10 min 34 s | PASS | Read directly, first cue 4.7 s, finished in 36.8 s |
+| DASH-IF multi-audio sample, 12 min 14 s | PARTIAL | Read directly, first cue 9.9 s, 8 min 40 s covered after 2 min |
+| TED talk, 19 min | PASS after fix | Before: "Generate subtitles" never answered, because an advert's frame did not. After: 427 caption cues read after 1.7 s, translated after 8.6 s |
+| Wikimedia Commons, 3 min | PASS | Used the captions, 60 of 60 translated (`46817cd`) |
+| Vimeo, one protected video | PASS | Refused as protected, its 4 caption files listed (`46817cd`) |
+| YouTube without captions | PARTIAL | Listening offered after one press of "Generate subtitles". Listening itself was not repeated; see 2026-12-19 |
+| archive.org, 9-minute MP4 | PARTIAL | The file was found and the job started. Not run to cues, because this test profile had no speech model |
+
+**Everything else:**
+
+| Scenario | Result | Evidence |
+| --- | --- | --- |
+| First generation with the model download, Chrome 115 and 116 | PASS after fix | Before: in several runs with both browsers working at once, finished cues were replaced by "Processing stopped unexpectedly". After: 8 of 8 runs under the same conditions, 18 cues each |
+| Listening and existing captions, Chrome 115 and 116 | PASS | Tab audible again afterwards |
+| Generation with the model download, listening, existing captions, Chromium 102 | PASS | Each in its own browser start. Chromium 102 can freeze with two extension windows open; see [OFFSCREEN_DECISION.md](OFFSCREEN_DECISION.md) |
+| Popup closed, service worker stopped, cancel and resume, navigation, tab close, pause and play, captions first, memo, model deleted | PASS | 9 of 9 |
+| Offscreen document closed during a job | PASS | Error shown after 0.1 s, cues kept, restart finished |
+| Listening, and another video taking over | PASS | Capture stopped, sound restored, the user is asked to start again |
+| Listening with the toolbar popup closed afterwards | PASS | Continues, and is released on navigation |
+| Video, captions or player frame from another server | PASS | 3 of 3 |
+| Offline after both downloads | PASS | 18 of 18 cues recognized and translated; listening works too |
+| 1.0.2 features | PASS | Preview, edit, copy and TXT; VTT identical to the original; cleared on navigation |
+| Update from 1.0.2, real manifest | PASS | Same extension ID, granted site access kept (`06168a3`) |
+| `tabCapture` or site access revoked during a job, real manifest | PASS | Job and document gone, detection OFF (`06168a3`) |
+| Listening permission prompt not answered, real manifest | PASS | No job, no capture (`06168a3`) |
+| No saved model or capture before consent, fresh profile | PASS | 3 of 3 (`247db51`) |
+| Pressing "Allow" or "Deny" in Chrome's own prompts; fullscreen; YouTube listening for 5 minutes and autoplay; Windows, Linux, ChromeOS, other computers, other Chrome versions | NOT TESTED | Needs a person |
 
 ## Maintainer decisions
 

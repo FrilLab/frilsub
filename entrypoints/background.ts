@@ -54,6 +54,8 @@ import {
   isSafeSubtitleMime,
   webOrigin,
 } from "../lib/permissions";
+import { formatProgressText, RUNNER_PORT } from "../lib/runner/host";
+import { createRunnerLauncher, isRunnerUrl } from "../lib/runner/launcher";
 import {
   addSubtitle,
   clearTab,
@@ -120,6 +122,7 @@ import {
   type TabPanelState,
   upsertCachedTabTranslation,
 } from "../lib/video/panel-state";
+import { reportPlaybackInDocument } from "../lib/video/playback-clock";
 import {
   type DiscoveredPageMedia,
   filterMeaningfulVideoPlayers,
@@ -134,6 +137,7 @@ import type {
   CancelledGeneration,
   ExtensionMessage,
   PanelRuntimeMessage,
+  PopupStreamIdRequest,
   RunnerRuntimeMessage,
 } from "../types/subtitle";
 
@@ -144,10 +148,34 @@ let sequence = 0;
 let globalRevision = 0;
 const tabRevisions = new Map<number, number>();
 
-// Persistent extension runner tab tracking
-let runnerTabId: number | null = null;
-const runnerReadyWaiters: Array<() => void> = [];
-const focusRunnerOnConsentTabs = new Set<number>();
+/** The page that runs subtitle jobs. */
+const runner = createRunnerLauncher();
+/** Tabs whose job was started from the floating panel, which cannot ask. */
+const panelStartedTabs = new Set<number>();
+
+/** Chrome forgets an unused stream ID after about ten seconds. */
+const STREAM_ID_LIFETIME_MS = 8_000;
+/** A tab's sound as granted by the click on "listen", to be used once. */
+let clickedStream: {
+  readonly tabId: number;
+  readonly streamId: string;
+  readonly at: number;
+} | null = null;
+
+/** Panel state without any subtitles, for when another video took over. */
+const NO_SUBTITLES = {
+  selectedSourceKind: null,
+  selectedSourceId: null,
+  selectedFilename: null,
+  recognizedOriginalTrack: null,
+  editedOriginalTrack: null,
+  originalTrack: null,
+  translatedTrack: null,
+  translationRouteKind: null,
+  translationFailedIds: [],
+  view: "original",
+  detectedSourceLanguage: "",
+} as const satisfies Partial<TabPanelState>;
 
 function revisionFor(tabId: number): number {
   return Math.max(globalRevision, tabRevisions.get(tabId) ?? 0);
@@ -173,53 +201,45 @@ function invalidate(tabId?: number) {
   }
 }
 
-async function isRunnerResponsive(): Promise<boolean> {
-  // Ask the page itself: a restarted service worker has forgotten its tab ID.
-  const pong = (await chrome.runtime
-    .sendMessage({ type: "RUNNER_PING" })
-    .catch(() => null)) as { ok?: boolean; tabId?: number } | null;
-  if (!pong?.ok || typeof pong.tabId !== "number") {
-    runnerTabId = null;
-    return false;
-  }
-  runnerTabId = pong.tabId;
-  return true;
+/**
+ * Lets the user answer a model download from a click, which Chrome requires:
+ * in the popup, or in the runner tab of an older Chrome. Only called after the
+ * user asked for it in the panel. Where neither opens, the panel says what to do.
+ */
+async function showConsent(tabId: number): Promise<void> {
+  if (await runner.showTab()) return;
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  if (!tab?.active || typeof chrome.action.openPopup !== "function") return;
+  await chrome.action
+    .openPopup({ windowId: tab.windowId })
+    .catch(() => undefined);
 }
 
-async function ensureRunnerTab(activate = false): Promise<number | null> {
-  if (await isRunnerResponsive()) {
-    if (activate && runnerTabId !== null) {
-      await chrome.tabs
-        .update(runnerTabId, { active: true })
-        .catch(() => undefined);
-    }
-    return runnerTabId;
-  }
-
-  const readyPromise = new Promise<void>((resolve) => {
-    const timer = setTimeout(() => resolve(), 6_000);
-    runnerReadyWaiters.push(() => {
-      clearTimeout(timer);
-      resolve();
+/** Ends jobs whose page is gone, so that none is shown as running forever. */
+async function endLostJobs(): Promise<void> {
+  const data = await chrome.storage.session.get(null).catch(() => ({}));
+  const running = Object.entries(data as Record<string, TabPanelState>).filter(
+    ([key, state]) =>
+      /^panelState:\d+$/.test(key) && isActiveJobRunning(state?.activeJob),
+  );
+  if (running.length === 0) return;
+  const alive = (await runner.ping())?.jobIds ?? [];
+  for (const [key, state] of running) {
+    if (!state.activeJob || alive.includes(state.activeJob.jobId)) continue;
+    const failure = { errorKey: "runnerStopped" } as const;
+    const failed = { state: "error", ...failure } as const;
+    await persistAndPushPanelState(Number(key.slice(11)), {
+      ...state,
+      activeJob: { ...state.activeJob, status: "error", ...failure },
+      ...(state.activeJob.kind === "translate"
+        ? { translationStatus: failed }
+        : {
+            generationStatus: failed,
+            translationStatus: {
+              state: state.translatedTrack ? "ready" : "idle",
+            },
+          }),
     });
-  });
-
-  const created = await chrome.tabs
-    .create({
-      url: chrome.runtime.getURL("runner.html"),
-      active: activate,
-    })
-    .catch(() => null);
-  if (!created?.id) return null;
-  runnerTabId = created.id;
-  await readyPromise;
-  return runnerTabId;
-}
-
-function notifyRunnerReady() {
-  while (runnerReadyWaiters.length > 0) {
-    const resolve = runnerReadyWaiters.shift();
-    resolve?.();
   }
 }
 
@@ -228,7 +248,7 @@ async function cancelRunnerJob(
   jobId?: string,
 ): Promise<CancelledGeneration | null> {
   if (tabId !== undefined) {
-    focusRunnerOnConsentTabs.delete(tabId);
+    panelStartedTabs.delete(tabId);
     const reply = (await chrome.runtime
       .sendMessage({
         type: "RUNNER_CANCEL_JOB",
@@ -238,7 +258,7 @@ async function cancelRunnerJob(
       .catch(() => null)) as { partial?: CancelledGeneration | null } | null;
     return reply?.partial ?? null;
   }
-  focusRunnerOnConsentTabs.clear();
+  panelStartedTabs.clear();
   const data = await chrome.storage.session.get(null).catch(() => ({}));
   for (const key of Object.keys(data)) {
     if (/^panelState:\d+$/.test(key)) {
@@ -786,8 +806,8 @@ async function startTranslationForTab(
         panelState: existing,
       };
     }
-    if (options.focusRunnerForConsent) focusRunnerOnConsentTabs.add(tabId);
-    else focusRunnerOnConsentTabs.delete(tabId);
+    if (options.focusRunnerForConsent) panelStartedTabs.add(tabId);
+    else panelStartedTabs.delete(tabId);
     const res = await persistAndPushPanelState(tabId, {
       ...existing,
       activeJob: {
@@ -853,9 +873,9 @@ async function startTranslationForTab(
   };
 
   if (options.focusRunnerForConsent) {
-    focusRunnerOnConsentTabs.add(tabId);
+    panelStartedTabs.add(tabId);
   } else {
-    focusRunnerOnConsentTabs.delete(tabId);
+    panelStartedTabs.delete(tabId);
   }
 
   const startingState: TabPanelState = {
@@ -866,8 +886,7 @@ async function startTranslationForTab(
   };
   await persistAndPushPanelState(tabId, startingState);
 
-  const runnerId = await ensureRunnerTab(false);
-  if (runnerId === null) {
+  if (!(await runner.ensure())) {
     const failedState: TabPanelState = {
       ...startingState,
       activeJob: { ...job, status: "error", errorKey: "translationFailed" },
@@ -913,6 +932,19 @@ function isListening(state: TabPanelState): boolean {
     isActiveJobRunning(activeJob) &&
     activeJob?.playerId !== null &&
     activeJob?.sourceId === tabAudioId(activeJob?.playerId ?? "")
+  );
+}
+
+/** Whether this is the listening job the user started in an allowed tab. */
+async function isCurrentListeningJob(job: {
+  readonly tabId: number;
+  readonly jobId: string;
+}): Promise<boolean> {
+  const state = await getTabPanelState(job.tabId);
+  return Boolean(
+    state?.activeJob?.jobId === job.jobId &&
+      isListening(state) &&
+      (await authorizedOrigin(job.tabId)) === state.pageOrigin,
   );
 }
 
@@ -1034,9 +1066,9 @@ async function startGenerationForTab(
   }
 
   if (params.focusRunnerForConsent) {
-    focusRunnerOnConsentTabs.add(tabId);
+    panelStartedTabs.add(tabId);
   } else {
-    focusRunnerOnConsentTabs.delete(tabId);
+    panelStartedTabs.delete(tabId);
   }
 
   const jobId = `gen:${tabId}:${crypto.randomUUID()}`;
@@ -1063,8 +1095,7 @@ async function startGenerationForTab(
   });
   await persistAndPushPanelState(tabId, startingState);
 
-  const runnerId = await ensureRunnerTab(false);
-  if (runnerId === null) {
+  if (!(await runner.ensure())) {
     const failedState: TabPanelState = {
       ...startingState,
       activeJob: {
@@ -2052,35 +2083,61 @@ async function handleRunnerMessage(
   message: RunnerRuntimeMessage,
 ): Promise<Record<string, unknown>> {
   if (message.type === "RUNNER_READY") {
-    notifyRunnerReady();
+    runner.ready();
     return { ok: true };
   }
 
-  if (message.type === "RUNNER_IDLE_CLOSE") {
-    if (runnerTabId !== null) {
-      const targetRunnerId = runnerTabId;
-      const runnerUrl = chrome.runtime.getURL("runner.html");
-      const tab = await chrome.tabs.get(targetRunnerId).catch(() => undefined);
-      if (tab?.url === runnerUrl && tab.windowId !== undefined) {
-        const siblings = await chrome.tabs
-          .query({ windowId: tab.windowId })
-          .catch(() => []);
-        // Never close if runner.html is the sole tab in a browser window.
-        if (siblings.length > 1) {
-          runnerTabId = null;
-          await chrome.tabs.remove(targetRunnerId).catch(() => undefined);
-        }
-      }
+  if (message.type === "RUNNER_CHECK_ACCESS") {
+    return { ok: await hasHostAccess(message.origin) };
+  }
+
+  if (message.type === "RUNNER_REPORT_PLAYBACK") {
+    if (message.active && !(await isCurrentListeningJob(message))) {
+      return { ok: false, error: "staleJob" };
     }
+    const [injected] = await chrome.scripting.executeScript({
+      target: { tabId: message.tabId, frameIds: [message.frameId] },
+      func: reportPlaybackInDocument,
+      args: [message.playerId, message.active ? message.jobId : null],
+    });
+    return { ok: injected?.result === true };
+  }
+
+  if (message.type === "RUNNER_GET_STREAM_ID") {
+    // The sound of a tab is only for the listening job the user started there.
+    if (
+      !(await isCurrentListeningJob(message)) ||
+      !(await chrome.permissions.contains(TAB_AUDIO_PERMISSION))
+    ) {
+      return { ok: false, error: "staleJob" };
+    }
+    const clicked = clickedStream;
+    clickedStream = null;
+    if (
+      clicked?.tabId === message.tabId &&
+      Date.now() - clicked.at < STREAM_ID_LIFETIME_MS
+    ) {
+      return { ok: true, streamId: clicked.streamId };
+    }
+    // The click was too long ago, as after a model download: ask the popup.
+    const reply = (await chrome.runtime
+      .sendMessage({
+        type: "POPUP_GET_STREAM_ID",
+        tabId: message.tabId,
+      } satisfies PopupStreamIdRequest)
+      .catch(() => null)) as { streamId?: string; error?: string } | null;
+    return reply?.streamId
+      ? { ok: true, streamId: reply.streamId }
+      : { ok: false, error: reply?.error ?? "listenNeedsClick" };
+  }
+
+  if (message.type === "RUNNER_IDLE_CLOSE") {
+    await runner.closeTab();
     return { ok: true };
   }
 
   if (message.type === "RUNNER_CONSENT_ANSWERED") {
-    const runner =
-      runnerTabId === null
-        ? undefined
-        : await chrome.tabs.get(runnerTabId).catch(() => undefined);
-    if (runner?.active) {
+    if (await runner.isTabShown()) {
       await chrome.tabs
         .update(message.tabId, { active: true })
         .catch(() => undefined);
@@ -2153,13 +2210,14 @@ async function handleRunnerMessage(
 
     const activeJob = existing.activeJob;
     if (!activeJob) return { ok: false, error: "staleJob" };
+    const progressText = message.progress
+      ? formatProgressText(message.progress)
+      : undefined;
 
     const nextJob: TabActiveJob = {
       ...activeJob,
       status: message.status,
-      ...(message.progressText !== undefined
-        ? { progressText: message.progressText }
-        : {}),
+      ...(progressText !== undefined ? { progressText } : {}),
       ...(message.generatedThroughMs !== undefined
         ? { generatedThroughMs: message.generatedThroughMs }
         : {}),
@@ -2199,17 +2257,13 @@ async function handleRunnerMessage(
       if (message.status === "extracting") {
         nextGenStatus = {
           state: "extracting",
-          ...(message.progressText
-            ? { progressText: message.progressText }
-            : {}),
+          ...(progressText ? { progressText } : {}),
           progress: { stage: "preparing", percent: null },
         };
       } else if (message.status === "downloading_stt") {
         nextGenStatus = {
           state: "downloading",
-          ...(message.progressText
-            ? { progressText: message.progressText }
-            : {}),
+          ...(progressText ? { progressText } : {}),
           progress: {
             stage: "downloading",
             percent: message.downloadPercent ?? null,
@@ -2228,9 +2282,7 @@ async function handleRunnerMessage(
             : null;
         nextGenStatus = {
           state: "generating",
-          ...(message.progressText
-            ? { progressText: message.progressText }
-            : {}),
+          ...(progressText ? { progressText } : {}),
           progress: {
             stage: "processing",
             ...(message.completedUnits !== undefined
@@ -2346,17 +2398,13 @@ async function handleRunnerMessage(
       } else if (message.status === "detecting_language") {
         nextTrStatus = {
           state: "detecting",
-          ...(message.progressText
-            ? { progressText: message.progressText }
-            : {}),
+          ...(progressText ? { progressText } : {}),
           progress: { stage: "preparing", percent: null },
         };
       } else if (message.status === "downloading_translation") {
         nextTrStatus = {
           state: "downloading",
-          ...(message.progressText
-            ? { progressText: message.progressText }
-            : {}),
+          ...(progressText ? { progressText } : {}),
           progress: {
             stage: "downloading",
             percent: message.downloadPercent ?? null,
@@ -2376,9 +2424,7 @@ async function handleRunnerMessage(
         });
         nextTrStatus = {
           state: "translating",
-          ...(message.progressText
-            ? { progressText: message.progressText }
-            : {}),
+          ...(progressText ? { progressText } : {}),
           progress: {
             stage: "processing",
             ...(message.completedUnits !== undefined
@@ -2451,21 +2497,11 @@ async function handleRunnerMessage(
       nextTrStatus = { state: "idle" };
     }
 
-    // If consent is required and the job was initiated from the floating panel,
-    // activate the persistent runner tab so the user can click consent with
-    // genuine Chrome user activation without reopening the toolbar popup.
-    if (
-      (message.status === "needs_translation_consent" ||
-        message.status === "needs_stt_consent" ||
-        message.translationStage === "download_required") &&
-      focusRunnerOnConsentTabs.has(message.tabId) &&
-      runnerTabId !== null
-    ) {
-      focusRunnerOnConsentTabs.delete(message.tabId);
-      await chrome.tabs
-        .update(runnerTabId, { active: true })
-        .catch(() => undefined);
-    }
+    const needsConsent =
+      message.status === "needs_translation_consent" ||
+      message.status === "needs_stt_consent" ||
+      message.translationStage === "download_required";
+    const askNow = needsConsent && panelStartedTabs.delete(message.tabId);
 
     let nextCached = existing.cachedTranslations;
 
@@ -2607,16 +2643,19 @@ async function handleRunnerMessage(
       activeJob: terminal ? null : nextJob,
       generationStatus: nextGenStatus,
       translationStatus: nextTrStatus,
+      // What was heard belongs to the earlier video, not to this one.
+      ...(message.errorKey === "listenOtherVideo" ? NO_SUBTITLES : {}),
     };
 
     const res = await persistAndPushPanelState(message.tabId, nextState);
+    if (askNow) await showConsent(message.tabId);
     return { ok: res.ok };
   });
 }
 
 export default defineBackground(() => {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-    if (tabId === runnerTabId) return;
+    if (runner.isOwnTab(tabId)) return;
     if (changeInfo.status !== "loading" && !changeInfo.url) return;
     invalidate(tabId);
     void serial(async () => {
@@ -2631,13 +2670,13 @@ export default defineBackground(() => {
     }).catch(() => undefined);
   });
   chrome.tabs.onActivated.addListener(({ tabId }) => {
-    if (tabId === runnerTabId) return;
+    if (runner.isOwnTab(tabId)) return;
     void serial(() => stateFor(tabId)).catch(() => undefined);
   });
   chrome.tabs.onRemoved.addListener((tabId) => {
-    if (tabId === runnerTabId) {
-      runnerTabId = null;
-      focusRunnerOnConsentTabs.clear();
+    if (runner.isOwnTab(tabId)) {
+      runner.forgetTab();
+      panelStartedTabs.clear();
       // Mark any tabs with in-flight runner jobs as cancelled cleanly.
       void serial(async () => {
         const data = await chrome.storage.session.get(null).catch(() => ({}));
@@ -2703,19 +2742,15 @@ export default defineBackground(() => {
       if (sender.id !== chrome.runtime.id) return;
 
       const popupUrl = chrome.runtime.getURL("popup.html");
-      const runnerUrl = chrome.runtime.getURL("runner.html");
       const fromPopup =
         sender.url === popupUrl ||
         (typeof sender.url === "string" &&
           sender.url.startsWith(`${popupUrl}?`));
-      const fromRunner =
-        sender.url === runnerUrl ||
-        (typeof sender.url === "string" &&
-          sender.url.startsWith(`${runnerUrl}?`));
+      const fromRunner = isRunnerUrl(sender.url);
 
       if (fromRunner && isRunnerRuntimeMessage(message)) {
         if (typeof sender.tab?.id === "number") {
-          runnerTabId = sender.tab.id;
+          runner.setTab(sender.tab.id);
         }
         void handleRunnerMessage(message)
           .then(sendResponse)
@@ -2767,7 +2802,17 @@ export default defineBackground(() => {
     },
   );
 
+  chrome.runtime.onConnect.addListener((port) => {
+    if (port.sender?.id !== chrome.runtime.id || port.name !== RUNNER_PORT) {
+      return;
+    }
+    port.onDisconnect.addListener(() => {
+      void serial(endLostJobs).catch(() => undefined);
+    });
+  });
+
   capture.attach();
+  void serial(endLostJobs).catch(() => undefined);
   void serial(reconcileCapture).catch(() => undefined);
 });
 
@@ -2797,17 +2842,7 @@ async function handlePanelMessage(
       await cancelRunnerJob(tabId);
       const next: TabPanelState = {
         ...existing,
-        selectedSourceKind: null,
-        selectedSourceId: null,
-        selectedFilename: null,
-        recognizedOriginalTrack: null,
-        editedOriginalTrack: null,
-        originalTrack: null,
-        translatedTrack: null,
-        translationRouteKind: null,
-        translationFailedIds: [],
-        view: "original",
-        detectedSourceLanguage: "",
+        ...NO_SUBTITLES,
         activeJob: null,
         translationStatus: { state: "idle" },
         generationStatus: { state: "idle" },
@@ -2848,15 +2883,13 @@ async function handlePanelMessage(
     }
 
     if (message.type === "PANEL_PLAYHEAD_SEEK") {
-      if (runnerTabId !== null) {
-        void chrome.runtime
-          .sendMessage({
-            type: "RUNNER_PLAYHEAD_SEEK",
-            tabId,
-            timeMs: message.timeMs,
-          })
-          .catch(() => undefined);
-      }
+      void chrome.runtime
+        .sendMessage({
+          type: "RUNNER_PLAYHEAD_SEEK",
+          tabId,
+          timeMs: message.timeMs,
+        })
+        .catch(() => undefined);
       return { ok: true };
     }
     if (message.type === "PANEL_CLOSED_BY_USER") {
@@ -3485,6 +3518,13 @@ async function handle(
       if (message.revision !== revisionFor(message.tabId)) {
         return { ok: false, error: "staleRevision" };
       }
+      clickedStream = message.streamId
+        ? {
+            tabId: message.tabId,
+            streamId: message.streamId,
+            at: Date.now(),
+          }
+        : null;
       return startListeningForTab(message.tabId);
     });
   }

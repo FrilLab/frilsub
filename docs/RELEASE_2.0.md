@@ -33,6 +33,7 @@ Remove the sentence saying FrilSub does not generate or translate captions. Add 
 
 | Permission | Why it is used |
 | --- | --- |
+| `offscreen` | Runs the subtitle work in a hidden page of the extension, so no tab has to be opened. It gives no access to websites and Chrome shows no warning for it. Chrome 116 and later. |
 | Optional `tabCapture` | Requested only when the user presses "Listen to this tab" for a recorded video whose audio cannot be read directly. Hears that one tab to make subtitles on the device. |
 | Optional `scripting` | Requested when the user asks for subtitles or opens the panel. Finds the video on the enabled page and shows subtitles over it. |
 
@@ -45,6 +46,18 @@ Remove the sentence saying FrilSub does not generate or translate captions. Add 
 - The speech model stays on the device until the user deletes it from the popup.
 - Language choices and the panel's position and size are saved on the device. No site, video or subtitle data is saved with them.
 - `scripting` and `tabCapture` move from the "not requested" list to the optional permissions.
+- New on 2026-12-19, still to be approved as text: `offscreen` is a required permission. It lets FrilSub do this work in a hidden page of its own instead of a tab. It gives no access to websites, the microphone or the screen.
+
+### What Chrome tells the user
+
+Read from Chrome 159 with `management.getPermissionWarningsByManifest`:
+
+| When | Warning |
+| --- | --- |
+| Install, and update from 1.0.2 | None. `offscreen` adds none, so Chrome has no new permission to ask about on update |
+| Turning detection ON | "Read and change all your data on all websites" |
+| First "Listen to this tab" (`tabCapture`) | The same sentence |
+| First generation or panel (`scripting`) | None |
 
 ## Verification so far
 
@@ -152,15 +165,57 @@ Same machine and Chrome as above. Tested code: `ce8ef27`, package SHA-256 `d189e
 
 The written amount grows faster than the length of the video, because every update carries the whole track. At under 1% of the job's time this is not worth a second update format, so updates keep sending the whole track. Look at it again if the 2-hour limit is raised.
 
+### Work without a visible tab, 2026-12-19
+
+Chrome 159.0.8154.60 on the same machine, on mains power, unless another version is named. Tested code: `3b45ee5`, package SHA-256 `6be04dcd890e245c89d2e729a8939aaaa39f8296acf6fd6486fdaa30a65c57dd` (7.08 MB). One run each unless noted. Permissions were granted in advance in a copy of the manifest, except in the rows marked "real manifest".
+
+| Scenario | Result | Evidence |
+| --- | --- | --- |
+| MP4, 5 min | PASS | First cue 3.8 and 3.9 s, 53 cues finished in 27.0 and 27.5 s. With the background tab, in the same session: 4.3 and 3.9 s, 26.2 and 27.2 s (two runs each) |
+| MP4, 30 min | PASS | 356 of 356 cues translated in 164 s, peak memory 2.3 GB |
+| MP4, 60 min | PASS | 711 of 711 cues translated in 337 s. Memory stayed at 1.9–2.1 GB, peak 2.4 GB. No task over 50 ms in the web page |
+| No tab opened, document closes when idle | PASS | In every run on Chrome 116 and 159 |
+| Popup closed, service worker stopped, cancel and resume, navigation, tab close, pause and play, captions first, memo, model deleted | PASS | 9 of 9 |
+| Offscreen document closed during a job | PASS | Error shown after 0.1 s, no spinner left, restart finished all 53 cues |
+| Listening: sound during and after | PASS | Tab audible while captured; released and unmuted afterwards |
+| Listening: another video takes over | PASS | Capture stops, a short clip's cues are dropped, and the user is asked to start again |
+| Listening with the toolbar popup closed afterwards | PASS | Continues, and is released on navigation |
+| Fresh profile: speech model | PASS | Nothing stored or captured before consent; the popup opened by itself for a request from the panel |
+| Fresh profile: translation model | PASS | Spanish to Korean. The language pack stayed "downloadable" until "Download model & translate" was pressed in the toolbar popup, then 18 of 18 cues were translated |
+| Offline after both downloads | PASS | All servers except the test page blocked: 18 of 18 cues recognized and translated; listening works too |
+| Popup closed during the model download for listening | PASS | Says a click is needed; one more click works (3 of 3) |
+| Video, captions or player frame from another server | PASS | 4, 2 and 4 cues when checked |
+| Update from 1.0.2, real manifest | PASS | Same extension ID, only `offscreen` added, no optional permission granted. With site access granted before: kept |
+| `tabCapture` revoked while listening, real manifest | PASS | Job gone within 0.5 s, document closed within 4 s, detection OFF |
+| Site access revoked while generating, real manifest | PASS | Document closed, detection OFF |
+| Listening permission prompt not answered, real manifest | PASS | No job, no capture, the video keeps playing. **Pressing "Deny" or "Allow" needs a person** |
+| 1.0.2 features | PASS | Subtitle file detected, previewed, edited, copied and saved as TXT; VTT identical to the original; cleared on navigation |
+| YouTube without captions, the previously reported video | PARTIAL | First cue after 6.7–6.8 s, 15 cues. YouTube's player then stopped with "Something went wrong" after about 40 s; it did the same in Chrome without any extension. The capture ended and the cues were kept |
+| YouTube: an advert, or a click on another video | PASS | Capture stopped each time and did not start again for the new video |
+| YouTube: next video by autoplay | BLOCKED | The player stopped with the same error first. Passed on local test pages |
+| Wikimedia Commons, WebM with captions | PASS | Used the captions, 45 of 45 translated in about 1 s |
+| archive.org, 9-minute MP4 in Shadow DOM | PASS | Its caption file was empty, so speech was recognized. First cue after 35 s from a slow server; run for 110 s, not to the end |
+| Chrome 115 and Chromium 102 (background tab) | PASS | Generation, listening and existing captions; the tab closes when idle. Translation is not available in Chromium 102 |
+| Chrome 116 (offscreen document) | PASS | Generation with the first model download, listening, existing captions |
+| Windows, Linux, ChromeOS, other computers, Chrome 103–114 and 117–158 | NOT TESTED | |
+
+See [OFFSCREEN_DECISION.md](OFFSCREEN_DECISION.md) for why the popup asks for the tab's sound, and for a risk in Chromium 102.
+
 ## Maintainer decisions
 
 Approved on 2026-12-18:
 
 1. Tab listening for recorded video ([TAB_CAPTURE_DECISION.md](TAB_CAPTURE_DECISION.md)).
-2. Keeping the silent audio output that holds background transcription at full speed (`lib/stt/background-speed.ts`), instead of the `offscreen` permission.
+2. Keeping the silent audio output that holds background transcription at full speed (`lib/stt/background-speed.ts`). Since 2026-12-19 only Chrome 102–115 use it.
 3. The store listing and privacy text above. Copy it into [STORE_LISTING.md](STORE_LISTING.md), [PRIVACY.md](../PRIVACY.md) and the READMEs only with the release, and only for features #75 confirms.
 
 4. Downloading the Whisper Base Q8 model only when the user asks, with SHA-256 checks, local caching, cancel, delete and offline use ([LOCAL_STT_ENGINE.md](LOCAL_STT_ENGINE.md)).
 5. Bundling `mediabunny` 1.66.8 under MPL-2.0, unmodified, with its licence and the address of its exact source in `THIRD_PARTY_NOTICES.txt`.
 
-Still open: the version bump, tag, GitHub Release and store submission. None of them may happen without a further approval.
+Approved on 2026-12-19:
+
+6. The `offscreen` permission, with the background tab kept for Chrome 102–115 ([OFFSCREEN_DECISION.md](OFFSCREEN_DECISION.md)).
+7. `cross_origin_embedder_policy: require-corp` and `cross_origin_opener_policy: same-origin`, for recognition on up to four threads.
+8. Updates that carry the whole track. Change this only if measurements show a bottleneck.
+
+Still open: the `offscreen` text for the store and privacy policy above, the version bump, tag, GitHub Release and store submission. None of them may happen without a further approval.

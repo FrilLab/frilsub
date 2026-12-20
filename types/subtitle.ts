@@ -139,7 +139,11 @@ export type ExtensionMessage =
         cues: readonly { startMs: number; endMs: number; text: string }[];
       }[];
       directVideoMedia: readonly { playerId: string; url: string }[];
-      resourceUrls: readonly string[];
+      resources: readonly {
+        url: string;
+        contentType?: string;
+        frameId?: number;
+      }[];
     }
   | {
       type: "SELECT_SUBTITLE_SOURCE";
@@ -281,6 +285,14 @@ export type RunnerRuntimeMessage =
   /** Whether the user lets FrilSub read from this origin. */
   | { type: "RUNNER_CHECK_ACCESS"; origin: string }
   | { type: "RUNNER_GET_STREAM_ID"; tabId: number; jobId: string }
+  /** A part of the file that the job's own player shows from the page. */
+  | {
+      type: "RUNNER_READ_PAGE_BLOB";
+      tabId: number;
+      jobId: string;
+      start: number;
+      end: number;
+    }
   | {
       type: "RUNNER_REPORT_PLAYBACK";
       tabId: number;

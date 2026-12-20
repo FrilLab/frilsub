@@ -3,6 +3,7 @@ import type {
   PanelRuntimeMessage,
   RunnerRuntimeMessage,
 } from "../types/subtitle";
+import { MAX_PAGE_BLOB_READ_BYTES } from "./audio/page-blob";
 
 export function isExtensionMessage(value: unknown): value is ExtensionMessage {
   if (!value || typeof value !== "object") return false;
@@ -23,7 +24,7 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
         Array.isArray(message.trackElements) &&
         Array.isArray(message.nativeTracks) &&
         Array.isArray(message.directVideoMedia) &&
-        Array.isArray(message.resourceUrls)
+        Array.isArray(message.resources)
       );
     case "SELECT_SUBTITLE_SOURCE":
       return (
@@ -292,6 +293,16 @@ export function isRunnerRuntimeMessage(
   }
   if (message.type === "RUNNER_GET_STREAM_ID") {
     return validRevision(message.tabId) && validId(message.jobId);
+  }
+  if (message.type === "RUNNER_READ_PAGE_BLOB") {
+    return (
+      validRevision(message.tabId) &&
+      validId(message.jobId) &&
+      validRevision(message.start) &&
+      validRevision(message.end) &&
+      Number(message.end) > Number(message.start) &&
+      Number(message.end) - Number(message.start) <= MAX_PAGE_BLOB_READ_BYTES
+    );
   }
   if (message.type === "RUNNER_REPORT_PLAYBACK") {
     return (

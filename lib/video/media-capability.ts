@@ -18,6 +18,7 @@ export type PrimaryMediaStrategy =
   | "unsupported_drm"
   | "unsupported_live"
   | "unsupported_segmented"
+  | "unresolved"
   | "no_media";
 
 export interface TabMediaCapability {
@@ -178,6 +179,7 @@ export function resolveTabMediaCapability(params: {
   const mediaAvailability = assessTabMediaAvailability({
     audioResources,
     selectedPlayer: params.selectedPlayer ?? null,
+    players,
   });
 
   const hasAuthorizedIframePlayer = players.some(
@@ -202,6 +204,8 @@ export function resolveTabMediaCapability(params: {
     primaryStrategy = "unsupported_drm";
   } else if (mediaAvailability.kind === "unsupported_live") {
     primaryStrategy = "unsupported_live";
+  } else if (mediaAvailability.kind === "unresolved") {
+    primaryStrategy = "unresolved";
   } else if (mediaAvailability.kind === "unsupported_segmented") {
     primaryStrategy = "unsupported_segmented";
   } else {

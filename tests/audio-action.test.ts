@@ -6,12 +6,14 @@ import {
 } from "../lib/storage";
 import { parseSubtitleTrack } from "../lib/subtitles/parser";
 import {
+  audioActionHistory,
   failureStageFor,
   isUsableSubtitle,
   jobErrorMessageKey,
   lastFailureStageOf,
   mayBeCaptions,
   panelHintForAudioAction,
+  playerSourceKey,
   resolveAudioAction,
   statusForParsedSubtitle,
 } from "../lib/video/audio-action";
@@ -106,7 +108,11 @@ describe("resolveAudioAction", () => {
         mediaAvailability: ambiguous,
         selectedPlayer: player(),
       }),
-    ).toEqual({ kind: "select", candidates: ambiguous.candidates });
+    ).toEqual({
+      kind: "select",
+      candidates: ambiguous.candidates,
+      canListen: true,
+    });
     expect(
       resolveAudioAction({
         mediaAvailability: ambiguous,
@@ -114,6 +120,50 @@ describe("resolveAudioAction", () => {
         lastFailureStage: "acquisition",
       }).kind,
     ).toBe("listen");
+  });
+
+  it("looks for a blob player's source once, then offers the choice", () => {
+    const blob = player({ srcKind: "blob", srcHash: "h1" });
+    const ambiguous: MediaAvailabilityState = {
+      kind: "ambiguous",
+      candidates: [resource("a")],
+    };
+    const decide = (
+      mediaAvailability: MediaAvailabilityState,
+      unmatchedSource?: string,
+    ) =>
+      resolveAudioAction({
+        mediaAvailability,
+        selectedPlayer: blob,
+        unmatchedSource,
+      }).kind;
+    expect(decide(ambiguous)).toBe("generate");
+    expect(decide({ kind: "unresolved" })).toBe("generate");
+    expect(decide(ambiguous, playerSourceKey(blob))).toBe("select");
+    expect(decide({ kind: "unresolved" }, playerSourceKey(blob))).toBe(
+      "listen",
+    );
+    // Another video in the same player is looked for again.
+    expect(decide({ kind: "unresolved" }, "h0")).toBe("generate");
+    // A stream that is known to be unreadable needs no search.
+    expect(decide({ kind: "unsupported_segmented" })).toBe("listen");
+  });
+
+  it("does not listen to media that turned out to be encrypted or live", () => {
+    for (const [errorKey, reason] of [
+      ["mediaUnsupportedDrm", "drm"],
+      ["mediaUnsupportedLive", "live"],
+    ] as const) {
+      expect(
+        resolveAudioAction({
+          mediaAvailability: { kind: "unresolved" },
+          selectedPlayer: player({ srcKind: "blob", srcHash: "h1" }),
+          ...audioActionHistory({
+            generationStatus: { state: "error", errorKey },
+          }),
+        }),
+      ).toEqual({ kind: "unsupported", reason });
+    }
   });
 
   it("never offers audio for DRM or live media", () => {

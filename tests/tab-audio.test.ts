@@ -20,7 +20,7 @@ const player = (over: Partial<VideoPlayer> = {}): VideoPlayer => ({
   width: 640,
   height: 360,
   paused: false,
-  srcKind: "mse-blob",
+  srcKind: "blob",
   ...over,
 });
 
@@ -252,7 +252,7 @@ describe("listening to the selected tab", () => {
       record("mine", tabAudioId("p1")),
       record("other", tabAudioId("p2")),
     ];
-    for (const srcKind of ["mse-blob", "direct"] as const) {
+    for (const srcKind of ["blob", "direct"] as const) {
       const selected = player({ srcKind, srcHash: "h" });
       expect(
         filterGeneratedTranscriptsForPlayer(records, selected, [], 2).map(

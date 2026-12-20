@@ -221,6 +221,9 @@
   "audioUnsupportedCodec": {
     "message": "この音声形式またはコーデックをデコードできません。"
   },
+  "mediaNotAudio": {
+    "message": "このファイルは音声や動画ではないため、字幕を生成できません。"
+  },
   "audioTooLarge": {
     "message": "このサーバーは部分ダウンロードに対応していないため、50 MBを超えるファイルは処理できません。"
   },
@@ -253,6 +256,9 @@
   },
   "sttLanguageRequired": {
     "message": "音声言語を自動検出できませんでした。言語を手動で選択して再試行してください。"
+  },
+  "audioTrackChoiceNeeded": {
+    "message": "この動画には複数の言語の音声があります。聞いている言語を元の言語に選択して、もう一度お試しください。"
   },
   "translationRouteUnavailable": {
     "message": "この言語ペアで利用できるローカル翻訳ルートがありません。"
@@ -341,6 +347,9 @@
   "mediaSelectPlaceholder": {
     "message": "検出されたメディアソースを選択…"
   },
+  "mediaSelectListen": {
+    "message": "該当なし：タブの音声を聞く"
+  },
   "panelHintDetectionOff": {
     "message": "字幕を検出するには FrilSub で検出をオンにしてください。"
   },
@@ -373,6 +382,9 @@
   },
   "listenStart": {
     "message": "タブの音声を聞く"
+  },
+  "listenInstead": {
+    "message": "この動画の音声を直接読み取れません。代わりにタブの音声を聞くことができます。"
   },
   "listenResume": {
     "message": "続きを聞く"

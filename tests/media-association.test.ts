@@ -153,13 +153,52 @@ describe("video-to-audio association and segmented stream handling", () => {
         height: 720,
         paused: false,
         visible: true,
-        srcKind: "mse-blob",
+        srcKind: "blob",
       };
       const result = assessTabMediaAvailability({
         audioResources: [directResource],
         selectedPlayer: msePlayer,
       });
-      expect(result).toEqual({ kind: "unsupported_segmented" });
+      expect(result).toEqual({
+        kind: "ambiguous",
+        candidates: [directResource],
+      });
+      expect(
+        assessTabMediaAvailability({
+          audioResources: [],
+          selectedPlayer: msePlayer,
+        }),
+      ).toEqual({ kind: "unresolved" });
+      // The file of another player, or a short sound, is no candidate.
+      const other: VideoPlayer = {
+        ...msePlayer,
+        id: "doc:ad",
+        srcKind: "direct",
+        srcHash: directResource.urlHash as string,
+      };
+      expect(
+        assessTabMediaAvailability({
+          audioResources: [
+            directResource,
+            { ...directResource, id: "ding", urlHash: "x", contentLength: 900 },
+          ],
+          selectedPlayer: msePlayer,
+          players: [msePlayer, other],
+        }),
+      ).toEqual({ kind: "unresolved" });
+
+      // Neither are the parts of a stream, though each has a file's name.
+      expect(
+        assessTabMediaAvailability({
+          audioResources: [1, 2, 3, 4].map((part) => ({
+            ...directResource,
+            id: `part-${part}`,
+            urlHash: `part-${part}`,
+            name: `segment-${part}.mp4`,
+          })),
+          selectedPlayer: msePlayer,
+        }),
+      ).toEqual({ kind: "unresolved" });
 
       const vodManifest: AudioResourceSummary = {
         ...directResource,

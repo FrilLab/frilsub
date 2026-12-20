@@ -373,13 +373,13 @@ describe("meaningful player filtering and automatic audio fallback payload", () 
       {
         ...realMain,
         id: "mse:1",
-        srcKind: "mse-blob",
+        srcKind: "blob",
         srcHash: "same-blob-hash",
       },
       {
         ...duplicateMain,
         id: "mse:2",
-        srcKind: "mse-blob",
+        srcKind: "blob",
         srcHash: "same-blob-hash",
       },
     ]);
@@ -389,13 +389,13 @@ describe("meaningful player filtering and automatic audio fallback payload", () 
         {
           ...realMain,
           id: "mse:1",
-          srcKind: "mse-blob",
+          srcKind: "blob",
           srcHash: "mse-a",
         },
         {
           ...duplicateMain,
           id: "mse:2",
-          srcKind: "mse-blob",
+          srcKind: "blob",
           srcHash: "mse-b",
         },
       ]),

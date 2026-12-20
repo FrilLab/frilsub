@@ -1,6 +1,7 @@
 import { hasHostAccess, webOrigin } from "../permissions";
 
-export type VideoSourceKind = "direct" | "mse-blob" | "none" | "other";
+/** `blob` says nothing about what is behind it: a file or a media stream. */
+export type VideoSourceKind = "direct" | "blob" | "none" | "other";
 
 export interface VideoPlayer {
   id: string;
@@ -54,6 +55,17 @@ export interface DiscoveredDirectVideoMedia {
   readonly url: string;
 }
 
+/**
+ * A request the page has made, from Resource Timing. What it says about the
+ * content is a hint: nothing here has been read or checked.
+ */
+export interface DiscoveredResource {
+  readonly url: string;
+  /** Reported by newer Chrome versions, and only where the server allows it. */
+  readonly contentType?: string;
+  readonly frameId?: number;
+}
+
 export interface DiscoveredPageMedia {
   readonly documentId: string;
   readonly frameOrigin?: string;
@@ -61,7 +73,7 @@ export interface DiscoveredPageMedia {
   readonly trackElements: readonly DiscoveredTrackElement[];
   readonly nativeTracks: readonly DiscoveredNativeSubtitleTrack[];
   readonly directVideoMedia: readonly DiscoveredDirectVideoMedia[];
-  readonly resourceUrls: readonly string[];
+  readonly resources: readonly DiscoveredResource[];
 }
 
 interface PlayerRegistry {
@@ -70,6 +82,8 @@ interface PlayerRegistry {
   elements: Map<string, WeakRef<HTMLMediaElement>>;
   nextId: number;
   documentId: string;
+  /** Page-local addresses by hash. They never leave the page. */
+  blobs: Map<string, string>;
 }
 
 /**
@@ -236,8 +250,11 @@ export function discoverPageMediaInDocument(
     documentId: Array.from(crypto.getRandomValues(new Uint32Array(4))).join(
       "-",
     ),
+    blobs: new Map<string, string>(),
   };
   const registry = scope.__frilsubPlayers;
+  // An earlier version of the extension may have left its registry in the page.
+  registry.blobs ??= new Map<string, string>();
   const hashUrl = (input: string): string => {
     let h1 = 0x811c9dc5;
     let h2 = 0x811c9dc5 ^ 0x9e3779b9;
@@ -319,10 +336,14 @@ export function discoverPageMediaInDocument(
     let srcHash: string | undefined;
     let srcCanonicalPath: string | undefined;
     if (rawSrc.startsWith("blob:")) {
-      srcKind = "mse-blob";
-      // Blob URLs are stable identity for the same MediaSource object. Hash
-      // locally; never serialize or display the opaque blob URL itself.
+      srcKind = "blob";
+      // A blob URL is a stable identity for one object. Hash it here; never
+      // serialize or display the opaque URL itself.
       srcHash = hashUrl(rawSrc);
+      registry.blobs.delete(srcHash);
+      registry.blobs.set(srcHash, rawSrc);
+      const [oldest] = registry.blobs.keys();
+      if (registry.blobs.size > 20 && oldest) registry.blobs.delete(oldest);
     } else if (rawSrc.startsWith("http://") || rawSrc.startsWith("https://")) {
       srcKind = "direct";
       try {
@@ -462,24 +483,31 @@ export function discoverPageMediaInDocument(
   // so captions and direct media loaded before FrilSub activation are discoverable
   // without requiring a page reload.
   const seenUrls = new Set<string>();
-  const resourceUrls: string[] = [];
+  const resources: DiscoveredResource[] = [];
   try {
-    const entries = performance.getEntriesByType("resource");
-    for (
-      let i = Math.max(0, entries.length - 300);
-      i < entries.length;
-      i += 1
-    ) {
-      const name = entries[i]?.name;
+    const entries = performance.getEntriesByType(
+      "resource",
+    ) as (PerformanceResourceTiming & { contentType?: string })[];
+    const recent = entries.length - 300;
+    for (let i = Math.max(0, entries.length - 5_000); i < entries.length; i++) {
+      const { name, contentType } = entries[i] ?? {};
       if (
-        typeof name === "string" &&
-        name.length <= 8192 &&
-        (name.startsWith("http://") || name.startsWith("https://")) &&
-        !seenUrls.has(name)
+        typeof name !== "string" ||
+        name.length > 8192 ||
+        !(name.startsWith("http://") || name.startsWith("https://")) ||
+        seenUrls.has(name) ||
+        // A stream's manifest is requested once, long before its segments.
+        (i < recent && !/\.(?:m3u8|mpd)(?:[?#]|$)/i.test(name))
       ) {
-        seenUrls.add(name);
-        resourceUrls.push(name);
+        continue;
       }
+      seenUrls.add(name);
+      resources.push({
+        url: name,
+        ...(typeof contentType === "string" && contentType
+          ? { contentType: contentType.slice(0, 120) }
+          : {}),
+      });
     }
   } catch {
     // Performance API unavailable.
@@ -492,8 +520,18 @@ export function discoverPageMediaInDocument(
     trackElements,
     nativeTracks,
     directVideoMedia,
-    resourceUrls,
+    resources,
   };
+}
+
+// Serialized by Chrome; keep this function 100% self-contained in the isolated world.
+export function listMediaRequestsInDocument(expectedOrigin: string): string[] {
+  if (location.origin !== expectedOrigin) return [];
+  return performance
+    .getEntriesByType("resource")
+    .slice(-1_000)
+    .map(({ name }) => name)
+    .filter((name) => /^https?:/.test(name) && name.length <= 8192);
 }
 
 // Serialized by Chrome; backward-compatible player-only discovery helper.
@@ -562,8 +600,10 @@ export async function findPageMedia(
   const mergedDirect: DiscoveredDirectVideoMedia[] = [
     ...topFrame.directVideoMedia,
   ];
-  const seenUrls = new Set<string>(topFrame.resourceUrls);
-  const mergedUrls: string[] = [...topFrame.resourceUrls];
+  const mergedResources: DiscoveredResource[] = topFrame.resources.map(
+    (resource) => ({ ...resource, frameId: 0 }),
+  );
+  const seenUrls = new Set(mergedResources.map(({ url }) => url));
 
   for (const frameResult of results) {
     if (frameResult.frameId === 0 || !frameResult.result) continue;
@@ -579,10 +619,10 @@ export async function findPageMedia(
     mergedTracks.push(...sub.trackElements);
     mergedNative.push(...sub.nativeTracks);
     mergedDirect.push(...sub.directVideoMedia);
-    for (const u of sub.resourceUrls) {
-      if (!seenUrls.has(u)) {
-        seenUrls.add(u);
-        mergedUrls.push(u);
+    for (const resource of sub.resources) {
+      if (!seenUrls.has(resource.url)) {
+        seenUrls.add(resource.url);
+        mergedResources.push({ ...resource, frameId: fId });
       }
     }
   }
@@ -594,7 +634,7 @@ export async function findPageMedia(
     trackElements: mergedTracks,
     nativeTracks: mergedNative,
     directVideoMedia: mergedDirect,
-    resourceUrls: mergedUrls,
+    resources: mergedResources,
   };
 }
 

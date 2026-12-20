@@ -48,6 +48,7 @@ const STAGE_BY_ERROR: Readonly<Record<string, FailureStage>> = {
   listenFailed: "acquisition",
   listenNeedsClick: "acquisition",
   listenOtherVideo: "acquisition",
+  mediaNotAudio: "acquisition",
   mediaUnsupportedDrm: "acquisition",
   mediaUnsupportedLive: "acquisition",
   mediaUnsupportedSegmented: "acquisition",
@@ -59,6 +60,7 @@ const STAGE_BY_ERROR: Readonly<Record<string, FailureStage>> = {
   sttFailed: "recognition",
   sttNoSpeech: "recognition",
   sttLanguageRequired: "recognition",
+  audioTrackChoiceNeeded: "recognition",
   languageUndetermined: "recognition",
   translationFailed: "translation",
   translationRouteUnavailable: "translation",
@@ -159,11 +161,46 @@ export type AudioAction =
   | {
       readonly kind: "select";
       readonly candidates: readonly AudioResourceSummary[];
+      /** None of them has to be right, so listening stays possible. */
+      readonly canListen: boolean;
     }
   /** Hear the tab, after its own consent and start button. */
   | { readonly kind: "listen" }
   | { readonly kind: "unsupported"; readonly reason: "drm" | "live" }
   | { readonly kind: "none" };
+
+/**
+ * Names a player's current media, for remembering that a search for its source
+ * found no certain answer.
+ */
+export function playerSourceKey(player: VideoPlayer): string {
+  return player.srcHash ?? player.id;
+}
+
+function foundUnsupportedIn(
+  state: Parameters<typeof lastFailureStageOf>[0],
+): "drm" | "live" | undefined {
+  if (state?.generationStatus.state !== "error") return undefined;
+  if (state.generationStatus.errorKey === "mediaUnsupportedDrm") return "drm";
+  if (state.generationStatus.errorKey === "mediaUnsupportedLive") return "live";
+  return undefined;
+}
+
+/** The parts of the tab's state that decide about the audio action. */
+export function audioActionHistory(
+  state:
+    | (Parameters<typeof lastFailureStageOf>[0] & {
+        readonly unmatchedSource?: string;
+      })
+    | null
+    | undefined,
+) {
+  return {
+    lastFailureStage: lastFailureStageOf(state),
+    foundUnsupported: foundUnsupportedIn(state),
+    unmatchedSource: state?.unmatchedSource,
+  };
+}
 
 /**
  * The one audio action for a player, shared by the popup, the panel and the
@@ -175,6 +212,10 @@ export function resolveAudioAction(params: {
   readonly selectedPlayer: VideoPlayer | null | undefined;
   /** Stage of the last failed attempt for this player, if any. */
   readonly lastFailureStage?: FailureStage | undefined;
+  /** The last attempt found that the media is encrypted or live. */
+  readonly foundUnsupported?: "drm" | "live" | undefined;
+  /** `playerSourceKey` of media whose source could not be told with certainty. */
+  readonly unmatchedSource?: string | undefined;
 }): AudioAction {
   const { mediaAvailability: avail, selectedPlayer } = params;
   if (avail.kind === "unsupported_drm" || selectedPlayer?.drmProtected) {
@@ -183,6 +224,12 @@ export function resolveAudioAction(params: {
   if (avail.kind === "unsupported_live" || selectedPlayer?.isLive) {
     return { kind: "unsupported", reason: "live" };
   }
+  if (params.foundUnsupported) {
+    // Such media is not listened to either. Another file can be chosen.
+    return avail.kind === "ambiguous" && avail.candidates.length > 1
+      ? { kind: "select", candidates: avail.candidates, canListen: false }
+      : { kind: "unsupported", reason: params.foundUnsupported };
+  }
   const listenable = canListenToPlayer(selectedPlayer);
   if (listenable && isAcquisitionFailure(params.lastFailureStage)) {
     return { kind: "listen" };
@@ -190,8 +237,20 @@ export function resolveAudioAction(params: {
   if (avail.kind === "accessible") {
     return { kind: "generate", resource: avail.resource };
   }
+  // The page alone does not tell: look for the source once, when asked to.
+  if (
+    selectedPlayer?.srcKind === "blob" &&
+    (avail.kind === "ambiguous" || avail.kind === "unresolved") &&
+    params.unmatchedSource !== playerSourceKey(selectedPlayer)
+  ) {
+    return { kind: "generate" };
+  }
   if (avail.kind === "ambiguous") {
-    return { kind: "select", candidates: avail.candidates };
+    return {
+      kind: "select",
+      candidates: avail.candidates,
+      canListen: listenable,
+    };
   }
   if (listenable) return { kind: "listen" };
   // No player found yet (not inspected, or still loading): the action looks again.

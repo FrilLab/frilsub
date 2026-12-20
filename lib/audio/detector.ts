@@ -286,8 +286,15 @@ export function detectAudioResource(
   if (ext && NON_AUDIO_EXT.test(ext)) return null;
 
   const mime = mimeType(contentType);
+  // Resource Timing shortens DASH's own type to plain XML. Only an address that
+  // also names a manifest counts, so that XML feeds stay out.
+  const isXmlManifest =
+    (mime === "application/xml" || mime === "text/xml") &&
+    !ext &&
+    /(?:^|[/_.-])(?:dash|mpd|manifest)(?:$|[/_.-])/i.test(url.pathname);
   if (
     mime &&
+    !isXmlManifest &&
     (mime.startsWith("image/") ||
       mime.startsWith("font/") ||
       mime === "application/json" ||
@@ -312,6 +319,7 @@ export function detectAudioResource(
       : url.hostname.slice(0, 80) || "audio";
 
   const vodManifestFormat =
+    (isXmlManifest ? ("mpd" as const) : undefined) ??
     lookup(VOD_MANIFEST_MIME, mime) ??
     (ext ? lookup(VOD_MANIFEST_EXT, ext) : undefined);
   if (vodManifestFormat) {

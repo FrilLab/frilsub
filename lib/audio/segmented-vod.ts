@@ -9,8 +9,22 @@ import {
   DEFAULT_TARGET_SAMPLE_RATE,
   MAX_AUDIO_INPUT_BYTES,
 } from "../stt-poc/audio";
+import {
+  type AudioRendition,
+  type AudioSelection,
+  isAudioOnly,
+  mayDecodeAudio,
+  observedPositions,
+  selectAudioRenditions,
+} from "./audio-rendition";
 import { decodeMediaSegment } from "./demuxed-source";
 import { canonicalMediaPath } from "./detector";
+import {
+  hasMp4ProtectionBoxes,
+  isKnownNonMediaText,
+  isSafeDashManifest,
+} from "./media-payload";
+import { openRecordedMediaSource } from "./recorded-media";
 import {
   DEFAULT_WINDOW_DURATION_MS,
   type DecodedAudioWindow,
@@ -28,20 +42,35 @@ const MAX_MANIFEST_BYTES = 2 * 1024 * 1024; // 2 MiB
 const MAX_SEGMENTS = 6_000;
 const FINGERPRINT_SAMPLE_BYTES = 64 * 1024;
 
+interface ByteSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** The header that the segments after it need to be decoded. */
+interface VodInitSegment {
+  readonly url: string;
+  readonly byteRange?: ByteSpan;
+}
+
 export interface VodSegmentItem {
   readonly index: number;
   readonly url: string;
   readonly startMs: number;
   readonly endMs: number;
   readonly durationMs: number;
-  readonly byteRange?: { readonly start: number; readonly end: number };
+  readonly byteRange?: ByteSpan;
+  /** Replaces the plan's header, after a change within the playlist. */
+  readonly init?: VodInitSegment;
+  /** The server has nothing here; the player skips it as well. */
+  readonly gap?: boolean;
 }
 
 export interface VodSegmentPlan {
   readonly format: "hls" | "dash";
   readonly manifestUrl: string;
   readonly initSegmentUrl?: string;
-  readonly initByteRange?: { readonly start: number; readonly end: number };
+  readonly initByteRange?: ByteSpan;
   readonly segments: readonly VodSegmentItem[];
   readonly totalDurationMs: number;
   readonly mimeType?: string;
@@ -50,15 +79,29 @@ export interface VodSegmentPlan {
 export type ManifestParseResult =
   | { readonly ok: true; readonly kind: "media"; readonly plan: VodSegmentPlan }
   | { readonly ok: true; readonly kind: "master"; readonly variantUrl: string }
+  /** One ordinary audio file, to be read like any other file. */
+  | {
+      readonly ok: true;
+      readonly kind: "file";
+      readonly url: string;
+      readonly durationMs: number;
+    }
   | {
       readonly ok: false;
       readonly errorKey:
         | "audioUnsupportedDrm"
         | "audioUnsupportedLive"
         | "audioUnsupportedStream"
+        | "audioTrackChoiceNeeded"
         | "audioTooLong";
       readonly reason: string;
     };
+
+const TRACK_CHOICE_NEEDED: ManifestParseResult = {
+  ok: false,
+  errorKey: "audioTrackChoiceNeeded",
+  reason: "Several audio languages and nothing to tell which one is meant.",
+};
 
 function resolveHttpUrl(raw: string, baseUrl: string): string | null {
   try {
@@ -104,6 +147,99 @@ function parseHlsByteRange(
   return { start: offset, end: offset + length - 1 };
 }
 
+interface HlsVariant {
+  readonly url: string;
+  readonly bandwidth: number;
+  readonly codecs: string;
+  readonly audioGroup: string;
+}
+
+interface HlsAudioRendition extends AudioRendition {
+  readonly group: string;
+  /** Null when the sound is inside the variant's own segments. */
+  readonly url: string | null;
+}
+
+/** Picks the playlist of a master playlist that carries the wanted sound. */
+function selectHlsAudio(
+  lines: readonly string[],
+  manifestUrl: string,
+  selection: AudioSelection,
+): ManifestParseResult {
+  const observed = observedPositions(selection);
+  const variants: HlsVariant[] = [];
+  const renditions: HlsAudioRendition[] = [];
+  for (const [index, line] of lines.entries()) {
+    if (line.startsWith("#EXT-X-STREAM-INF:")) {
+      const uri = lines.slice(index + 1).find((next) => !next.startsWith("#"));
+      const url = uri ? resolveHttpUrl(uri, manifestUrl) : null;
+      if (!url) continue;
+      const attrs = parseHlsAttributes(line);
+      variants.push({
+        url,
+        bandwidth: Number(attrs.BANDWIDTH) || Number.POSITIVE_INFINITY,
+        codecs: attrs.CODECS ?? "",
+        audioGroup: attrs.AUDIO ?? "",
+      });
+    } else if (line.startsWith("#EXT-X-MEDIA:")) {
+      const attrs = parseHlsAttributes(line);
+      if ((attrs.TYPE ?? "").toUpperCase() !== "AUDIO") continue;
+      const url = attrs.URI ? resolveHttpUrl(attrs.URI, manifestUrl) : null;
+      if (attrs.URI && !url) continue;
+      renditions.push({
+        group: attrs["GROUP-ID"] ?? "",
+        url,
+        language: attrs.LANGUAGE ?? "",
+        isDefault: attrs.DEFAULT === "YES",
+        isSupplementary: /describes-video|commentary/i.test(
+          attrs.CHARACTERISTICS ?? "",
+        ),
+        observedAt: url === null ? -1 : (observed.get(url) ?? -1),
+      });
+    }
+  }
+  variants.sort(
+    (a, b) =>
+      Number(isAudioOnly(b.codecs)) - Number(isAudioOnly(a.codecs)) ||
+      a.bandwidth - b.bandwidth,
+  );
+  const lightestWith = (group: string) =>
+    variants.find(
+      (variant) =>
+        variant.audioGroup === group && mayDecodeAudio(variant.codecs),
+    );
+
+  // The same sound can be offered in several groups, some of which Chrome
+  // cannot decode. A group no variant uses is never played.
+  const playable = renditions.filter(({ group }) => lightestWith(group));
+  let chosen: readonly HlsAudioRendition[];
+  try {
+    chosen = playable.length
+      ? selectAudioRenditions(playable, selection.language)
+      : [];
+  } catch {
+    return TRACK_CHOICE_NEEDED;
+  }
+  const [rendition] = [...chosen].sort(
+    (a, b) =>
+      b.observedAt - a.observedAt ||
+      (lightestWith(a.group)?.bandwidth ?? 0) -
+        (lightestWith(b.group)?.bandwidth ?? 0),
+  );
+  const variantUrl = rendition
+    ? (rendition.url ?? lightestWith(rendition.group)?.url)
+    : (variants.find(({ codecs }) => mayDecodeAudio(codecs)) ?? variants[0])
+        ?.url;
+  if (!variantUrl) {
+    return {
+      ok: false,
+      errorKey: "audioUnsupportedStream",
+      reason: "HLS master playlist has no accessible media variant.",
+    };
+  }
+  return { ok: true, kind: "master", variantUrl };
+}
+
 /**
  * Parses a standards-based HLS playlist (Master or Media).
  * Strictly rejects encrypted playlists (`#EXT-X-KEY` != `NONE`) and live
@@ -112,6 +248,7 @@ function parseHlsByteRange(
 export function parseHlsManifest(
   text: string,
   manifestUrl: string,
+  selection: AudioSelection = {},
 ): ManifestParseResult {
   const lines = text
     .replace(/\r\n?/g, "\n")
@@ -145,47 +282,8 @@ export function parseHlsManifest(
     }
   }
 
-  // Master playlist: select best audio rendition or lowest-bandwidth stream variant.
-  const isMaster = lines.some((l) => l.startsWith("#EXT-X-STREAM-INF:"));
-  if (isMaster) {
-    let preferredAudioUri: string | null = null;
-    for (const line of lines) {
-      if (!line.startsWith("#EXT-X-MEDIA:")) continue;
-      const attrs = parseHlsAttributes(line);
-      if ((attrs.TYPE ?? "").toUpperCase() !== "AUDIO" || !attrs.URI) continue;
-      const resolved = resolveHttpUrl(attrs.URI, manifestUrl);
-      if (!resolved) continue;
-      if (!preferredAudioUri || attrs.DEFAULT === "YES") {
-        preferredAudioUri = resolved;
-      }
-    }
-    if (preferredAudioUri) {
-      return { ok: true, kind: "master", variantUrl: preferredAudioUri };
-    }
-
-    let bestVariantUrl: string | null = null;
-    let bestBandwidth = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i] ?? "";
-      if (!line.startsWith("#EXT-X-STREAM-INF:")) continue;
-      const attrs = parseHlsAttributes(line);
-      const bw = Number(attrs.BANDWIDTH ?? "0") || Number.POSITIVE_INFINITY;
-      const uriLine = lines[i + 1];
-      if (!uriLine || uriLine.startsWith("#")) continue;
-      const resolved = resolveHttpUrl(uriLine, manifestUrl);
-      if (resolved && bw < bestBandwidth) {
-        bestBandwidth = bw;
-        bestVariantUrl = resolved;
-      }
-    }
-    if (!bestVariantUrl) {
-      return {
-        ok: false,
-        errorKey: "audioUnsupportedStream",
-        reason: "HLS master playlist has no accessible media variant.",
-      };
-    }
-    return { ok: true, kind: "master", variantUrl: bestVariantUrl };
+  if (lines.some((l) => l.startsWith("#EXT-X-STREAM-INF:"))) {
+    return selectHlsAudio(lines, manifestUrl, selection);
   }
 
   // Media playlist MUST be on-demand (`#EXT-X-ENDLIST` present).
@@ -198,9 +296,10 @@ export function parseHlsManifest(
     };
   }
 
-  let initSegmentUrl: string | undefined;
-  let initByteRange: { start: number; end: number } | undefined;
+  let init: VodInitSegment | undefined;
+  let firstInit: VodInitSegment | undefined;
   let pendingDurationMs = 0;
+  let pendingGap = false;
   let pendingByteRange: { start: number; end: number } | undefined;
   let prevRangeEnd = 0;
   let cursorMs = 0;
@@ -212,10 +311,11 @@ export function parseHlsManifest(
       if (attrs.URI) {
         const resolved = resolveHttpUrl(attrs.URI, manifestUrl);
         if (resolved) {
-          initSegmentUrl = resolved;
-          if (attrs.BYTERANGE) {
-            initByteRange = parseHlsByteRange(attrs.BYTERANGE, 0);
-          }
+          const byteRange = attrs.BYTERANGE
+            ? parseHlsByteRange(attrs.BYTERANGE, 0)
+            : undefined;
+          init = { url: resolved, ...(byteRange ? { byteRange } : {}) };
+          if (segments.length === 0) firstInit = init;
         }
       }
       continue;
@@ -223,8 +323,11 @@ export function parseHlsManifest(
     if (line.startsWith("#EXTINF:")) {
       const durStr = line.slice(8).split(",", 1)[0]?.trim() ?? "";
       const sec = Number.parseFloat(durStr);
-      pendingDurationMs =
-        Number.isFinite(sec) && sec > 0 ? Math.round(sec * 1000) : 0;
+      pendingDurationMs = Number.isFinite(sec) && sec > 0 ? sec * 1000 : 0;
+      continue;
+    }
+    if (line === "#EXT-X-GAP") {
+      pendingGap = true;
       continue;
     }
     if (line.startsWith("#EXT-X-BYTERANGE:")) {
@@ -238,20 +341,30 @@ export function parseHlsManifest(
     const segUrl = resolveHttpUrl(line, manifestUrl);
     if (!segUrl) continue;
 
-    const startMs = cursorMs;
-    const endMs = cursorMs + pendingDurationMs;
+    // Rounded from the exact sum, so a long playlist does not drift.
+    const startMs = Math.round(cursorMs);
+    const endMs = Math.round(cursorMs + pendingDurationMs);
     segments.push({
       index: segments.length,
       url: segUrl,
       startMs,
       endMs,
-      durationMs: pendingDurationMs,
+      durationMs: Math.max(1, endMs - startMs),
       ...(pendingByteRange ? { byteRange: pendingByteRange } : {}),
+      ...(init && init !== firstInit ? { init } : {}),
+      ...(pendingGap ? { gap: true } : {}),
     });
-    cursorMs = endMs;
+    cursorMs += pendingDurationMs;
     pendingDurationMs = 0;
+    pendingGap = false;
     pendingByteRange = undefined;
-    if (segments.length >= MAX_SEGMENTS) break;
+    if (segments.length > MAX_SEGMENTS) {
+      return {
+        ok: false,
+        errorKey: "audioTooLong",
+        reason: "HLS playlist exceeds the segment processing limit.",
+      };
+    }
   }
 
   if (segments.length === 0 || cursorMs <= 0) {
@@ -275,10 +388,10 @@ export function parseHlsManifest(
     plan: {
       format: "hls",
       manifestUrl,
-      ...(initSegmentUrl ? { initSegmentUrl } : {}),
-      ...(initByteRange ? { initByteRange } : {}),
+      ...(firstInit ? { initSegmentUrl: firstInit.url } : {}),
+      ...(firstInit?.byteRange ? { initByteRange: firstInit.byteRange } : {}),
       segments,
-      totalDurationMs: cursorMs,
+      totalDurationMs: Math.round(cursorMs),
     },
   };
 }
@@ -296,10 +409,31 @@ function parseIso8601DurationMs(raw: string | undefined): number {
   return Math.round((h * 3600 + m * 60 + s) * 1000);
 }
 
+const XML_ENTITIES: Readonly<Record<string, string>> = {
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&apos;": "'",
+  "&amp;": "&",
+};
+
+/** Signed addresses contain "&", which XML writes as "&amp;". */
+function decodeXmlText(text: string): string {
+  return text.replace(
+    /&(?:lt|gt|quot|apos|amp);/g,
+    (entity) => XML_ENTITIES[entity] ?? entity,
+  );
+}
+
 function getXmlAttr(tag: string, name: string): string | undefined {
-  const re = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, "i");
+  const re = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i");
   const m = re.exec(tag);
-  return m?.[1];
+  const value = m?.[1] ?? m?.[2];
+  return value === undefined ? undefined : decodeXmlText(value);
+}
+
+function openingTag(block: string): string {
+  return /^<[^>]*>/.exec(block)?.[0] ?? "";
 }
 
 function extractXmlTagBlocks(xml: string, tagName: string): string[] {
@@ -338,7 +472,7 @@ function extractDirectChildText(
         const closingTag = new RegExp(`<\\/${escapedName}\\s*>`, "i");
         const closingMatch = closingTag.exec(rest);
         return closingMatch
-          ? rest.slice(0, closingMatch.index).trim()
+          ? decodeXmlText(rest.slice(0, closingMatch.index).trim())
           : undefined;
       }
       if (!isSelfClosing) depth += 1;
@@ -348,12 +482,23 @@ function extractDirectChildText(
   return undefined;
 }
 
+function parseDashByteRange(raw: string | undefined): ByteSpan | undefined {
+  const match = /^(\d+)-(\d+)$/.exec(raw?.trim() ?? "");
+  const [start, end] = [Number(match?.[1]), Number(match?.[2])];
+  return match && Number.isSafeInteger(end) && start <= end
+    ? { start, end }
+    : undefined;
+}
+
 function applyDashTemplate(
   template: string,
-  vars: { repId: string; number?: number; time?: number },
+  vars: { repId: string; bandwidth: number; number?: number; time?: number },
 ): string {
   return template
     .replace(/\$RepresentationID\$/g, vars.repId)
+    .replace(/\$Bandwidth(?:%0(\d+)d)?\$/g, (_m, width) =>
+      String(vars.bandwidth).padStart(Number(width ?? 0), "0"),
+    )
     .replace(/\$Number(?:%0(\d+)d)?\$/g, (_m, width) => {
       const n = String(vars.number ?? 0);
       return width ? n.padStart(Number(width), "0") : n;
@@ -373,8 +518,9 @@ function applyDashTemplate(
 export function parseDashManifest(
   xmlText: string,
   manifestUrl: string,
+  selection: AudioSelection = {},
 ): ManifestParseResult {
-  if (!/<MPD\b/i.test(xmlText)) {
+  if (!isSafeDashManifest(xmlText, MAX_MANIFEST_BYTES)) {
     return {
       ok: false,
       errorKey: "audioUnsupportedStream",
@@ -408,71 +554,156 @@ export function parseDashManifest(
     : manifestUrl;
 
   const periodBlocks = extractXmlTagBlocks(mpdBlock, "Period");
+  if (periodBlocks.length > 1) {
+    // Reading only the first part would pass for the whole video.
+    return {
+      ok: false,
+      errorKey: "audioUnsupportedStream",
+      reason: "DASH manifests with several periods are unsupported.",
+    };
+  }
   const periodBlock = periodBlocks[0] ?? "";
-  const periodOpen = /<Period\b[^>]*>/i.exec(periodBlock)?.[0] ?? "";
+  const periodOpen = openingTag(periodBlock);
   const periodStartMs = parseIso8601DurationMs(getXmlAttr(periodOpen, "start"));
-  const nextPeriodOpen = /<Period\b[^>]*>/i.exec(periodBlocks[1] ?? "")?.[0];
-  const nextPeriodStartMs = parseIso8601DurationMs(
-    getXmlAttr(nextPeriodOpen ?? "", "start"),
-  );
-  const declaredPeriodDurationMs = parseIso8601DurationMs(
-    getXmlAttr(periodOpen, "duration"),
-  );
-  const inferredPeriodDurationMs =
-    nextPeriodStartMs > periodStartMs
-      ? nextPeriodStartMs - periodStartMs
-      : periodBlocks.length === 1 && mpdDurationMs > periodStartMs
-        ? mpdDurationMs - periodStartMs
-        : 0;
-  const periodDurationMs = declaredPeriodDurationMs || inferredPeriodDurationMs;
+  const periodDurationMs =
+    parseIso8601DurationMs(getXmlAttr(periodOpen, "duration")) ||
+    Math.max(0, mpdDurationMs - periodStartMs);
   const periodBaseText = periodBlock
     ? extractDirectChildText(periodBlock, "BaseURL")
     : undefined;
   const periodBaseUrl = periodBaseText
     ? (resolveHttpUrl(periodBaseText, mpdBaseUrl) ?? mpdBaseUrl)
     : mpdBaseUrl;
-  const setContainer = periodBlock || mpdBlock;
-  const adaptationSets = extractXmlTagBlocks(setContainer, "AdaptationSet");
-  const audioSet = adaptationSets.find((block) => {
-    const open = /<AdaptationSet\b[^>]*>/i.exec(block)?.[0] ?? "";
-    const mime = (getXmlAttr(open, "mimeType") ?? "").toLowerCase();
-    const contentType = (getXmlAttr(open, "contentType") ?? "").toLowerCase();
+  const audioSets = extractXmlTagBlocks(
+    periodBlock || mpdBlock,
+    "AdaptationSet",
+  ).filter((block) => {
+    const open = openingTag(block);
     return (
-      contentType === "audio" ||
-      mime.startsWith("audio/") ||
-      /mimeType\s*=\s*"audio\//i.test(block)
+      (getXmlAttr(open, "contentType") ?? "").toLowerCase() === "audio" ||
+      (getXmlAttr(open, "mimeType") ?? "").toLowerCase().startsWith("audio/") ||
+      /mimeType\s*=\s*["']audio\//i.test(block)
     );
   });
+  const period = {
+    manifestUrl,
+    baseUrl: periodBaseUrl,
+    startMs: periodStartMs,
+    durationMs: periodDurationMs,
+  };
+  const observed = observedPositions(selection);
+  const tracks = audioSets.map((block): DashAudioTrack => {
+    const roles = extractXmlTagBlocks(block, "Role").map((role) =>
+      (getXmlAttr(role, "value") ?? "").toLowerCase(),
+    );
+    const plan = dashPlanFor(block, period);
+    return {
+      plan,
+      language: getXmlAttr(openingTag(block), "lang") ?? "",
+      isDefault: roles.includes("main"),
+      isSupplementary: roles.some((role) =>
+        /^(?:commentary|description|emergency|karaoke|enhanced-audio-intelligibility)$/.test(
+          role,
+        ),
+      ),
+      // Which quality the player uses does not matter, only which track.
+      observedAt:
+        audioSets.length > 1 && observed.size > 0
+          ? Math.max(
+              ...extractXmlTagBlocks(block, "Representation").map(
+                (representation) =>
+                  lastRequestedAt(
+                    dashPlanFor(block, period, representation),
+                    observed,
+                  ),
+              ),
+            )
+          : -1,
+    };
+  });
+  // A track that cannot be read is no reason to fail when another one can.
+  const readable = tracks.filter(({ plan }) => plan.ok);
+  if (readable.length === 0) {
+    return (
+      tracks[0]?.plan ?? {
+        ok: false,
+        errorKey: "audioUnsupportedStream",
+        reason: "DASH manifest has no accessible audio AdaptationSet.",
+      }
+    );
+  }
+  try {
+    const chosen = selectAudioRenditions(readable, selection.language);
+    const [track] = [...chosen].sort((a, b) => b.observedAt - a.observedAt);
+    return track?.plan ?? TRACK_CHOICE_NEEDED;
+  } catch {
+    return TRACK_CHOICE_NEEDED;
+  }
+}
 
-  if (!audioSet) {
+interface DashAudioTrack extends AudioRendition {
+  readonly plan: ManifestParseResult;
+}
+
+interface DashPeriod {
+  readonly manifestUrl: string;
+  readonly baseUrl: string;
+  readonly startMs: number;
+  readonly durationMs: number;
+}
+
+function lastRequestedAt(
+  parsed: ManifestParseResult,
+  observed: ReadonlyMap<string, number>,
+): number {
+  if (!parsed.ok || parsed.kind === "master") return -1;
+  const urls =
+    parsed.kind === "file"
+      ? [parsed.url]
+      : [
+          parsed.plan.initSegmentUrl ?? "",
+          ...parsed.plan.segments.map(({ url }) => url),
+        ];
+  return urls.reduce(
+    (last, url) => Math.max(last, observed.get(url) ?? -1),
+    -1,
+  );
+}
+
+/** Reads the segment layout of one audio track, in its lightest quality. */
+function dashPlanFor(
+  audioSet: string,
+  period: DashPeriod,
+  representation?: string,
+): ManifestParseResult {
+  const { manifestUrl, durationMs: periodDurationMs } = period;
+  const setOpen = openingTag(audioSet);
+  const setMime = getXmlAttr(setOpen, "mimeType") ?? "";
+  const setCodecs = getXmlAttr(setOpen, "codecs");
+  const setBaseText = extractDirectChildText(audioSet, "BaseURL");
+  const setBaseUrl = setBaseText
+    ? (resolveHttpUrl(setBaseText, period.baseUrl) ?? period.baseUrl)
+    : period.baseUrl;
+  const bandwidthOf = (block: string) =>
+    Number(getXmlAttr(openingTag(block), "bandwidth")) ||
+    Number.POSITIVE_INFINITY;
+  const chosenRep =
+    representation ??
+    extractXmlTagBlocks(audioSet, "Representation")
+      .filter((block) =>
+        mayDecodeAudio(getXmlAttr(openingTag(block), "codecs") ?? setCodecs),
+      )
+      .sort((a, b) => bandwidthOf(a) - bandwidthOf(b))[0];
+  if (chosenRep === undefined) {
     return {
       ok: false,
       errorKey: "audioUnsupportedStream",
-      reason: "DASH manifest has no accessible audio AdaptationSet.",
+      reason: "DASH audio has no representation with a supported codec.",
     };
   }
-
-  const setOpen = /<AdaptationSet\b[^>]*>/i.exec(audioSet)?.[0] ?? "";
-  const setMime = getXmlAttr(setOpen, "mimeType") ?? "";
-  const setBaseText = extractDirectChildText(audioSet, "BaseURL");
-  const setBaseUrl = setBaseText
-    ? (resolveHttpUrl(setBaseText, periodBaseUrl) ?? periodBaseUrl)
-    : periodBaseUrl;
-  const reps = extractXmlTagBlocks(audioSet, "Representation");
-  // Choose lowest-bandwidth representation for fast, low-memory audio extraction.
-  let chosenRep = reps[0] ?? "";
-  let chosenBw = Number.POSITIVE_INFINITY;
-  for (const rep of reps) {
-    const open = /<Representation\b[^>]*>/i.exec(rep)?.[0] ?? "";
-    const bw =
-      Number(getXmlAttr(open, "bandwidth") ?? "0") || Number.POSITIVE_INFINITY;
-    if (bw < chosenBw) {
-      chosenBw = bw;
-      chosenRep = rep;
-    }
-  }
-  const repOpen = /<Representation\b[^>]*>/i.exec(chosenRep)?.[0] ?? "";
+  const repOpen = openingTag(chosenRep);
   const repId = getXmlAttr(repOpen, "id") ?? "audio";
+  const bandwidth = Number(getXmlAttr(repOpen, "bandwidth")) || 0;
   const repMime = getXmlAttr(repOpen, "mimeType") ?? setMime;
   const repBaseText = extractDirectChildText(chosenRep, "BaseURL");
   const effectiveBase = repBaseText
@@ -488,6 +719,7 @@ export function parseDashManifest(
 
   const segments: VodSegmentItem[] = [];
   let initSegmentUrl: string | undefined;
+  let initByteRange: ByteSpan | undefined;
   let totalDurationMs = 0;
 
   if (segTemplateBlock) {
@@ -501,11 +733,13 @@ export function parseDashManifest(
       0,
       Number(getXmlAttr(tmplOpen, "startNumber") ?? "1"),
     );
+    const offsetTicks =
+      Number(getXmlAttr(tmplOpen, "presentationTimeOffset") ?? "0") || 0;
     const initTmpl = getXmlAttr(tmplOpen, "initialization");
     const mediaTmpl = getXmlAttr(tmplOpen, "media");
     if (initTmpl) {
       const resolvedInit = resolveHttpUrl(
-        applyDashTemplate(initTmpl, { repId }),
+        applyDashTemplate(initTmpl, { repId, bandwidth }),
         effectiveBase,
       );
       if (resolvedInit) initSegmentUrl = resolvedInit;
@@ -518,7 +752,7 @@ export function parseDashManifest(
       )[0];
       if (timelineBlock) {
         const sNodes = extractXmlTagBlocks(timelineBlock, "S");
-        let curTicks = 0;
+        let curTicks = offsetTicks;
         let segNum = startNumber;
         let invalidTimeline = false;
         let exceededSegmentLimit = false;
@@ -552,7 +786,8 @@ export function parseDashManifest(
             boundaryTicks = nextExplicitStart
               ? Number(nextExplicitStart)
               : periodDurationMs > 0
-                ? Math.round((periodDurationMs * timescale) / 1000)
+                ? offsetTicks +
+                  Math.round((periodDurationMs * timescale) / 1000)
                 : null;
             if (
               boundaryTicks === null ||
@@ -574,7 +809,12 @@ export function parseDashManifest(
           }
 
           for (let r = 0; r <= repeatCount; r += 1) {
-            const startMs = Math.round((curTicks / timescale) * 1000);
+            // Media time may begin anywhere; the player shows it from zero.
+            const startMs = Math.max(
+              0,
+              period.startMs +
+                Math.round(((curTicks - offsetTicks) / timescale) * 1000),
+            );
             const endTicks =
               boundaryTicks === null
                 ? curTicks + dTicks
@@ -589,6 +829,7 @@ export function parseDashManifest(
             const segUrl = resolveHttpUrl(
               applyDashTemplate(mediaTmpl, {
                 repId,
+                bandwidth,
                 number: segNum,
                 time: curTicks,
               }),
@@ -627,18 +868,26 @@ export function parseDashManifest(
         }
       } else {
         const durationTicks = Number(getXmlAttr(tmplOpen, "duration") ?? "0");
-        if (durationTicks > 0 && mpdDurationMs > 0) {
-          const segDurMs = Math.round((durationTicks / timescale) * 1000);
-          const count = Math.min(
-            MAX_SEGMENTS,
-            Math.ceil(mpdDurationMs / Math.max(1, segDurMs)),
-          );
+        if (durationTicks > 0 && periodDurationMs > 0) {
+          const segDurMs = (durationTicks / timescale) * 1000;
+          // Rounding in the stated length must not ask for one more segment.
+          const count = Math.ceil(periodDurationMs / segDurMs - 0.001);
+          if (count > MAX_SEGMENTS) {
+            return {
+              ok: false,
+              errorKey: "audioTooLong",
+              reason: "DASH audio exceeds the segment processing limit.",
+            };
+          }
           for (let i = 0; i < count; i += 1) {
-            const startMs = i * segDurMs;
-            const endMs = Math.min(mpdDurationMs, startMs + segDurMs);
+            const startMs = period.startMs + Math.round(i * segDurMs);
+            const endMs =
+              period.startMs +
+              Math.min(periodDurationMs, Math.round((i + 1) * segDurMs));
             const segUrl = resolveHttpUrl(
               applyDashTemplate(mediaTmpl, {
                 repId,
+                bandwidth,
                 number: startNumber + i,
                 time: i * durationTicks,
               }),
@@ -654,44 +903,64 @@ export function parseDashManifest(
               });
             }
           }
-          totalDurationMs = mpdDurationMs;
+          totalDurationMs = period.startMs + periodDurationMs;
         }
       }
     }
   } else if (segListBlock) {
-    const listOpen = /<SegmentList\b[^>]*>/i.exec(segListBlock)?.[0] ?? "";
+    const listOpen = openingTag(segListBlock);
     const timescale = Math.max(
       1,
       Number(getXmlAttr(listOpen, "timescale") ?? "1"),
     );
     const durationTicks = Number(getXmlAttr(listOpen, "duration") ?? "0");
     const segDurMs =
-      durationTicks > 0
-        ? Math.round((durationTicks / timescale) * 1000)
-        : 4_000;
+      durationTicks > 0 ? (durationTicks / timescale) * 1000 : 4_000;
     const initNode = extractXmlTagBlocks(segListBlock, "Initialization")[0];
-    const initSrc = initNode ? getXmlAttr(initNode, "sourceURL") : undefined;
-    if (initSrc) {
-      initSegmentUrl = resolveHttpUrl(initSrc, effectiveBase) ?? undefined;
+    if (initNode) {
+      // Without an address of its own, a part lies in the track's one file.
+      initSegmentUrl =
+        resolveHttpUrl(
+          getXmlAttr(initNode, "sourceURL") ?? "",
+          effectiveBase,
+        ) ?? undefined;
+      initByteRange = parseDashByteRange(getXmlAttr(initNode, "range"));
     }
     const segUrls = extractXmlTagBlocks(segListBlock, "SegmentURL");
-    let cursorMs = 0;
-    for (const node of segUrls.slice(0, MAX_SEGMENTS)) {
+    if (segUrls.length > MAX_SEGMENTS) {
+      return {
+        ok: false,
+        errorKey: "audioTooLong",
+        reason: "DASH audio exceeds the segment processing limit.",
+      };
+    }
+    for (const [index, node] of segUrls.entries()) {
       const media = getXmlAttr(node, "media");
-      if (!media) continue;
-      const segUrl = resolveHttpUrl(media, effectiveBase);
-      if (!segUrl) continue;
-      const endMs = cursorMs + segDurMs;
+      const byteRange = parseDashByteRange(getXmlAttr(node, "mediaRange"));
+      const segUrl = resolveHttpUrl(media ?? "", effectiveBase);
+      if (!segUrl || (!media && !byteRange)) continue;
+      const startMs = period.startMs + Math.round(index * segDurMs);
+      const endMs = period.startMs + Math.round((index + 1) * segDurMs);
       segments.push({
         index: segments.length,
         url: segUrl,
-        startMs: cursorMs,
+        startMs,
         endMs,
-        durationMs: segDurMs,
+        durationMs: endMs - startMs,
+        ...(byteRange ? { byteRange } : {}),
       });
-      cursorMs = endMs;
     }
-    totalDurationMs = mpdDurationMs || cursorMs;
+    totalDurationMs = periodDurationMs
+      ? period.startMs + periodDurationMs
+      : (segments.at(-1)?.endMs ?? 0);
+  } else if (repBaseText && effectiveBase !== manifestUrl) {
+    // The whole track is one file, with its own index inside.
+    return {
+      ok: true,
+      kind: "file",
+      url: effectiveBase,
+      durationMs: period.startMs + periodDurationMs,
+    };
   }
 
   if (segments.length === 0 || totalDurationMs <= 0) {
@@ -716,6 +985,7 @@ export function parseDashManifest(
       format: "dash",
       manifestUrl,
       ...(initSegmentUrl ? { initSegmentUrl } : {}),
+      ...(initByteRange ? { initByteRange } : {}),
       segments,
       totalDurationMs,
       ...(repMime ? { mimeType: repMime } : {}),
@@ -732,7 +1002,7 @@ async function fetchBoundedBytes(
     readonly fetchImpl?: typeof fetch;
     readonly authorizeUrl: (url: string) => Promise<boolean>;
   },
-): Promise<Uint8Array> {
+): Promise<{ readonly bytes: Uint8Array; readonly finalUrl: string }> {
   if (!webOrigin(url)) throw new Error("invalidUrl");
   if (!(await options.authorizeUrl(url))) throw new Error("permissionDenied");
   const controller = new AbortController();
@@ -777,7 +1047,7 @@ async function fetchBoundedBytes(
     if (!resp.body) {
       const ab = await resp.arrayBuffer();
       if (ab.byteLength > options.maxBytes) throw new Error("audioTooLarge");
-      return slice(new Uint8Array(ab));
+      return { bytes: slice(new Uint8Array(ab)), finalUrl };
     }
     const reader = resp.body.getReader();
     const parts: Uint8Array[] = [];
@@ -806,7 +1076,7 @@ async function fetchBoundedBytes(
       out.set(p, offset);
       offset += p.byteLength;
     }
-    return slice(out);
+    return { bytes: slice(out), finalUrl };
   } catch (error) {
     if (options.signal?.aborted) throw new Error("audioCancelled");
     if (timedOut) throw new Error("timeout");
@@ -905,28 +1175,39 @@ export function createSegmentedVodWindowedSource(
   );
   const windows = groups.map((g) => g.descriptor);
 
-  let initBytes: Uint8Array | null = null;
+  const planInit: VodInitSegment | undefined = plan.initSegmentUrl
+    ? {
+        url: plan.initSegmentUrl,
+        ...(plan.initByteRange ? { byteRange: plan.initByteRange } : {}),
+      }
+    : undefined;
+  let currentInit: { readonly key: string; readonly bytes: Uint8Array } | null =
+    null;
   let released = false;
 
-  const ensureInitBytes = async (): Promise<Uint8Array | null> => {
-    if (!plan.initSegmentUrl) return null;
-    if (initBytes) return initBytes;
-    const fetched = await fetchBoundedBytes(plan.initSegmentUrl, {
+  /** Playback moves forward, so only the header last used is kept. */
+  const readInit = async (
+    init: VodInitSegment | undefined,
+  ): Promise<Uint8Array | null> => {
+    if (!init) return null;
+    const key = `${init.url}#${init.byteRange?.start ?? 0}`;
+    if (currentInit?.key === key) return currentInit.bytes;
+    const { bytes } = await fetchBoundedBytes(init.url, {
       maxBytes: Math.min(4 * 1024 * 1024, MAX_AUDIO_INPUT_BYTES),
       ...(options.signal ? { signal: options.signal } : {}),
-      ...(plan.initByteRange ? { byteRange: plan.initByteRange } : {}),
+      ...(init.byteRange ? { byteRange: init.byteRange } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       authorizeUrl: options.authorizeUrl,
     });
-    initBytes = fetched;
-    return initBytes;
+    if (hasMp4ProtectionBoxes(bytes)) throw new Error("audioUnsupportedDrm");
+    currentInit = { key, bytes };
+    return bytes;
   };
 
   const decodeSingleWindow = async (
     group: SegmentedWindowGroup,
   ): Promise<Float32Array> => {
     if (released) return new Float32Array(0);
-    const init = await ensureInitBytes();
     const decodeSegment = options.decodeSegment ?? decodeMediaSegment;
     const { sourceStartMs, durationMs } = group.descriptor;
     const joined = new Float32Array(
@@ -934,13 +1215,16 @@ export function createSegmentedVodWindowedSource(
     );
     let windowBytes = 0;
     for (const seg of group.segments) {
-      const bytes = await fetchBoundedBytes(seg.url, {
+      if (seg.gap) continue;
+      const init = await readInit(seg.init ?? planInit);
+      const { bytes } = await fetchBoundedBytes(seg.url, {
         maxBytes: MAX_AUDIO_INPUT_BYTES - windowBytes,
         ...(options.signal ? { signal: options.signal } : {}),
         ...(seg.byteRange ? { byteRange: seg.byteRange } : {}),
         ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
         authorizeUrl: options.authorizeUrl,
       });
+      if (isKnownNonMediaText(bytes)) throw new Error("mediaNotAudio");
       windowBytes += bytes.byteLength;
       const media = new Uint8Array((init?.byteLength ?? 0) + bytes.byteLength);
       if (init) media.set(init, 0);
@@ -1021,14 +1305,8 @@ export function createSegmentedVodWindowedSource(
     releaseAll(): void {
       probed.clear();
       released = true;
-      if (initBytes) {
-        try {
-          initBytes.fill(0);
-        } catch {
-          // Ignore.
-        }
-        initBytes = null;
-      }
+      currentInit?.bytes.fill(0);
+      currentInit = null;
     },
   };
 }
@@ -1037,45 +1315,71 @@ interface VodLoadOptions {
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
   readonly authorizeUrl: (url: string) => Promise<boolean>;
+  readonly selection?: AudioSelection;
 }
+
+type VodPlan =
+  | { readonly kind: "segments"; readonly plan: VodSegmentPlan }
+  | {
+      readonly kind: "file";
+      readonly url: string;
+      readonly durationMs: number;
+    };
 
 /** Loads one manifest, following at most one HLS master -> media playlist hop. */
 async function loadVodPlan(
   manifestUrl: string,
   kind: AudioResourceKind,
   options: VodLoadOptions,
-): Promise<{ plan: VodSegmentPlan; masterText: string | null }> {
-  const fetchText = async (url: string) =>
-    new TextDecoder().decode(
-      await fetchBoundedBytes(url, {
-        ...options,
-        maxBytes: MAX_MANIFEST_BYTES,
-      }),
-    );
-  const text = await fetchText(manifestUrl);
+): Promise<{
+  readonly media: VodPlan;
+  readonly masterText: string | null;
+  /** Where the manifest was found; its relative addresses start there. */
+  readonly baseUrl: string;
+}> {
+  const fetchText = async (url: string) => {
+    const { bytes, finalUrl } = await fetchBoundedBytes(url, {
+      ...options,
+      maxBytes: MAX_MANIFEST_BYTES,
+    });
+    return { text: new TextDecoder().decode(bytes), finalUrl };
+  };
+  const { text, finalUrl: baseUrl } = await fetchText(manifestUrl);
   let parsed =
     kind === "hls-manifest"
-      ? parseHlsManifest(text, manifestUrl)
-      : parseDashManifest(text, manifestUrl);
+      ? parseHlsManifest(text, baseUrl, options.selection)
+      : parseDashManifest(text, baseUrl, options.selection);
   let masterText: string | null = null;
   if (parsed.ok && parsed.kind === "master") {
     masterText = text;
-    parsed = parseHlsManifest(
-      await fetchText(parsed.variantUrl),
-      parsed.variantUrl,
-    );
+    const media = await fetchText(parsed.variantUrl);
+    parsed = parseHlsManifest(media.text, media.finalUrl);
   }
   if (!parsed.ok) throw new Error(parsed.errorKey);
-  if (parsed.kind !== "media") throw new Error("audioUnsupportedStream");
-  return { plan: parsed.plan, masterText };
+  if (parsed.kind === "master") throw new Error("audioUnsupportedStream");
+  return {
+    media:
+      parsed.kind === "file"
+        ? { kind: "file", url: parsed.url, durationMs: parsed.durationMs }
+        : { kind: "segments", plan: parsed.plan },
+    masterText,
+    baseUrl,
+  };
 }
 
 const MAX_MATCHED_MANIFESTS = 8;
 
+export type ManifestMatch =
+  | { readonly kind: "match"; readonly id: string }
+  /** A stream of this page is encrypted or live, and no other one fits. */
+  | { readonly kind: "unsupported"; readonly reason: "drm" | "live" }
+  | { readonly kind: "none" };
+
 /**
- * Returns the id of the only detected stream whose length matches the player,
- * or null when none or several unrelated streams match. A media playlist listed
- * in a matching master playlist is the same stream, not a second candidate.
+ * Finds the only detected stream whose length matches the player. The length
+ * alone supports this, so the caller passes streams of the player's own
+ * document, and several that fit are left for the user to choose from. A media
+ * playlist listed in a matching master playlist is the same stream.
  */
 export async function matchManifestToDuration(
   manifests: readonly {
@@ -1085,19 +1389,19 @@ export async function matchManifestToDuration(
   }[],
   playerDurationMs: number,
   options: VodLoadOptions,
-): Promise<string | null> {
+): Promise<ManifestMatch> {
   const toleranceMs = 1_500 + playerDurationMs * 0.005;
   const loaded = await Promise.all(
     manifests.slice(-MAX_MATCHED_MANIFESTS).map(async (manifest) => {
       try {
-        const { plan, masterText } = await loadVodPlan(
+        const { media, masterText, baseUrl } = await loadVodPlan(
           manifest.url,
           manifest.kind,
           options,
         );
-        if (Math.abs(plan.totalDurationMs - playerDurationMs) > toleranceMs) {
-          return null;
-        }
+        const durationMs =
+          media.kind === "file" ? media.durationMs : media.plan.totalDurationMs;
+        if (Math.abs(durationMs - playerDurationMs) > toleranceMs) return null;
         const children = new Set(
           (masterText ?? "")
             .split(/\r?\n/)
@@ -1107,20 +1411,48 @@ export async function matchManifestToDuration(
                 : [line],
             )
             .filter((uri) => uri.trim())
-            .map((uri) => resolveHttpUrl(uri, manifest.url)),
+            .map((uri) => resolveHttpUrl(uri, baseUrl)),
         );
         return { manifest, children };
-      } catch {
-        return null;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "";
+        return reason === "audioUnsupportedDrm" ||
+          reason === "audioUnsupportedLive" ||
+          reason === "audioTrackChoiceNeeded"
+          ? { manifest, reason }
+          : null;
       }
     }),
   );
-  const matches = loaded.filter((entry) => entry !== null);
+  const matches = loaded.flatMap((entry) => (entry?.children ? [entry] : []));
   const roots = matches.filter(
     ({ manifest }) =>
       !matches.some(({ children }) => children.has(manifest.url)),
   );
-  return roots.length === 1 ? (roots[0]?.manifest.id ?? null) : null;
+  if (roots.length > 0) {
+    const [root] = roots;
+    return root && roots.length === 1
+      ? { kind: "match", id: root.manifest.id }
+      : { kind: "none" };
+  }
+  const withReason = (key: string) =>
+    loaded.flatMap((entry) =>
+      entry && "reason" in entry && entry.reason === key ? [entry] : [],
+    );
+  if (withReason("audioUnsupportedDrm").length > 0) {
+    return { kind: "unsupported", reason: "drm" };
+  }
+  // The job on it ends by asking for the language, which is what is missing.
+  const [undecided, ...others] = withReason("audioTrackChoiceNeeded");
+  if (undecided) {
+    return others.length === 0
+      ? { kind: "match", id: undecided.manifest.id }
+      : { kind: "none" };
+  }
+  // Players often show a live stream with a length, as if it were recorded.
+  return withReason("audioUnsupportedLive").length > 0
+    ? { kind: "unsupported", reason: "live" }
+    : { kind: "none" };
 }
 
 /**
@@ -1143,11 +1475,12 @@ async function fingerprintVodPlan(
         const start = byteRange?.start ?? 0;
         const end = start + FINGERPRINT_SAMPLE_BYTES - 1;
         try {
-          return await fetchBoundedBytes(url, {
+          const { bytes } = await fetchBoundedBytes(url, {
             ...options,
             maxBytes: MAX_AUDIO_INPUT_BYTES,
             byteRange: { start, end: Math.min(end, byteRange?.end ?? end) },
           });
+          return bytes;
         } catch {
           // Unreadable here: the exact URL can only cause a miss, never a mix-up.
           return new TextEncoder().encode(url);
@@ -1193,8 +1526,21 @@ export async function loadSegmentedVodWindowedSource(
     readonly decodeSegment?: typeof decodeMediaSegment;
     readonly playheadMs?: number;
   },
-): Promise<{ source: WindowedAudioSource; fingerprint: string }> {
-  const { plan } = await loadVodPlan(manifestUrl, kind, options);
+): Promise<{ source: WindowedAudioSource; fingerprint: string | null }> {
+  const { media } = await loadVodPlan(manifestUrl, kind, options);
+  if (media.kind === "file") {
+    return openRecordedMediaSource(
+      media.url,
+      {
+        ...meta,
+        kind,
+        sourceType: "detected-resource",
+        timelineOffsetMs: meta.timelineOffsetMs ?? 0,
+      },
+      options,
+    );
+  }
+  const { plan } = media;
   return {
     source: createSegmentedVodWindowedSource(plan, { ...meta, kind }, options),
     fingerprint: await fingerprintVodPlan(

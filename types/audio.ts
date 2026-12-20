@@ -3,6 +3,8 @@ export type AudioResourceKind =
   | "muxed"
   | "hls-manifest"
   | "dash-manifest"
+  /** A file the page holds itself, behind the player's own `blob:` address. */
+  | "page-blob"
   /** Sound of the selected tab, heard while a recorded video plays. */
   | "tab-audio"
   | "unsupported-stream";
@@ -40,6 +42,8 @@ export interface AudioEntry {
   readonly timelineOffsetMs: number;
   readonly detectedAt: number;
   readonly pageOrigin?: string;
+  /** Frame whose document requested or holds it, when that is known. */
+  readonly frameId?: number;
   readonly unsupportedReason?: AudioUnsupportedReason;
 }
 
@@ -55,6 +59,8 @@ export interface AudioResourceSummary {
   readonly timelineOffsetMs: number;
   readonly detectedAt: number;
   readonly pageOrigin?: string;
+  /** Frame whose document requested or holds it, when that is known. */
+  readonly frameId?: number;
   readonly unsupportedReason?: AudioUnsupportedReason;
 }
 

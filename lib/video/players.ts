@@ -572,17 +572,40 @@ export async function assertPlayerAccess(
   }
 }
 
+const FRAMES_WAIT_MS = 1_500;
+const FRAMES_WAIT_WITHOUT_PLAYER_MS = 5_000;
+
+/**
+ * Chrome answers only once every frame has, and an advert's frame may never do
+ * so. The page itself is then enough, unless the player may be in a frame.
+ */
+async function inspectFrames(tabId: number, origin: string) {
+  const inspect = (target: { allFrames: true } | { frameIds: number[] }) =>
+    chrome.scripting.executeScript({
+      target: { tabId, ...target },
+      func: discoverPageMediaInDocument,
+      args: [origin, true],
+    });
+  const allFrames = inspect({ allFrames: true });
+  const within = (ms: number) =>
+    Promise.race([
+      allFrames,
+      new Promise<null>((resolve) => setTimeout(resolve, ms, null)),
+    ]);
+  const complete = await within(FRAMES_WAIT_MS);
+  if (complete) return complete;
+  const top = await inspect({ frameIds: [0] });
+  if (top[0]?.result?.players.length) return top;
+  return (await within(FRAMES_WAIT_WITHOUT_PLAYER_MS)) ?? top;
+}
+
 export async function findPageMedia(
   tabId: number,
   origin: string,
 ): Promise<DiscoveredPageMedia | null> {
   await assertPlayerAccess(tabId, origin);
   // Inspect top-level document and authorized iframes using existing optional scripting permission.
-  const results = await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    func: discoverPageMediaInDocument,
-    args: [origin, true],
-  });
+  const results = await inspectFrames(tabId, origin);
   await assertPlayerAccess(tabId, origin);
 
   const topFrame = results.find((r) => r.frameId === 0)?.result ?? null;

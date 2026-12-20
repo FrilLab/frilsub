@@ -205,7 +205,7 @@ See [OFFSCREEN_DECISION.md](OFFSCREEN_DECISION.md) for why the popup asks for th
 
 ### Direct reading, 2026-12-20
 
-Chrome 159.0.8154.60 on the same machine, on mains power, unless another version is named. Tested code: `8e6163d`, package SHA-256 `077b0d9addd024c5471840986da9bd1414c3c08ac61922a6ff45beb13a98203d` (7.09 MB), version still 1.0.2. Rows marked `06168a3`, `247db51` or `46817cd` ran on earlier commits of the same work and were not repeated; `06168a3` differs only in how the end of a job is reported. "Before" is `main` at `83eccf8`. Local pages with public-domain speech, one run each unless noted, speech model already stored, permissions granted in advance in a copy of the manifest unless marked "real manifest". The screen was locked, so Chrome was told to keep drawing hidden windows.
+Chrome 159.0.8154.60 on the same machine, on mains power, unless another version is named. Final code: `e024c8b`, package SHA-256 `cc1ea7bc32fb56e6bad5443209c42f695b0dd5aeeeb646d0e1764b9a5a2acfd8` (7.09 MB), version still 1.0.2. The runs below are from `8e6163d`, which differs only in the level below which sound counts as silence before a cue. After that change, cue texts and times on four test pages and the 1.0.2 features were checked again. Rows marked `06168a3`, `247db51` or `46817cd` ran on earlier commits of the same work and were not repeated; `06168a3` differs also in how the end of a job is reported. "Before" is `main` at `83eccf8`. Local pages with public-domain speech, one run each unless noted, speech model already stored, permissions granted in advance in a copy of the manifest unless marked "real manifest". The screen was locked, so Chrome was told to keep drawing hidden windows.
 
 **Finding and reading the sound.** The player is a `blob:` player except in the first three rows. "Read" is what FrilSub loaded from the server.
 
@@ -240,7 +240,7 @@ Chrome 159.0.8154.60 on the same machine, on mains power, unless another version
 | Words recognized wrongly, 4 min of English against the book | 6.3% | 6.3% |
 
 - Both builds were a little slower than on 2026-12-19 (27 s and 164 s), because other programs were running. Quieter runs of the new code earlier that day took 163 s for 30 minutes and 331 s for 60 minutes, with all cues translated and peaks of 2.0 and 2.1 GB (`247db51`, which differs in cue starts and frame discovery).
-- Word errors were 7.2% for HLS and 6.7% for DASH. Speech begins at 8.2 s in this recording: the first HLS and DASH cue started at 0 s before and starts at 5.8 s now.
+- Word errors were 7.2% for HLS and 6.7% for DASH. Speech begins at 8.2 s in this recording: the first HLS and DASH cue started at 0 s before and starts at 4.6 s now (`e024c8b`). On four pages with 178 cues, only these two starts changed.
 - Started at 2:30 of a 5-minute MP4, the cue at the playhead came after 3.6 s (`06168a3`). The existing order of work met this, so it was not changed.
 
 **Real websites** (`06168a3` unless noted). Results apply to these pages on this day, not to the sites in general.
@@ -268,7 +268,7 @@ Chrome 159.0.8154.60 on the same machine, on mains power, unless another version
 | Listening with the toolbar popup closed afterwards | PASS | Continues, and is released on navigation |
 | Video, captions or player frame from another server | PASS | 3 of 3 |
 | Offline after both downloads | PASS | 18 of 18 cues recognized and translated; listening works too |
-| 1.0.2 features | PASS | Preview, edit, copy and TXT; VTT identical to the original; cleared on navigation |
+| 1.0.2 features | PASS | Preview, edit, copy and TXT; VTT identical to the original; cleared on navigation (`e024c8b`) |
 | Update from 1.0.2, real manifest | PASS | Same extension ID, granted site access kept (`06168a3`) |
 | `tabCapture` or site access revoked during a job, real manifest | PASS | Job and document gone, detection OFF (`06168a3`) |
 | Listening permission prompt not answered, real manifest | PASS | No job, no capture (`06168a3`) |

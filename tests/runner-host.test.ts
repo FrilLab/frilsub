@@ -299,6 +299,68 @@ describe("the engine with only Chrome's `runtime`", () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps an ended job as its own until the last report has arrived", async () => {
+    vi.stubGlobal("Translator", {
+      availability: async () => "available",
+      create: async () => ({
+        translate: async (text: string) => `ko:${text}`,
+        destroy: () => undefined,
+      }),
+    });
+    let arrive: () => void = () => undefined;
+    const send = chrome.runtime.sendMessage as unknown as (
+      message: RunnerRuntimeMessage,
+    ) => Promise<unknown>;
+    vi.stubGlobal("chrome", {
+      runtime: {
+        ...chrome.runtime,
+        sendMessage: async (message: RunnerRuntimeMessage) => {
+          await send(message);
+          if (
+            message.type === "RUNNER_JOB_UPDATE" &&
+            message.status === "completed"
+          ) {
+            await new Promise<void>((resolve) => {
+              arrive = resolve;
+            });
+          }
+          return { ok: true };
+        },
+      },
+    });
+    const { close } = await start();
+    await ask({
+      type: "RUNNER_START_TRANSLATION",
+      tabId: 1,
+      tabRevision: 0,
+      jobId: "job",
+      playerId: null,
+      sourceTrack: track,
+      sourceLanguage: "en",
+      detectedSourceLanguage: "en",
+      targetLanguage: "ko",
+      allowTranslationDownload: false,
+    });
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+      expect(updates().at(-1)).toMatchObject({ status: "completed" });
+    });
+    // The service worker would call a job lost that nobody claims.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await ask({ type: "RUNNER_PING" })).toMatchObject({
+      jobIds: ["job"],
+    });
+    expect(ports[0]?.disconnect).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+
+    arrive();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await ask({ type: "RUNNER_PING" })).toMatchObject({ jobIds: [] });
+    expect(ports[0]?.disconnect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it("waits for a click elsewhere before a translation model is downloaded", async () => {
     const create = vi.fn();
     vi.stubGlobal("Translator", {

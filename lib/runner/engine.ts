@@ -150,6 +150,12 @@ const translatorPool = new TranslatorSessionPool();
 let idleCloseTimer: number | null = null;
 const IDLE_CLOSE_MS = 4_000;
 const RECONNECT_MS = 500;
+/**
+ * Ended jobs whose last report has not arrived yet. The service worker would
+ * otherwise see the engine without the job first, and call the job lost.
+ */
+const unconfirmedEnds = new Set<string>();
+const ENDED: readonly string[] = ["completed", "cancelled", "error"];
 
 /**
  * Enforces one active heavy AI workload at a time across tabs by default so
@@ -214,13 +220,21 @@ function sendUpdate(
             : undefined,
         )
       : undefined;
+  const ended = ENDED.includes(payload.status);
+  if (ended) unconfirmedEnds.add(payload.jobId);
   void chrome.runtime
     .sendMessage({
       type: "RUNNER_JOB_UPDATE",
       ...payload,
       ...(failedStage ? { failedStage } : {}),
     } satisfies RunnerRuntimeMessage)
-    .catch(() => undefined);
+    .catch(() => undefined)
+    .then(() => {
+      if (!ended) return;
+      unconfirmedEnds.delete(payload.jobId);
+      stayConnected();
+      scheduleIdleCloseCheck();
+    });
 }
 
 async function resolveTargetLanguageForJob(
@@ -256,9 +270,9 @@ function scheduleIdleCloseCheck() {
     window.clearTimeout(idleCloseTimer);
     idleCloseTimer = null;
   }
-  if (activeTasks.size > 0) return;
+  if (activeTasks.size + unconfirmedEnds.size > 0) return;
   idleCloseTimer = window.setTimeout(() => {
-    if (activeTasks.size === 0) host.close();
+    if (activeTasks.size + unconfirmedEnds.size === 0) host.close();
   }, IDLE_CLOSE_MS);
 }
 
@@ -266,7 +280,7 @@ let port: chrome.runtime.Port | null = null;
 
 /** The service worker learns from a lost connection that the engine is gone. */
 function stayConnected() {
-  if (activeTasks.size === 0) {
+  if (activeTasks.size + unconfirmedEnds.size === 0) {
     port?.disconnect();
     port = null;
     return;
@@ -1519,7 +1533,10 @@ export function startRunner(runnerHost: RunnerHost): void {
       if (cmd.type === "RUNNER_PING") {
         // A job is about to be sent, so stay for it.
         scheduleIdleCloseCheck();
-        const jobIds = [...activeTasks.values()].map((task) => task.jobId);
+        const jobIds = [
+          ...[...activeTasks.values()].map((task) => task.jobId),
+          ...unconfirmedEnds,
+        ];
         void Promise.resolve(host.ownTabId?.()).then((tabId) =>
           sendResponse({ ok: true, tabId, jobIds }),
         );

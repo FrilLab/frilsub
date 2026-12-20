@@ -4,7 +4,8 @@
 
 ## Release notes (draft)
 
-- Generate subtitles for recorded web videos that have none. Speech recognition runs on your device.
+- Generate subtitles for recorded web videos that have none. Speech recognition runs on your device. Where the page allows it, FrilSub reads the audio directly, faster than the video plays.
+- When a video has sound in several languages, FrilSub uses the one that is playing, or the one you choose.
 - Translate existing or generated subtitles with Chrome's built-in translator, also on your device.
 - Show the original or the translation over the video in a panel you can move and resize.
 - When a recorded video shares no audio file, FrilSub can listen to the tab while you play it, after you allow it.
@@ -13,8 +14,8 @@
 
 ### Known limits
 
-- Videos that share no audio file, such as YouTube without captions, only get subtitles by listening to the tab. That runs at playback speed, subtitles appear several seconds late the first time, and only played parts get them. The video's sound must be on.
-- DRM, live streams and encrypted HLS/DASH are not supported. Generation is limited to videos of up to 2 hours.
+- Videos that share no audio file, such as YouTube without captions, only get subtitles by listening to the tab. FrilSub checks for a readable source first, after you press "Generate subtitles", and then offers to listen. That runs at playback speed, subtitles appear several seconds late the first time, and only played parts get them. The video's sound must be on.
+- DRM, live streams and encrypted HLS/DASH are not supported, neither directly nor by listening. DASH videos made of several periods, often because of inserted adverts, cannot be read directly. Generation is limited to videos of up to 2 hours.
 - The first use downloads a 76 MB speech model, after confirmation. Chrome may also download a translation model, after confirmation.
 - If captions were already on before FrilSub was turned on, some sites need them turned off and on again.
 - Translation needs a Chrome version and device that support the built-in Translator. Everything in 1.0.2 works without it.
@@ -40,6 +41,7 @@ Remove the sentence saying FrilSub does not generate or translate captions. Add 
 ## Privacy policy changes (approved 2026-12-18)
 
 - After the user asks for subtitles, FrilSub reads the selected video's audio from its original server, without cookies or credentials. Audio is processed in memory and never saved or sent.
+- New on 2026-12-20, still to be approved as text: if the page holds the video as a file in its own memory, FrilSub reads it there, after the same request and only for the selected video. To tell which audio track is playing, it compares the addresses the page has requested. These are not saved or sent.
 - If the user presses "Listen to this tab", FrilSub hears that one tab's sound while the video plays. The sound is held in memory until it is recognized, normally for seconds and never more than about five minutes, and is never saved or sent. Listening ends on stop, navigation, tab close, OFF or revoked access. The microphone and other tabs are never used.
 - Generated and translated subtitles stay in session storage for the tab. They are cleared on navigation, tab close, OFF or revoked access.
 - The speech model comes from Hugging Face, only after confirmation, and is checked against a fixed SHA-256. Chrome downloads translation models itself.
@@ -218,4 +220,4 @@ Approved on 2026-12-19:
 7. `cross_origin_embedder_policy: require-corp` and `cross_origin_opener_policy: same-origin`, for recognition on up to four threads.
 8. Updates that carry the whole track. Change this only if measurements show a bottleneck.
 
-Still open: the `offscreen` text for the store and privacy policy above, the version bump, tag, GitHub Release and store submission. None of them may happen without a further approval.
+Still open: the `offscreen` and page-memory texts for the store and privacy policy above, the version bump, tag, GitHub Release and store submission. None of them may happen without a further approval.

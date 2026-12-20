@@ -20,6 +20,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Find the stream of a `blob:` player when the user asks for subtitles, from the popup as well as from the panel, instead of asking which file to use.
 - Go on when a frame of the page, such as an advert, never answers. "Generate subtitles" used to wait forever.
 - Refuse live and encrypted streams completely. Listening was still offered after the refusal.
+- Start a cue where the sound begins instead of in the silence before it. The first cue of one HLS test came 8 seconds early.
 - Read HLS playlists whose header changes or that have missing parts, and DASH manifests with signed addresses or a time offset.
 - Refuse web pages and data that a server sends in place of media.
 - End a listening job when a looping video was heard in full, or when the page never reports the end, instead of running forever.

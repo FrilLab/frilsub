@@ -1,12 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   isExtensionMessage,
+  isPanelClockMessage,
   isPanelRuntimeMessage,
   isRunnerRuntimeMessage,
 } from "../lib/messaging";
 import { computeTrackContentRevision } from "../lib/stt/history";
 import { createDerivedTimedTrack } from "../lib/subtitles/serializer";
-import { clampPanelCoordinates, findActiveCueText } from "../lib/video/overlay";
+import {
+  clampPanelCoordinates,
+  findActiveCueText,
+  reportPanelClockInDocument,
+} from "../lib/video/overlay";
 import { buildFloatingPanelPayload } from "../lib/video/panel-payload";
 import {
   computeTabPanelStateSignature,
@@ -198,6 +203,121 @@ describe("floating subtitle panel helpers and shared state", () => {
     ]);
     expect(payload.hasOriginalTrack).toBe(true);
     expect(payload.hasTranslatedTrack).toBe(true);
+    // The page shows the panel, so it can be moved beyond the player's frame.
+    expect(payload.hostFrameId).toBe(0);
+    const fullscreen = buildFloatingPanelPayload(
+      state,
+      DEFAULT_FLOATING_PANEL_POSITION,
+      "no_subtitles",
+      { inPlayerFrame: true },
+    );
+    expect(fullscreen.hostFrameId).toBe(4);
+  });
+
+  it("accepts only a clock without addresses from a player in a frame", () => {
+    const clock = {
+      timeMs: 1_500,
+      durationMs: 60_000,
+      live: false,
+      paused: false,
+      ended: false,
+      advancing: true,
+      rate: 1,
+      source: 1,
+      connected: true,
+    };
+    const report = {
+      type: "PANEL_CLOCK",
+      playerId: "p1",
+      event: "timeupdate",
+      clock,
+    };
+    expect(isPanelClockMessage(report)).toBe(true);
+    expect(isPanelClockMessage({ ...report, event: "check" })).toBe(true);
+    for (const invalid of [
+      { ...report, event: "click" },
+      { ...report, playerId: "" },
+      { ...report, clock: { ...clock, timeMs: Number.NaN } },
+      { ...report, clock: { ...clock, rate: 100 } },
+      { ...report, clock: { ...clock, source: 1.5 } },
+      { ...report, clock: { ...clock, paused: "no" } },
+      { ...report, clock: null },
+    ]) {
+      expect(isPanelClockMessage(invalid)).toBe(false);
+    }
+    expect(
+      isPanelRuntimeMessage({ type: "PANEL_WATCH_PLAYER", playerId: "p1" }),
+    ).toBe(true);
+    expect(
+      isPanelRuntimeMessage({ type: "PANEL_WATCH_PLAYER", playerId: "" }),
+    ).toBe(false);
+    expect(
+      isPanelRuntimeMessage({ type: "PANEL_PLAYER_FULLSCREEN", active: true }),
+    ).toBe(true);
+    expect(
+      isPanelRuntimeMessage({ type: "PANEL_PLAYER_FULLSCREEN", active: 1 }),
+    ).toBe(false);
+  });
+
+  it("reports a framed player's clock without its address, until nobody listens", async () => {
+    const address = "https://media.example/video.mp4?token=secret";
+    const media = Object.assign(new EventTarget(), {
+      currentSrc: address,
+      currentTime: 12.5,
+      duration: 60,
+      paused: false,
+      ended: false,
+      seeking: false,
+      readyState: 4,
+      playbackRate: 1,
+      isConnected: true,
+    });
+    const sent: unknown[] = [];
+    let reply = { ok: true };
+    vi.stubGlobal("HTMLMediaElement", { HAVE_FUTURE_DATA: 3 });
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal("chrome", {
+      runtime: {
+        sendMessage: async (message: unknown) => {
+          sent.push(message);
+          return reply;
+        },
+      },
+    });
+    const scope = globalThis as typeof globalThis & {
+      __frilsubPlayers?: { elements: Map<string, WeakRef<object>> };
+      __frilsubPanelClock?: unknown;
+    };
+    scope.__frilsubPlayers = {
+      elements: new Map([["p1", new WeakRef(media)]]),
+    };
+    try {
+      expect(reportPanelClockInDocument("p1")).toBe(true);
+      media.currentSrc = `${address}&quality=high`;
+      media.dispatchEvent(new Event("loadstart"));
+      await Promise.resolve();
+      expect(JSON.stringify(sent)).not.toContain("media.example");
+      expect(sent).toMatchObject([
+        { type: "PANEL_CLOCK", playerId: "p1", event: "check" },
+        {
+          event: "loadstart",
+          clock: { timeMs: 12_500, durationMs: 60_000, source: 2 },
+        },
+      ]);
+      // A new panel gets the current clock from the same report.
+      expect(reportPanelClockInDocument("p1")).toBe(true);
+      expect(sent).toHaveLength(3);
+      reply = { ok: false };
+      media.dispatchEvent(new Event("timeupdate"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(scope.__frilsubPanelClock).toBeUndefined();
+      media.dispatchEvent(new Event("timeupdate"));
+      expect(sent).toHaveLength(4);
+    } finally {
+      reportPanelClockInDocument(null);
+      delete scope.__frilsubPlayers;
+      vi.unstubAllGlobals();
+    }
   });
 
   it("validates panel runtime messages strictly", () => {

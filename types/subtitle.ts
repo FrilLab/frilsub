@@ -406,6 +406,10 @@ export type PanelRuntimeMessage =
   | { type: "PANEL_CLOSED_BY_USER" }
   | { type: "PANEL_VIDEO_REPLACED" }
   | { type: "PAGE_VIDEO_MAY_BE_BACK" }
+  /** The panel on the page itself needs the clock of a player in a frame. */
+  | { type: "PANEL_WATCH_PLAYER"; playerId: string }
+  /** That player is fullscreen, so the panel must be shown in its frame. */
+  | { type: "PANEL_PLAYER_FULLSCREEN"; active: boolean }
   | {
       type: "PANEL_SET_POSITION";
       position: {
@@ -417,6 +421,50 @@ export type PanelRuntimeMessage =
         fontSizeOffset?: number;
       };
     };
+
+/**
+ * Where a player in a frame is, for the panel shown on the page itself. It
+ * carries no address and no subtitle text.
+ */
+export interface PanelClock {
+  readonly timeMs: number;
+  /** `null` while unknown; broadcasts are `live`. */
+  readonly durationMs: number | null;
+  readonly live: boolean;
+  readonly paused: boolean;
+  readonly ended: boolean;
+  /** Time is moving: playing, not seeking and not waiting for data. */
+  readonly advancing: boolean;
+  readonly rate: number;
+  /** Counts the media sources the player had; 0 while it has none. */
+  readonly source: number;
+  readonly connected: boolean;
+}
+
+export const PANEL_CLOCK_EVENTS = [
+  "timeupdate",
+  "seeking",
+  "seeked",
+  "play",
+  "playing",
+  "pause",
+  "waiting",
+  "ratechange",
+  "durationchange",
+  "loadedmetadata",
+  "loadeddata",
+  "loadstart",
+  "emptied",
+  "ended",
+] as const;
+
+export interface PanelClockMessage {
+  readonly type: "PANEL_CLOCK";
+  readonly playerId: string;
+  /** The media event it reports, or "check" for a regular check. */
+  readonly event: (typeof PANEL_CLOCK_EVENTS)[number] | "check";
+  readonly clock: PanelClock;
+}
 
 export interface SubtitleContent {
   text: string;

@@ -55,6 +55,7 @@ import {
 import { diagnose } from "../lib/diagnostics";
 import {
   isExtensionMessage,
+  isPanelClockMessage,
   isPanelRuntimeMessage,
   isRunnerRuntimeMessage,
 } from "../lib/messaging";
@@ -124,6 +125,7 @@ import {
   type PanelEmptyHintKind,
   type PanelSource,
   pushFloatingPanelUpdate,
+  reportPanelClockInDocument,
   stopVideoOverlay,
 } from "../lib/video/overlay";
 import { buildFloatingPanelPayload } from "../lib/video/panel-payload";
@@ -164,6 +166,7 @@ import type {
   CachedTranslationPayload,
   CancelledGeneration,
   ExtensionMessage,
+  PanelClockMessage,
   PanelRuntimeMessage,
   PopupStreamIdRequest,
   RunnerRuntimeMessage,
@@ -205,6 +208,12 @@ const mayListenInstead = new Map<
   number,
   { readonly jobId: unknown; readonly allowSttModelDownload: boolean }
 >();
+
+/**
+ * Tabs whose chosen player, in a frame, is fullscreen. Its frame shows the
+ * panel meanwhile; otherwise the page itself does, so it can go anywhere.
+ */
+const panelInPlayerFrame = new Set<number>();
 
 function waitingStart(tabId: number, waitsFor: "video" | "popup") {
   const start = waitingStarts.get(tabId);
@@ -523,13 +532,66 @@ async function movePanel(
   state: TabPanelState,
 ): Promise<boolean> {
   const frames = new Set([0, ...state.players.map((p) => p.frameId ?? 0)]);
-  frames.delete(payload.frameId);
+  frames.delete(payload.hostFrameId);
   for (const frameId of frames) {
     if (!(await getFloatingPanelStatus(tabId, frameId)).open) continue;
     await stopVideoOverlay(tabId, frameId);
     return openOrUpdateFloatingPanel(tabId, payload).catch(() => false);
   }
   return false;
+}
+
+/**
+ * Passes the clock of the chosen player, in a frame, to the panel shown by
+ * the page itself. False stops the report.
+ */
+async function relayPanelClock(
+  tabId: number,
+  frameId: number,
+  frameOrigin: string | null,
+  message: PanelClockMessage,
+): Promise<boolean> {
+  // The panel itself says whether it still needs the clock: the popup shows
+  // it before the state records it as open.
+  const state = await getTabPanelState(tabId);
+  const player = state?.players.find(({ id }) => id === message.playerId);
+  if (
+    !state ||
+    !player ||
+    player.id !== state.selectedPlayerId ||
+    frameId === 0 ||
+    (player.frameId ?? 0) !== frameId ||
+    (player.frameOrigin ?? state.pageOrigin) !== frameOrigin
+  ) {
+    return false;
+  }
+  const reply = (await chrome.tabs
+    .sendMessage(
+      tabId,
+      {
+        type: "FRILSUB_PANEL_CLOCK",
+        playerId: message.playerId,
+        event: message.event,
+        clock: message.clock,
+      },
+      { frameId: 0 },
+    )
+    .catch(() => null)) as { ok?: boolean } | null;
+  return reply?.ok === true;
+}
+
+async function panelPayloadFor(
+  tabId: number,
+  state: TabPanelState,
+): Promise<FloatingPanelPayload> {
+  const [position, hintInfo] = await Promise.all([
+    getFloatingPanelPosition(),
+    computePanelHintAndCapability(tabId, state),
+  ]);
+  return buildFloatingPanelPayload(state, position, hintInfo.hintKind, {
+    ...hintInfo,
+    inPlayerFrame: panelInPlayerFrame.has(tabId),
+  });
 }
 
 async function persistAndPushPanelState(
@@ -547,29 +609,14 @@ async function persistAndPushPanelState(
   if (!saved.state.panelOpen) {
     return { ok: true, panelState: saved.state };
   }
-  const [position, hintInfo] = await Promise.all([
-    getFloatingPanelPosition(),
-    computePanelHintAndCapability(tabId, saved.state),
-  ]);
-  const payload = buildFloatingPanelPayload(
-    saved.state,
-    position,
-    hintInfo.hintKind,
-    hintInfo,
-  );
+  const payload = await panelPayloadFor(tabId, saved.state);
   if (
     !(await pushFloatingPanelUpdate(tabId, payload)) &&
     !(await movePanel(tabId, payload, saved.state))
   ) {
     // Reconcile stored visibility with actual DOM controller status so we never
     // report the panel as active when it is not mounted.
-    const selectedPlayer = saved.state.players.find(
-      (player) => player.id === saved.state.selectedPlayerId,
-    );
-    const live = await getFloatingPanelStatus(
-      tabId,
-      selectedPlayer?.frameId ?? 0,
-    );
+    const live = await getFloatingPanelStatus(tabId, payload.hostFrameId);
     if (!live.open) {
       const reconciled: TabPanelState = {
         ...saved.state,
@@ -1732,9 +1779,11 @@ async function authorizePanelSender(
   );
   const selectedFrameId = selectedPlayer?.frameId ?? 0;
   const selectedFrameOrigin = selectedPlayer?.frameOrigin ?? tabOrigin;
+  // The panel is shown by the page itself, or by the player's frame.
+  const fromPage = senderFrameId === 0 && senderOrigin === tabOrigin;
   if (
-    senderFrameId !== selectedFrameId ||
-    senderOrigin !== selectedFrameOrigin
+    !fromPage &&
+    (senderFrameId !== selectedFrameId || senderOrigin !== selectedFrameOrigin)
   ) {
     throw new Error("permissionDenied");
   }
@@ -3296,6 +3345,7 @@ export default defineBackground(() => {
     if (runner.isOwnTab(tabId)) return;
     if (changeInfo.status !== "loading" && !changeInfo.url) return;
     invalidate(tabId);
+    panelInPlayerFrame.delete(tabId);
     void serial(async () => {
       await cancelRunnerJob(tabId);
       await stopVideoOverlay(tabId);
@@ -3342,6 +3392,7 @@ export default defineBackground(() => {
       return;
     }
     invalidate(tabId);
+    panelInPlayerFrame.delete(tabId);
     void serial(async () => {
       await cancelRunnerJob(tabId);
       await clearTab(tabId);
@@ -3410,6 +3461,24 @@ export default defineBackground(() => {
               error: error instanceof Error ? error.message : "requestFailed",
             });
           });
+        return true;
+      }
+
+      if (
+        !fromPopup &&
+        !fromRunner &&
+        typeof sender.tab?.id === "number" &&
+        isPanelClockMessage(message)
+      ) {
+        void relayPanelClock(
+          sender.tab.id,
+          sender.frameId ?? 0,
+          webOrigin(sender.url),
+          message,
+        ).then(
+          (ok) => sendResponse({ ok }),
+          () => sendResponse({ ok: false }),
+        );
         return true;
       }
 
@@ -3571,8 +3640,46 @@ async function handlePanelMessage(
         panelClosedEpoch: existing.panelClosedEpoch + 1,
       };
       waitingStarts.delete(tabId);
+      // Closed while fullscreen: the page's own panel waits for its return.
+      if (panelInPlayerFrame.delete(tabId)) await stopVideoOverlay(tabId, 0);
       const saved = await saveTabPanelState(tabId, next);
       return { ok: saved.ok, panelState: saved.state };
+    }
+
+    if (message.type === "PANEL_WATCH_PLAYER") {
+      const player = existing.players.find(
+        ({ id }) => id === message.playerId && id === existing.selectedPlayerId,
+      );
+      const frameId = player?.frameId ?? 0;
+      if (!player || frameId === 0 || senderFrameId !== 0) return { ok: false };
+      const [result] = await chrome.scripting
+        .executeScript({
+          target: { tabId, frameIds: [frameId] },
+          func: reportPanelClockInDocument,
+          args: [player.id],
+        })
+        .catch(() => []);
+      return { ok: result?.result === true };
+    }
+
+    if (message.type === "PANEL_PLAYER_FULLSCREEN") {
+      const frameId =
+        existing.players.find(({ id }) => id === existing.selectedPlayerId)
+          ?.frameId ?? 0;
+      if (!existing.panelOpen || frameId === 0 || senderFrameId !== 0) {
+        return { ok: false };
+      }
+      if (message.active) {
+        panelInPlayerFrame.add(tabId);
+      } else {
+        panelInPlayerFrame.delete(tabId);
+        await stopVideoOverlay(tabId, frameId);
+      }
+      const shown = await openOrUpdateFloatingPanel(
+        tabId,
+        await panelPayloadFor(tabId, existing),
+      ).catch(() => false);
+      return { ok: shown };
     }
 
     if (message.type === "PANEL_SET_VIEW") {
@@ -3585,9 +3692,16 @@ async function handlePanelMessage(
       const requestedPlayer = existing.players.find(
         (player) => player.id === message.playerId,
       );
+      // The panel offers the players in the chosen player's frame.
+      const panelFrameId =
+        senderFrameId === 0
+          ? (existing.players.find(
+              (player) => player.id === existing.selectedPlayerId,
+            )?.frameId ?? 0)
+          : senderFrameId;
       if (
         message.playerId &&
-        (!requestedPlayer || (requestedPlayer.frameId ?? 0) !== senderFrameId)
+        (!requestedPlayer || (requestedPlayer.frameId ?? 0) !== panelFrameId)
       ) {
         throw new Error("permissionDenied");
       }
@@ -4121,25 +4235,21 @@ async function handle(
               ? { players: message.players as unknown as VideoPlayer[] }
               : {}),
           };
-      const previousFrameId =
-        existing.players.find(
-          (player) => player.id === existing.selectedPlayerId,
-        )?.frameId ?? 0;
-      const nextFrameId =
-        next.players.find((player) => player.id === next.selectedPlayerId)
-          ?.frameId ?? 0;
+      // The page shows the panel, unless a player's frame is fullscreen.
+      const hostOf = (state: TabPanelState) =>
+        panelInPlayerFrame.has(message.tabId)
+          ? (state.players.find(
+              (player) => player.id === state.selectedPlayerId,
+            )?.frameId ?? 0)
+          : 0;
+      const previousFrameId = hostOf(existing);
+      const nextFrameId = hostOf(next);
       let finalNext = next;
       if (existing.panelOpen && previousFrameId !== nextFrameId) {
         await stopVideoOverlay(message.tabId, previousFrameId);
-        const [position, hintInfo] = await Promise.all([
-          getFloatingPanelPosition(),
-          computePanelHintAndCapability(message.tabId, next),
-        ]);
         const mounted = await openOrUpdateFloatingPanel(
           message.tabId,
-          buildFloatingPanelPayload(next, position, hintInfo.hintKind, {
-            canGenerateAudio: hintInfo.canGenerateAudio,
-          }),
+          await panelPayloadFor(message.tabId, next),
         );
         if (!mounted) finalNext = { ...next, panelOpen: false };
       }

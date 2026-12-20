@@ -42,6 +42,7 @@ import {
 } from "../../lib/editor";
 import { supportsOffscreen } from "../../lib/runner/launcher";
 import type { GeneratedTranscriptRecord } from "../../lib/stt/history";
+import { formatDuration } from "../../lib/stt/job-progress";
 import {
   deleteWhisperModelCache,
   storedWhisperModelBytes,
@@ -58,6 +59,10 @@ import {
   validateCueEditorSession,
 } from "../../lib/subtitles/cue-editor";
 import { countCodePoints } from "../../lib/subtitles/detector";
+import {
+  exportCoverage,
+  withoutEmptyCues,
+} from "../../lib/subtitles/export-coverage";
 import { textFilename } from "../../lib/subtitles/parser";
 import {
   createUntimedSubtitleTrack,
@@ -232,6 +237,8 @@ function sortSubtitlesByLanguagePreference(
 
 /** Choice in the audio source list that is not a file. */
 const LISTEN_CHOICE = "listen";
+/** Longer than it takes for an edit to be stored and reported back. */
+const OWN_EDIT_MS = 1_000;
 
 export default function App() {
   const [tabId, setTabId] = useState<number | null>(null);
@@ -256,6 +263,16 @@ export default function App() {
   const [selectedMediaId, setSelectedMediaId] = useState<string>("");
   const [consentBusy, setConsentBusy] = useState(false);
   const [primaryPending, setPrimaryPending] = useState(false);
+  /** An export that waits for the missing parts. */
+  const [pendingExport, setPendingExport] = useState<{
+    readonly format: SubtitleExportFormat;
+    readonly view: SubtitleViewMode;
+  } | null>(null);
+  /** The user's last keystroke in a subtitle. */
+  const lastEditRef = useRef({ id: "", at: 0 });
+  const exportTrackRef = useRef<
+    (format: SubtitleExportFormat, exported: SubtitleViewMode) => void
+  >(() => undefined);
   // Set only after automatic matching could not identify the video's stream.
 
   // Independent session memo state (never overwritten by detection or subtitle updates).
@@ -383,6 +400,9 @@ export default function App() {
 
   // Sync local editable draft from authoritative TabPanelState without breaking active typing
   const hydrateDraftFromPanelState = useCallback((ps: TabPanelState | null) => {
+    const { id, at } = lastEditRef.current;
+    // The echo of an edit is older than what was typed since.
+    if (ps?.selectedSourceId === id && Date.now() - at < OWN_EDIT_MS) return;
     if (!ps?.selectedSourceId) {
       setDraft(null);
       setCueSession(null);
@@ -1088,6 +1108,7 @@ export default function App() {
   const changeText = (text: string) => {
     if (loading || isGenerating || !draft || tabId === null) return;
     const nextText = text.slice(0, MAX_DRAFT_LENGTH);
+    lastEditRef.current = { id: draft.id, at: Date.now() };
     if (
       draft.originalTrack &&
       draft.originalText !== undefined &&
@@ -1142,6 +1163,7 @@ export default function App() {
 
   const applyCueSession = (nextSession: CueEditorSession) => {
     if (!draft || tabId === null) return;
+    lastEditRef.current = { id: draft.id, at: Date.now() };
     setCueSession(nextSession);
     const built = buildEditedTimedTrack(nextSession);
     if (built.ok) {
@@ -1555,16 +1577,45 @@ export default function App() {
         ? ""
         : editorText;
 
-  const exportView = (format: SubtitleExportFormat) => {
+  const selectedRecord = generatedRecords.find(
+    (record) => record.id === selectedGeneratedId,
+  );
+  // A finished subtitle needs no generate row; an unfinished one can resume.
+  const partialRecord =
+    selectedRecord?.status === "partial" ? selectedRecord : undefined;
+
+  const coverageOf = (exported: SubtitleViewMode) => {
+    const offsetMs = sourceTrack?.generated?.timelineOffsetMs ?? 0;
+    return exportCoverage({
+      original: sourceTrack,
+      ...(exported === "translated" ? { translated: translatedTrack } : {}),
+      ...(isGenerating
+        ? {
+            ranges: (activeJob?.processedRanges ?? []).map(
+              ([start, end]) => [start - offsetMs, end - offsetMs] as const,
+            ),
+            durationMs: activeJob?.totalDurationMs,
+          }
+        : isGenerated && (partialRecord || !selectedRecord)
+          ? {
+              ranges: partialRecord?.completedRanges ?? [],
+              durationMs: partialRecord?.cacheIdentity?.durationMs,
+            }
+          : {}),
+    });
+  };
+
+  const exportTrack = (
+    format: SubtitleExportFormat,
+    exported: SubtitleViewMode,
+  ) => {
     if (!sourceTrack || hasCueTimingErrors) return;
-    if (
-      view === "translated" &&
-      (!translatedTrack || (panelState?.translationFailedIds.length ?? 0) > 0)
-    ) {
-      return;
-    }
+    if (exported === "translated" && !translatedTrack) return;
+    const partial = !coverageOf(exported).complete;
     const track =
-      view === "translated" && translatedTrack ? translatedTrack : sourceTrack;
+      exported === "translated" && translatedTrack
+        ? withoutEmptyCues(translatedTrack)
+        : sourceTrack;
     const result = serializeSubtitleTrack(track, format);
     if (!result.ok) {
       toast.error(message("timingUnavailable"));
@@ -1576,20 +1627,66 @@ export default function App() {
       subtitleExportFilename(
         draft?.filename ?? "subtitle",
         format,
-        isGenerated
-          ? view === "translated"
-            ? `generated-${exportTargetLang}`
-            : isEdited
-              ? "generated-edited"
-              : "generated"
-          : view === "translated"
+        [
+          isGenerated ? "generated" : "",
+          exported === "translated"
             ? exportTargetLang
             : isEdited
               ? "edited"
-              : "original",
+              : isGenerated
+                ? ""
+                : "original",
+          partial ? "partial" : "",
+        ]
+          .filter(Boolean)
+          .join("-"),
       ),
     );
   };
+
+  /** Starts the subtitles of the video, or goes on with unfinished ones. */
+  const generateFromAudio = () => {
+    if (
+      hasUsableSubtitles &&
+      audioAction.kind === "generate" &&
+      audioAction.resource
+    ) {
+      void handleStartGeneration(audioAction.resource);
+    } else {
+      void handlePrimaryAction(hasUsableSubtitles);
+    }
+  };
+
+  const exportView = (format: SubtitleExportFormat, finishFirst = false) => {
+    if (!finishFirst) {
+      exportTrack(format, view);
+      return;
+    }
+    setPendingExport({ format, view });
+    if (!isGenerating && !isTranslating) generateFromAudio();
+  };
+
+  // Exports once nothing is missing, or says that the rest cannot be made.
+  const pendingComplete =
+    pendingExport !== null && coverageOf(pendingExport.view).complete;
+  const jobPending =
+    isGenerating || isTranslating || primaryPending || needsSttConsent;
+  useEffect(() => {
+    if (!pendingExport) return;
+    if (pendingComplete) {
+      setPendingExport(null);
+      exportTrackRef.current(pendingExport.format, pendingExport.view);
+      return;
+    }
+    if (jobPending) return;
+    // The finished record arrives a moment after the job's end.
+    const timer = window.setTimeout(() => {
+      setPendingExport(null);
+      toast.error(message("exportUnfinished"));
+    }, 2_000);
+    return () => window.clearTimeout(timer);
+  }, [jobPending, pendingComplete, pendingExport]);
+  exportTrackRef.current = exportTrack;
 
   const copy = async () => {
     if (!displayText) return;
@@ -1630,16 +1727,21 @@ export default function App() {
       !loading &&
       !hasCueTimingErrors &&
       displayText.trim() &&
-      (view === "original" ||
-        (translatedTrack &&
-          (panelState?.translationFailedIds.length ?? 0) === 0)),
+      (view === "original" || translatedTrack),
   );
+  const coverage = coverageOf(view);
+  const listened = (activeJob?.sourceId ?? "").startsWith("tab-audio:")
+    ? isGenerating
+    : Boolean(
+        partialRecord?.cacheIdentity?.sourceAudioId.startsWith("tab-audio:"),
+      );
+  // What a tab has not played yet cannot be made, so it is never promised.
+  const canFinishExport =
+    !listened &&
+    (isGenerating ||
+      isTranslating ||
+      (Boolean(partialRecord) && audioAction.kind === "generate"));
   const hasActiveSubtitle = Boolean(draft || loading || isGenerating);
-  // A finished subtitle needs no generate row; an unfinished one can resume.
-  const partialRecord = generatedRecords.find(
-    (record) =>
-      record.id === selectedGeneratedId && record.status === "partial",
-  );
   const showMediaActions =
     !hasActiveSubtitle ||
     Boolean(partialRecord) ||
@@ -2031,13 +2133,7 @@ export default function App() {
                 )}
                 quiet={hasUsableSubtitles}
                 disabled={primaryPending}
-                onAction={() => {
-                  if (hasUsableSubtitles && audioAction.resource) {
-                    void handleStartGeneration(audioAction.resource);
-                  } else {
-                    void handlePrimaryAction(hasUsableSubtitles);
-                  }
-                }}
+                onAction={generateFromAudio}
                 languages={jobLanguages}
               />
             ) : audioAction.kind === "select" ? (
@@ -2164,6 +2260,18 @@ export default function App() {
             canExport={canExport}
             canExportTimed={canExportTimed}
             onExport={exportView}
+            {...(coverage.complete
+              ? {}
+              : {
+                  exportNote: [
+                    message("exportPartial"),
+                    coverage.readyMs !== null &&
+                    coverage.readyMs !== coverage.totalMs
+                      ? `(${formatDuration(coverage.readyMs)} / ${formatDuration(coverage.totalMs ?? 0)})`
+                      : "",
+                  ].join(" "),
+                })}
+            canFinishExport={canFinishExport}
             hasTimedCues={Boolean(cueSession)}
             editorMode={editorMode}
             onToggleEditorMode={() =>
@@ -2175,6 +2283,31 @@ export default function App() {
             selectedPlayerId={playerId}
             onSelectPlayer={(id) => void handleSelectPlayer(id)}
           />
+
+          {panelState?.generationStatus.noticeKey && !isGenerating && (
+            <p className="failure-note" role="alert">
+              <CircleAlert size={13} aria-hidden="true" />
+              <span>{message(panelState.generationStatus.noticeKey)}</span>
+            </p>
+          )}
+
+          {pendingExport && (
+            <div className="progress-meta" role="status">
+              <span>
+                {message("exportWaiting", pendingExport.format.toUpperCase())}
+              </span>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6 shrink-0"
+                aria-label={message("exportWaitingCancel")}
+                title={message("exportWaitingCancel")}
+                onClick={() => setPendingExport(null)}
+              >
+                <X size={13} aria-hidden="true" />
+              </Button>
+            </div>
+          )}
 
           {isTranslating && (
             <JobProgress

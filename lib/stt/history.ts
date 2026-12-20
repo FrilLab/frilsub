@@ -4,9 +4,11 @@ import { normalizeTranslationLanguageTag } from "../ai/languages";
 import { isAutoSpeechLanguage, normalizeWhisperLanguage } from "./languages";
 
 export const MAX_GENERATED_PER_TAB = 10;
-export const MAX_GENERATED_TRACK_CHARS = 128_000;
+/** Two hours of fast speech. The text counts twice: as a whole and per cue. */
+export const MAX_GENERATED_TRACK_CHARS = 400_000;
 export const MAX_CACHED_TRANSLATIONS_PER_RECORD = 6;
-export const MAX_GLOBAL_GENERATED_BYTES = 2 * 1024 * 1024;
+/** Records in use are kept beyond this; Chrome's own limit is 10 MB. */
+export const MAX_GLOBAL_GENERATED_BYTES = 4 * 1024 * 1024;
 
 const keyForTab = (tabId: number) => `generatedTab:${tabId}`;
 const GENERATED_TAB_KEY_RE = /^generatedTab:\d+$/;
@@ -50,7 +52,6 @@ export interface CachedTranslationEntry {
   readonly targetLanguage: string;
   readonly routeKind: "direct" | "pivot-en";
   readonly status: "complete" | "partial";
-  readonly coveredThroughMs: number;
   readonly failedIds: readonly string[];
   readonly translatedTrack: SubtitleTrack;
   readonly intermediateEnglishTrack?: SubtitleTrack;
@@ -70,7 +71,6 @@ export interface GeneratedTranscriptRecord {
   readonly cacheIdentity?: GeneratedCacheIdentity;
   /** Distinguishes complete cached tracks from partial/cancelled runs. */
   readonly status?: "complete" | "partial";
-  readonly coveredThroughMs?: number;
   /** Recognized spans in media time; window indices differ between renditions. */
   readonly completedRanges?: readonly (readonly [number, number])[];
   readonly failedChunkIndices?: readonly number[];
@@ -81,12 +81,14 @@ export interface GeneratedTranscriptRecord {
 export interface SaveGeneratedTranscriptOptions {
   readonly cacheIdentity?: GeneratedCacheIdentity;
   readonly status?: "complete" | "partial";
-  readonly coveredThroughMs?: number;
   /** Recognized spans in media time; window indices differ between renditions. */
   readonly completedRanges?: readonly (readonly [number, number])[];
   readonly failedChunkIndices?: readonly number[];
-  readonly preserveTranslations?: boolean;
-  /** Unfinished record this one continues; dropped unless the user edited it. */
+  /** The user's version of this track, if they changed it. */
+  readonly editedTrack?: SubtitleTrack;
+  /** Stored in the same write, so cues and translation always match. */
+  readonly translation?: CachedTranslationEntry;
+  /** Unfinished record this one continues; kept if edits would be lost. */
   readonly continuesId?: string;
 }
 
@@ -362,18 +364,26 @@ function enqueue<T>(work: () => Promise<T>): Promise<T> {
   return next;
 }
 
+/**
+ * Writes a tab's records, dropping the oldest ones nobody uses to make room.
+ * The written record and the one each tab shows are never dropped silently:
+ * if even those do not fit, nothing changes and the caller is told.
+ */
 async function enforceGlobalBudgetAndWrite(
   targetTabId: number,
   targetRecords: GeneratedTranscriptRecord[],
 ): Promise<boolean> {
   const targetKey = keyForTab(targetTabId);
   const allEntries = new Map<string, GeneratedTranscriptRecord[]>();
+  const inUse = new Set<string | null | undefined>([targetRecords[0]?.id]);
 
   try {
     const allData = (await chrome.storage.session.get(null)) ?? {};
     for (const [k, v] of Object.entries(allData)) {
       if (GENERATED_TAB_KEY_RE.test(k) && Array.isArray(v)) {
         allEntries.set(k, v as GeneratedTranscriptRecord[]);
+      } else if (k.startsWith("panelState:")) {
+        inUse.add((v as { selectedSourceId?: string | null }).selectedSourceId);
       }
     }
   } catch {
@@ -390,18 +400,16 @@ async function enforceGlobalBudgetAndWrite(
     return total;
   };
 
-  // Deterministic LRU eviction when exceeding global byte budget:
-  // drop oldest records (excluding the newest record of targetTabId) and track
-  // any fully evicted tab keys so they are actually removed from session storage.
+  // Fully evicted tab keys are tracked so they leave session storage too.
   const evictedKeys = new Set<string>();
-  while (computeTotalBytes() > MAX_GLOBAL_GENERATED_BYTES) {
+  const evictOldest = (): boolean => {
     let oldestKey: string | null = null;
     let oldestIdx = -1;
     let oldestTs = Number.POSITIVE_INFINITY;
 
     for (const [k, list] of allEntries.entries()) {
       for (let i = 0; i < list.length; i += 1) {
-        if (k === targetKey && i === 0) continue;
+        if (inUse.has(list[i]?.id)) continue;
         const ts = list[i]?.updatedAt ?? 0;
         if (ts < oldestTs) {
           oldestTs = ts;
@@ -411,14 +419,17 @@ async function enforceGlobalBudgetAndWrite(
       }
     }
 
-    if (!oldestKey || oldestIdx < 0) break;
-    const list = allEntries.get(oldestKey);
-    if (!list) break;
+    const list = oldestKey ? allEntries.get(oldestKey) : undefined;
+    if (!oldestKey || !list) return false;
     list.splice(oldestIdx, 1);
     if (list.length === 0) {
       allEntries.delete(oldestKey);
       evictedKeys.add(oldestKey);
     }
+    return true;
+  };
+  while (computeTotalBytes() > MAX_GLOBAL_GENERATED_BYTES) {
+    if (!evictOldest()) break;
   }
 
   const writeAll = async () => {
@@ -431,30 +442,86 @@ async function enforceGlobalBudgetAndWrite(
     if (!allEntries.has(targetKey)) {
       toRemove.add(targetKey);
     }
-    if (Object.keys(toSet).length > 0) {
-      await chrome.storage.session.set(toSet);
-    }
+    // Removed first, so that what is written has the room.
     if (toRemove.size > 0) {
       await chrome.storage.session.remove(Array.from(toRemove));
     }
+    if (Object.keys(toSet).length > 0) {
+      await chrome.storage.session.set(toSet);
+    }
   };
 
-  try {
-    await writeAll();
-    return true;
-  } catch {
-    // Graceful quota-exceeded fallback: keep only the newest record for targetTabId.
-    const trimmed = targetRecords.slice(0, 1).map((rec) => {
-      const { translations: _dropTr, ...minimal } = rec;
-      return minimal;
-    });
+  let slimmed = false;
+  while (true) {
     try {
-      await chrome.storage.session.set({ [targetKey]: trimmed });
+      await writeAll();
       return true;
     } catch {
-      return false;
+      // Chrome has less room than expected.
+      if (evictOldest()) continue;
+      const [newest, ...others] = allEntries.get(targetKey) ?? [];
+      if (slimmed || !newest) return false;
+      // Translations into other languages can be made again.
+      slimmed = true;
+      const [latest] = Object.values(newest.translations ?? {}).sort(
+        (a, b) => b.updatedAt - a.updatedAt,
+      );
+      allEntries.set(targetKey, [
+        {
+          ...newest,
+          translations: latest ? { [latest.targetLanguage]: latest } : {},
+        },
+        ...others,
+      ]);
     }
   }
+}
+
+/** A bounded copy without file bytes, or null if it is too large to keep. */
+function cleanEntry(
+  entry: CachedTranslationEntry,
+): CachedTranslationEntry | null {
+  const translatedTrack = stripOriginalBytes(entry.translatedTrack);
+  const intermediate =
+    entry.intermediateEnglishTrack &&
+    stripOriginalBytes(entry.intermediateEnglishTrack);
+  const targetLanguage =
+    normalizeTranslationLanguageTag(entry.targetLanguage) ??
+    entry.targetLanguage.trim();
+  if (
+    !targetLanguage ||
+    trackCharCount(translatedTrack) > MAX_GENERATED_TRACK_CHARS ||
+    (intermediate && trackCharCount(intermediate) > MAX_GENERATED_TRACK_CHARS)
+  ) {
+    return null;
+  }
+  return {
+    sourceTrackRevision: entry.sourceTrackRevision,
+    sourceLanguage: entry.sourceLanguage,
+    targetLanguage,
+    routeKind: entry.routeKind,
+    status: entry.status,
+    failedIds: [...entry.failedIds],
+    translatedTrack,
+    ...(intermediate ? { intermediateEnglishTrack: intermediate } : {}),
+    updatedAt: entry.updatedAt || Date.now(),
+  };
+}
+
+function withTranslation(
+  existing: GeneratedTranscriptRecord["translations"],
+  entry: CachedTranslationEntry,
+): Readonly<Record<string, CachedTranslationEntry>> {
+  return Object.fromEntries(
+    [
+      ...Object.entries(existing ?? {}).filter(
+        ([language]) => language !== entry.targetLanguage,
+      ),
+      [entry.targetLanguage, entry] as const,
+    ]
+      .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+      .slice(0, MAX_CACHED_TRANSLATIONS_PER_RECORD),
+  );
 }
 
 export async function getTabGeneratedTranscripts(
@@ -481,28 +548,44 @@ export async function saveGeneratedTranscript(
     const existing = await readRecords(tabId);
     const prev = existing.find((item) => item.id === sanitized.id);
     const now = Date.now();
+    // A finished transcript that is only shown again stays what it was.
+    const unchanged =
+      prev &&
+      computeTrackContentRevision(prev.recognizedTrack) ===
+        computeTrackContentRevision(sanitized)
+        ? prev
+        : undefined;
+    const cacheIdentity = options.cacheIdentity ?? unchanged?.cacheIdentity;
+    const completedRanges =
+      options.completedRanges ?? unchanged?.completedRanges;
+    const editedTrack = options.editedTrack ?? unchanged?.editedTrack;
+    const translation = options.translation && cleanEntry(options.translation);
+    // Translations of other text, as before the transcript grew, are of no use.
+    const revisions = [sanitized, editedTrack].map(
+      (track) => track && computeTrackContentRevision(track),
+    );
+    const usable = Object.fromEntries(
+      Object.entries(prev?.translations ?? {}).filter(([, entry]) =>
+        revisions.includes(entry.sourceTrackRevision),
+      ),
+    );
+    const translations = translation
+      ? withTranslation(usable, translation)
+      : usable;
     const record: GeneratedTranscriptRecord = {
       id: sanitized.id,
       filename,
       createdAt: prev?.createdAt ?? now,
       updatedAt: now,
       recognizedTrack: sanitized,
-      ...(options.cacheIdentity
-        ? { cacheIdentity: options.cacheIdentity }
-        : {}),
+      ...(cacheIdentity ? { cacheIdentity } : {}),
       ...(options.status ? { status: options.status } : {}),
-      ...(options.coveredThroughMs !== undefined
-        ? { coveredThroughMs: options.coveredThroughMs }
-        : {}),
-      ...(options.completedRanges
-        ? { completedRanges: [...options.completedRanges] }
-        : {}),
+      ...(completedRanges ? { completedRanges: [...completedRanges] } : {}),
       ...(options.failedChunkIndices
         ? { failedChunkIndices: [...options.failedChunkIndices] }
         : {}),
-      ...(options.preserveTranslations && prev?.translations
-        ? { translations: prev.translations }
-        : {}),
+      ...(editedTrack ? { editedTrack: stripOriginalBytes(editedTrack) } : {}),
+      ...(Object.keys(translations).length > 0 ? { translations } : {}),
     };
     const next = [
       record,
@@ -512,7 +595,7 @@ export async function saveGeneratedTranscript(
           !(
             item.id === options.continuesId &&
             item.status === "partial" &&
-            !item.editedTrack
+            (!item.editedTrack || options.editedTrack)
           ),
       ),
     ].slice(0, MAX_GENERATED_PER_TAB);
@@ -568,57 +651,18 @@ export async function saveGeneratedTranslation(
   id: string,
   entry: CachedTranslationEntry,
 ): Promise<GeneratedTranscriptRecord | null> {
-  const sanitizedTrack = stripOriginalBytes(entry.translatedTrack);
-  if (trackCharCount(sanitizedTrack) > MAX_GENERATED_TRACK_CHARS) {
-    return null;
-  }
-  const sanitizedIntermediate = entry.intermediateEnglishTrack
-    ? stripOriginalBytes(entry.intermediateEnglishTrack)
-    : undefined;
-  if (
-    sanitizedIntermediate &&
-    trackCharCount(sanitizedIntermediate) > MAX_GENERATED_TRACK_CHARS
-  ) {
-    return null;
-  }
-  const normalizedTarget =
-    normalizeTranslationLanguageTag(entry.targetLanguage) ??
-    entry.targetLanguage.trim();
-  if (!normalizedTarget) return null;
-
-  const cleanEntry: CachedTranslationEntry = {
-    sourceTrackRevision: entry.sourceTrackRevision,
-    sourceLanguage: entry.sourceLanguage,
-    targetLanguage: normalizedTarget,
-    routeKind: entry.routeKind,
-    status: entry.status,
-    coveredThroughMs: entry.coveredThroughMs,
-    failedIds: [...entry.failedIds],
-    translatedTrack: sanitizedTrack,
-    ...(sanitizedIntermediate
-      ? { intermediateEnglishTrack: sanitizedIntermediate }
-      : {}),
-    updatedAt: entry.updatedAt || Date.now(),
-  };
+  const translation = cleanEntry(entry);
+  if (!translation) return null;
 
   return enqueue(async () => {
     const existing = await readRecords(tabId);
     let updated: GeneratedTranscriptRecord | null = null;
     const next = existing.map((record) => {
       if (record.id !== id) return record;
-      const mergedEntries: Array<[string, CachedTranslationEntry]> =
-        Object.entries(record.translations ?? {}).filter(
-          ([lang]) => lang !== normalizedTarget,
-        );
-      mergedEntries.push([normalizedTarget, cleanEntry]);
-      mergedEntries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
-      const bounded = Object.fromEntries(
-        mergedEntries.slice(0, MAX_CACHED_TRANSLATIONS_PER_RECORD),
-      );
       updated = {
         ...record,
         updatedAt: Date.now(),
-        translations: bounded,
+        translations: withTranslation(record.translations, translation),
       };
       return updated;
     });

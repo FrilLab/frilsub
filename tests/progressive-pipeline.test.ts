@@ -508,7 +508,8 @@ describe("Progressive subtitle generation and translation pipeline (#109)", () =
     expect(result.cancelled).toBe(true);
     expect(result.isPartial).toBe(true);
     expect(result.track.plainText).toBe("Trailing overlap speech");
-    expect(result.snapshot.generatedThroughMs).toBeGreaterThan(5_000);
+    if (result.track.timing !== "timed") throw new Error("untimed");
+    expect(result.track.cues.at(-1)?.endMs).toBeGreaterThan(5_000);
   });
 
   it("prioritizes upcoming playback intervals first while preserving chronological cue ordering", async () => {

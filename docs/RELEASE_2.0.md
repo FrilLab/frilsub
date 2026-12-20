@@ -9,7 +9,7 @@
 - Translate existing or generated subtitles with Chrome's built-in translator, also on your device.
 - Show the original or the translation over the video in a panel you can move and resize.
 - When a recorded video shares no audio file, FrilSub can listen to the tab while you play it, after you allow it.
-- Edit cue text and times, undo edits, and export TXT, SRT or VTT.
+- Edit cue text and times, undo edits, and export TXT, SRT or VTT. Unfinished subtitles can be exported as they are, or finished first.
 - Subtitles appear near the current position first, and keep coming with the popup closed. You can cancel and resume.
 
 ### Known limits
@@ -328,6 +328,51 @@ The aim of 1–2 seconds is met by about half of the cues. Shorter pieces would 
 | 25 s | 2.5–3.8 s | 0.1% | 2.6% | 11.4% | 0.3% |
 
 Windows of 3 s cut in the middle of speech failed badly (Korean 153%), so the shortest planned window is 6 s, and longer ones follow as soon as there is time. Synthetic voices are clearer than real ones; the Korean and Japanese figures only compare window lengths.
+
+### Finished parts kept, 2026-12-20
+
+Same machine and conditions as above, with the code of the pull request that adds this section. One run per line unless stated. "Before" is `main` at `1714bca`.
+
+**Jumps into parts not yet recognized,** seven per run. A run made its next jump 0.4 s after the cue for the last one appeared.
+
+| | To the first cue | Note |
+| --- | --- | --- |
+| MP4, two runs | 1.4–1.9 s | |
+| MP4, a third run | 2.6–5.3 s | One recognition took about twice as long as in the other runs. The same build and the build without this change were back at 1.4–1.9 s right after, so other programs are the likely cause |
+| HLS | 1.4–1.5 s | Before: no cue within 30 s for a jump to 3:20, 7.8 s for one to 4:40 |
+| DASH | 1.5–1.7 s | Before: 21.5 s and 5.9 s for the same jumps |
+| All 35 jumps | Median 1.6 s, 90% within 4.5 s, longest 5.3 s | The slow run is included |
+| Already recognized, five jumps | 5–16 ms | |
+| Ten jumps, 0.2 s apart, MP4 / HLS / DASH | 1.5 s after the last | Five recognitions up to that cue, with the one at the start |
+
+"Before" ran without the floating panel, where `main` does not follow the viewer.
+
+| | Result |
+| --- | --- |
+| Whole MP4 of 5 minutes, two runs each in turns | First cue 4.3 and 4.8 s before, 3.1 and 3.3 s now; finished after 29.2 and 32.7 s before, 25.7 and 27.7 s now |
+| Words recognized wrongly, real English, MP4 | 4.8%; 5.2% while the video plays at double speed |
+| Listening, 100 s with five jumps | Median 1.8 s, 90% within 3.4 s, longest 4.3 s |
+| Listening at 1.5 times the speed, 70 s | Median 1.9 s, 90% within 4.4 s, longest 6.3 s; the delay did not build up |
+| MP4 of 60 minutes with the floating panel | 382 s, 703 cues, all translated. Memory of all browser processes 1.6 GB after half a minute and 1.1 GB near the end, highest 1.8 GB. No long task on the page |
+
+**Keeping, going on and exporting,** real Chrome, permissions granted in advance:
+
+| Checked | Result |
+| --- | --- |
+| Export while subtitles are being made | 11 cues in order, none empty, file name marked `partial`, note with the finished time |
+| "Finish the rest first" | One file with all 55 cues when the job ended |
+| Processing document lost, then resumed | 20 cues kept and shown at once, none of their parts recognized again, 55 at the end, none twice or missing |
+| A cue edited before the rest was made | Edit kept and translated, recognized text kept beside it |
+| Floating panel after a jump | "Generating subtitles…" in a part not yet recognized, text after 2.0 s; the stored text at once in a finished part |
+| Export while listening | Only the 20 s heard, marked `partial`; finishing the rest is not offered |
+| Popup closed, cancel and resume, navigation, tab closed, pause while listening, background worker stopped | Passed |
+| Chromium 102, Chrome 115 and 116: subtitles with the first model download, listening, existing captions | Passed |
+
+Found and fixed on the way: progress stood still after Chrome restarted the background worker, and quick typing in the cue editor could lose letters. Both were in `main` too.
+
+Lint, types, tests and packaging pass. Package: 7,096,308 bytes, SHA-256 `9121c81ce5b0fd54cc0b35dfda33b1479dcbd8e60b394897a40f84af23d8427f`, manifest still 1.0.2, permissions and dependencies unchanged, no diagnostics inside.
+
+Not tested in a browser: session storage that is really full (unit tests only), Chrome's own permission prompts, and other computers and systems. Only the 19-second YouTube video above was tried, and not again with this change.
 
 ## Maintainer decisions
 

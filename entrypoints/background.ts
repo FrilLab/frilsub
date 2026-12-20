@@ -84,6 +84,7 @@ import {
   saveGeneratedTranslation,
   updateGeneratedTranscriptEdit,
 } from "../lib/stt/history";
+import { isAutoSpeechLanguage } from "../lib/stt/languages";
 import { detectSubtitle } from "../lib/subtitles/detector";
 import { fetchSubtitle } from "../lib/subtitles/fetcher";
 import { parseSubtitleTrack } from "../lib/subtitles/parser";
@@ -226,6 +227,9 @@ async function showConsent(tabId: number): Promise<void> {
     .catch(() => undefined);
 }
 
+/** Told when finished subtitles are only on screen and may be lost. */
+const NOT_STORED = "subtitlesNotStored";
+
 /** Ends jobs whose page is gone, so that none is shown as running forever. */
 async function endLostJobs(): Promise<void> {
   const data = await chrome.storage.session.get(null).catch(() => ({}));
@@ -290,6 +294,13 @@ async function cancelJobKeepingProgress(
   const partial = await cancelRunnerJob(tabId, jobId);
   const existing = await getTabPanelState(tabId);
   if (!existing) return null;
+  const tracks = partial
+    ? resolveRunnerUpdateTracks(existing, {
+        recognizedTrack: partial.recognizedTrack,
+        filename: partial.filename,
+        ...(partial.continuesId ? { continuesId: partial.continuesId } : {}),
+      })
+    : null;
   const record = partial
     ? await saveGeneratedTranscript(
         tabId,
@@ -297,34 +308,35 @@ async function cancelJobKeepingProgress(
         partial.filename,
         {
           status: "partial",
-          coveredThroughMs: partial.generatedThroughMs,
           completedRanges: partial.completedRanges,
           failedChunkIndices: partial.failedChunkIndices,
           ...(partial.cacheIdentity
             ? { cacheIdentity: partial.cacheIdentity }
             : {}),
+          ...(tracks?.editedTrack ? { editedTrack: tracks.editedTrack } : {}),
+          ...(partial.translation ? { translation: partial.translation } : {}),
           ...(partial.continuesId ? { continuesId: partial.continuesId } : {}),
         },
       )
     : null;
-  if (record && partial?.translation) {
-    await saveGeneratedTranslation(tabId, record.id, partial.translation);
-  }
   return {
     ...existing,
-    ...(record && partial
+    ...(tracks
       ? {
-          selectedSourceKind: "generated" as const,
-          selectedSourceId: record.id,
-          selectedFilename: record.filename,
-          recognizedOriginalTrack: partial.recognizedTrack,
-          originalTrack:
-            existing.editedOriginalTrack ?? partial.recognizedTrack,
+          selectedSourceKind: tracks.selectedSourceKind,
+          selectedSourceId: tracks.selectedSourceId,
+          selectedFilename: tracks.selectedFilename,
+          recognizedOriginalTrack: tracks.recognizedTrack,
+          editedOriginalTrack: tracks.editedTrack,
+          originalTrack: tracks.effectiveOriginal,
         }
       : {}),
     view: existing.translatedTrack ? existing.view : "original",
     activeJob: null,
-    generationStatus: { state: "idle" },
+    generationStatus: {
+      state: "idle",
+      ...(partial && !record ? { noticeKey: NOT_STORED } : {}),
+    },
     translationStatus: existing.translatedTrack
       ? { state: "ready" }
       : { state: "idle" },
@@ -1102,6 +1114,18 @@ async function startGenerationForTab(
     status: "starting",
     updatedAt: Date.now(),
   };
+  const player = existing.players.find(({ id }) => id === job.playerId);
+  const existingGenerated = await getTabGeneratedTranscripts(tabId);
+  const resumed = existingGenerated.find(
+    ({ id, status, cacheIdentity }) =>
+      existing.selectedSourceKind === "generated" &&
+      id === existing.selectedSourceId &&
+      status === "partial" &&
+      // Another spoken language means recognizing it all again.
+      (params.sourceLanguage
+        ? cacheIdentity?.outputLanguage === params.sourceLanguage
+        : isAutoSpeechLanguage(cacheIdentity?.requestedLanguage ?? "")),
+  );
 
   const startingState = createGenerationStartingState(existing, {
     revision: rev,
@@ -1109,6 +1133,7 @@ async function startGenerationForTab(
     targetLanguage: params.targetLanguage,
     job,
     withTranslation: params.withTranslation,
+    resumes: resumed !== undefined,
   });
   await persistAndPushPanelState(tabId, startingState);
 
@@ -1131,14 +1156,9 @@ async function startGenerationForTab(
     return { ok: false, error: "sttFailed", failedStage: "model" };
   }
 
-  const existingGenerated = await getTabGeneratedTranscripts(tabId);
   const observedUrls =
     item.kind === "hls-manifest" || item.kind === "dash-manifest"
-      ? await observedMediaUrls(
-          tabId,
-          origin,
-          existing.players.find((player) => player.id === job.playerId),
-        )
+      ? await observedMediaUrls(tabId, origin, player)
       : [];
   const accepted = (await chrome.runtime
     .sendMessage({
@@ -1147,9 +1167,8 @@ async function startGenerationForTab(
       tabRevision: rev,
       jobId,
       playerId: job.playerId,
-      frameId:
-        existing.players.find((player) => player.id === job.playerId)
-          ?.frameId ?? 0,
+      frameId: player?.frameId ?? 0,
+      mediaKey: player ? playerSourceKey(player) : "",
       resource: item,
       ...(observedUrls.length > 0 ? { observedUrls } : {}),
       sourceLanguage: params.sourceLanguage,
@@ -1161,10 +1180,7 @@ async function startGenerationForTab(
         ? { priorityStartMs: params.priorityStartMs }
         : {}),
       existingGeneratedRecords: existingGenerated,
-      ...(existing.selectedSourceKind === "generated" &&
-      existing.selectedSourceId
-        ? { resumeRecordId: existing.selectedSourceId }
-        : {}),
+      ...(resumed ? { resumeRecordId: resumed.id } : {}),
     })
     .catch(() => null)) as { ok?: boolean } | null;
   if (!accepted?.ok) {
@@ -2404,11 +2420,16 @@ async function handleRunnerMessage(
       ...activeJob,
       status: message.status,
       ...(progressText !== undefined ? { progressText } : {}),
-      ...(message.generatedThroughMs !== undefined
-        ? { generatedThroughMs: message.generatedThroughMs }
-        : {}),
-      ...(message.translatedThroughMs !== undefined
-        ? { translatedThroughMs: message.translatedThroughMs }
+      ...(message.completedRanges
+        ? {
+            processedRanges: message.completedRanges.map(
+              ([start, end]) =>
+                [
+                  start + (message.timelineOffsetMs ?? 0),
+                  end + (message.timelineOffsetMs ?? 0),
+                ] as const,
+            ),
+          }
         : {}),
       ...(message.totalDurationMs !== undefined
         ? { totalDurationMs: message.totalDurationMs }
@@ -2508,7 +2529,15 @@ async function handleRunnerMessage(
       }
     }
 
+    // A transcript found again in the cache comes with the user's edits.
+    const reused =
+      message.recognizedTrack && existing.selectedSourceId === null
+        ? (await getTabGeneratedTranscripts(message.tabId)).find(
+            ({ id }) => id === message.recognizedTrack?.id,
+          )
+        : undefined;
     const resolvedTracks = resolveRunnerUpdateTracks(existing, {
+      ...(reused?.editedTrack ? { editedTrack: reused.editedTrack } : {}),
       ...(message.recognizedTrack
         ? { recognizedTrack: message.recognizedTrack }
         : {}),
@@ -2522,6 +2551,7 @@ async function handleRunnerMessage(
         ? { translationFailedIds: message.translationFailedIds }
         : {}),
       ...(message.filename ? { filename: message.filename } : {}),
+      ...(message.continuesId ? { continuesId: message.continuesId } : {}),
     });
 
     const {
@@ -2691,14 +2721,46 @@ async function handleRunnerMessage(
 
     let nextCached = existing.cachedTranslations;
 
-    // Persist completed/partial generated track and cached translations in session storage.
+    const ended =
+      message.status === "completed" || message.status === "cancelled";
+    const stores =
+      (ended || message.checkpoint === true) && Boolean(selectedFilename);
+
+    const translation: CachedTranslationPayload | undefined =
+      stores &&
+      translatedTrack &&
+      effectiveOriginal &&
+      message.translationRouteKind
+        ? {
+            sourceTrackRevision: computeTrackContentRevision(effectiveOriginal),
+            sourceLanguage:
+              translatedTrack.sourceLanguage ??
+              message.detectedSourceLanguage ??
+              existing.sourceLanguage ??
+              existing.detectedSourceLanguage,
+            targetLanguage: translatedTrack.language ?? existing.targetLanguage,
+            routeKind: message.translationRouteKind,
+            status:
+              message.status !== "completed" ||
+              (message.translationFailedIds?.length ?? 0) > 0
+                ? "partial"
+                : "complete",
+            failedIds: message.translationFailedIds ?? [],
+            translatedTrack,
+            ...(message.intermediateEnglishTrack
+              ? { intermediateEnglishTrack: message.intermediateEnglishTrack }
+              : {}),
+            updatedAt: Date.now(),
+          }
+        : undefined;
+
+    const storesTranscript =
+      stores && message.recognizedTrack?.origin === "generated";
     if (
-      (message.status === "completed" || message.status === "cancelled") &&
+      storesTranscript &&
       message.recognizedTrack &&
-      message.recognizedTrack.origin === "generated" &&
-      selectedFilename
-    ) {
-      await saveGeneratedTranscript(
+      selectedFilename &&
+      !(await saveGeneratedTranscript(
         message.tabId,
         message.recognizedTrack,
         selectedFilename,
@@ -2706,11 +2768,11 @@ async function handleRunnerMessage(
           ...(message.cacheIdentity
             ? { cacheIdentity: message.cacheIdentity }
             : {}),
-          status: message.isPartial ? "partial" : "complete",
+          status:
+            message.checkpoint || message.isPartial ? "partial" : "complete",
+          ...(editedTrack ? { editedTrack } : {}),
+          ...(translation ? { translation } : {}),
           ...(message.continuesId ? { continuesId: message.continuesId } : {}),
-          ...(message.generatedThroughMs !== undefined
-            ? { coveredThroughMs: message.generatedThroughMs }
-            : {}),
           ...(message.completedRanges
             ? { completedRanges: message.completedRanges }
             : {}),
@@ -2718,58 +2780,25 @@ async function handleRunnerMessage(
             ? { failedChunkIndices: message.failedChunkIndices }
             : {}),
         },
-      );
+      )) &&
+      ended
+    ) {
+      nextGenStatus = { ...nextGenStatus, noticeKey: NOT_STORED };
     }
 
-    if (
-      (message.status === "completed" || message.status === "cancelled") &&
-      translatedTrack &&
-      effectiveOriginal &&
-      selectedSourceId &&
-      message.translationRouteKind
-    ) {
-      const rev = computeTrackContentRevision(effectiveOriginal);
-      const lastEndMs =
-        translatedTrack.timing === "timed"
-          ? translatedTrack.cues.reduce(
-              (max, cue) => Math.max(max, cue.endMs ?? cue.startMs),
-              0,
-            )
-          : 0;
-      const cacheEntry: CachedTranslationPayload = {
-        sourceTrackRevision: rev,
-        sourceLanguage:
-          translatedTrack.sourceLanguage ??
-          message.detectedSourceLanguage ??
-          existing.sourceLanguage ??
-          existing.detectedSourceLanguage,
-        targetLanguage: translatedTrack.language ?? existing.targetLanguage,
-        routeKind: message.translationRouteKind,
-        status:
-          message.status === "cancelled" ||
-          (message.translationFailedIds?.length ?? 0) > 0
-            ? "partial"
-            : "complete",
-        coveredThroughMs: message.translatedThroughMs ?? lastEndMs,
-        failedIds: message.translationFailedIds ?? [],
-        translatedTrack,
-        ...(message.intermediateEnglishTrack
-          ? { intermediateEnglishTrack: message.intermediateEnglishTrack }
-          : {}),
-        updatedAt: Date.now(),
-      };
+    if (ended && translation && effectiveOriginal && selectedSourceId) {
       nextCached = upsertCachedTabTranslation(
         existing.cachedTranslations,
         selectedSourceId,
         effectiveOriginal,
-        cacheEntry,
+        translation,
         mediaSessionIdentityForState(existing),
       );
-      if (selectedSourceKind === "generated") {
+      if (selectedSourceKind === "generated" && !storesTranscript) {
         await saveGeneratedTranslation(
           message.tabId,
           selectedSourceId,
-          cacheEntry,
+          translation,
         );
       }
     }
@@ -2783,9 +2812,6 @@ async function handleRunnerMessage(
           !existing.translatedTrack))
         ? "translated"
         : existing.view;
-
-    const terminal =
-      message.status === "completed" || message.status === "cancelled";
 
     // When speech/text language is newly detected and user didn't manually pin a
     // target language, recalculate targetLanguage using per-source preferences.
@@ -2826,7 +2852,7 @@ async function handleRunnerMessage(
       // NEVER reopen a panel closed by the user.
       panelOpen: existing.panelOpen,
       panelClosedEpoch: existing.panelClosedEpoch,
-      activeJob: terminal ? null : nextJob,
+      activeJob: ended ? null : nextJob,
       generationStatus: nextGenStatus,
       translationStatus: nextTrStatus,
       // What was heard belongs to the earlier video, not to this one.
@@ -3811,9 +3837,6 @@ async function handle(
             ? { cacheIdentity: message.cacheIdentity }
             : {}),
           ...(message.status ? { status: message.status } : {}),
-          ...(message.coveredThroughMs !== undefined
-            ? { coveredThroughMs: message.coveredThroughMs }
-            : {}),
           ...(message.completedRanges
             ? { completedRanges: message.completedRanges }
             : {}),

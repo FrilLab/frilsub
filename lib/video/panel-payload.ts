@@ -231,6 +231,9 @@ export function buildFloatingPanelPayload(
     translationStatus: state.translationStatus,
     generationStatus: state.generationStatus,
     ...(errorMessage ? { errorMessage } : {}),
+    ...(state.generationStatus.state === "generating"
+      ? { processedRanges: state.activeJob?.processedRanges ?? [] }
+      : {}),
     ...(listening
       ? { listeningDurationMs: state.activeJob?.totalDurationMs ?? 0 }
       : {}),

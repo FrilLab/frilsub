@@ -164,7 +164,6 @@ describe("Session-scoped generated subtitle and translation caching (#110)", () 
     const saved = await saveGeneratedTranscript(1, track, "lesson.mp3.vtt", {
       cacheIdentity: identity,
       status: "complete",
-      coveredThroughMs: 4_000,
       completedRanges: [[0, 25_000]],
       failedChunkIndices: [],
     });
@@ -233,7 +232,6 @@ describe("Session-scoped generated subtitle and translation caching (#110)", () 
     const recognized = makeTimedTrack("gen-es-2", "Hola mundo", "es");
     await saveGeneratedTranscript(1, recognized, "lesson.mp3.vtt", {
       status: "complete",
-      coveredThroughMs: 3_000,
     });
 
     const revOriginal = computeTrackContentRevision(recognized);
@@ -256,7 +254,6 @@ describe("Session-scoped generated subtitle and translation caching (#110)", () 
       targetLanguage: "ko",
       routeKind: "pivot-en",
       status: "complete",
-      coveredThroughMs: 3_000,
       failedIds: [],
       translatedTrack: koTrack,
       updatedAt: 2000,
@@ -335,7 +332,6 @@ describe("Session-scoped generated subtitle and translation caching (#110)", () 
         targetLanguage: lang,
         routeKind: "direct",
         status: "complete",
-        coveredThroughMs: 3_000,
         failedIds: [],
         translatedTrack: {
           ...localTrack,
@@ -410,7 +406,6 @@ describe("Session-scoped generated subtitle and translation caching (#110)", () 
           targetLanguage: "ko",
           routeKind: "pivot-en",
           status: "complete",
-          coveredThroughMs: 3000,
           failedIds: [],
           translatedTrack: {
             id: "gen-1:translated:ko",
@@ -423,9 +418,9 @@ describe("Session-scoped generated subtitle and translation caching (#110)", () 
     ).toBe(true);
   });
 
-  it("removes fully evicted tab keys from chrome.storage.session when enforcing the 2 MiB global budget", async () => {
-    // Save 12 large (~220 KB each) records in separate tabs -> exceeds 2 MiB global budget.
-    const bigText = "x".repeat(55_000);
+  it("removes fully evicted tab keys from chrome.storage.session when enforcing the global budget", async () => {
+    // Save 12 large (~440 KB each) records in separate tabs -> exceeds the global budget.
+    const bigText = "x".repeat(110_000);
     for (let tab = 1; tab <= 12; tab += 1) {
       const track = makeTimedTrack(`big-tab-${tab}`, bigText, "en");
       await saveGeneratedTranscript(tab, track, `tab-${tab}.vtt`);

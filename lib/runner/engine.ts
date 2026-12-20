@@ -38,12 +38,15 @@ import {
   type GeneratedCacheIdentity,
   type GeneratedTranscriptRecord,
 } from "../stt/history";
-import { describeGeneration, type JobActivity } from "../stt/job-progress";
+import {
+  describeGeneration,
+  formatDuration,
+  type JobActivity,
+} from "../stt/job-progress";
 import { WHISPER_AUTO_LANGUAGE } from "../stt/languages";
 import {
   type ProgressiveJobControls,
   type ProgressiveJobSnapshot,
-  type ProgressiveSubtitleJobResult,
   runProgressiveWindowedSubtitleJob,
 } from "../stt/progressive-pipeline";
 import { WHISPER_BASE_Q8_REVISION } from "../stt/whisper-model";
@@ -70,6 +73,8 @@ type StartGenerationCommand = {
   playerId: string | null;
   frameId?: number;
   resource: AudioEntry;
+  /** Identifies the media in the player. */
+  mediaKey: string;
   /** What the page requested, to tell which of several tracks it plays. */
   observedUrls?: readonly string[];
   sourceLanguage: string;
@@ -263,13 +268,6 @@ function takePlaybackReport(
   task.onJump?.();
 }
 
-function formatDuration(ms: number): string {
-  const totalSec = Math.max(0, Math.round(ms / 1000));
-  const minutes = Math.floor(totalSec / 60);
-  const seconds = totalSec % 60;
-  return `${minutes}:${String(seconds).padStart(2, "0")}`;
-}
-
 function sendUpdate(
   payload: Omit<
     Extract<RunnerRuntimeMessage, { type: "RUNNER_JOB_UPDATE" }>,
@@ -422,6 +420,8 @@ function mapKnownErrorKey(error: unknown, fallback: string): string {
 }
 
 const SNAPSHOT_INTERVAL_MS = 250;
+/** A lost job costs at most this much work; each write holds the transcript. */
+const CHECKPOINT_INTERVAL_MS = 10_000;
 /** Subtitles this close to the playhead are shown without waiting. */
 const SOON_MS = 5_000;
 
@@ -664,6 +664,7 @@ async function executeGenerationInsideTask(
           frameId: cmd.frameId ?? 0,
           playerId,
           jobId: cmd.jobId,
+          mediaKey: cmd.mediaKey,
           name: cmd.resource.name,
           ...(cmd.resource.pageOrigin
             ? { pageOrigin: cmd.resource.pageOrigin }
@@ -856,14 +857,23 @@ async function executeGenerationInsideTask(
       finishCleanup();
       return;
     }
-    const cachedPartialTr = resumePartial
-      ? findMatchingCachedTranslation(
-          resumePartial,
-          resumePartial.recognizedTrack,
-          partialTargetLanguage,
-          resumePartial.recognizedTrack.language,
-        )
-      : null;
+    const editedTexts = new Map(
+      resumePartial?.editedTrack?.timing === "timed"
+        ? resumePartial.editedTrack.cues.map((cue) => [cue.id, cue.text])
+        : [],
+    );
+    const translationOf = (track: SubtitleTrack | undefined) =>
+      resumePartial && track
+        ? findMatchingCachedTranslation(
+            resumePartial,
+            track,
+            partialTargetLanguage,
+            resumePartial.recognizedTrack.language,
+          )
+        : null;
+    const editedTr = translationOf(resumePartial?.editedTrack);
+    const cachedPartialTr =
+      editedTr ?? translationOf(resumePartial?.recognizedTrack);
     // Cues of any part that will be recognized again would appear twice.
     const initialCues =
       resumePartial?.recognizedTrack.timing === "timed"
@@ -874,7 +884,15 @@ async function executeGenerationInsideTask(
             );
           })
         : [];
-    const initialCueIds = new Set(initialCues.map((cue) => cue.id));
+    // A translation made before an edit does not fit the edited cue.
+    const initialCueIds = new Set(
+      initialCues
+        .filter(
+          ({ id, text }) =>
+            editedTr !== null || (editedTexts.get(id) ?? text) === text,
+        )
+        .map((cue) => cue.id),
+    );
     const initialTranslations =
       cachedPartialTr?.translatedTrack.timing === "timed"
         ? new Map(
@@ -927,6 +945,8 @@ async function executeGenerationInsideTask(
           }
         : {};
     let lastSnapSentAt = 0;
+    let lastCheckpointAt = Date.now();
+    let checkpointedMs = -1;
     let lastSnap: ProgressiveJobSnapshot | null = null;
     let lastReportedTrStage: ProgressiveJobSnapshot["translationStage"] | "" =
       "";
@@ -1013,6 +1033,18 @@ async function executeGenerationInsideTask(
           : snap.translationStage === "failed"
             ? "translationRouteUnavailable"
             : undefined;
+      const checkpoint =
+        snap.originalTrack !== null &&
+        snap.completedAudioDurationMs !== checkpointedMs &&
+        nowMs - lastCheckpointAt >= CHECKPOINT_INTERVAL_MS;
+      if (checkpoint) {
+        lastCheckpointAt = nowMs;
+        checkpointedMs = snap.completedAudioDurationMs;
+      }
+      const identity =
+        checkpoint && snap.originalTrack
+          ? cacheIdentityFor(snap.originalTrack, snap.outputLanguage ?? "")
+          : undefined;
       sendUpdate({
         tabId: cmd.tabId,
         tabRevision: cmd.tabRevision,
@@ -1020,8 +1052,19 @@ async function executeGenerationInsideTask(
         playerId: cmd.playerId,
         status: "generating",
         ...currentProgress(),
-        generatedThroughMs: snap.generatedThroughMs,
-        translatedThroughMs: snap.translatedThroughMs,
+        completedRanges: snap.completedRanges,
+        timelineOffsetMs: snap.timelineOffsetMs,
+        ...(resumePartial ? { continuesId: resumePartial.id } : {}),
+        ...(checkpoint
+          ? {
+              checkpoint,
+              failedChunkIndices: snap.failedSttChunkIndices,
+              ...(identity ? { cacheIdentity: identity } : {}),
+              ...(snap.intermediateEnglishTrack
+                ? { intermediateEnglishTrack: snap.intermediateEnglishTrack }
+                : {}),
+            }
+          : {}),
         completedDurationMs: snap.completedAudioDurationMs,
         totalDurationMs: snap.totalDurationMs,
         failedUnits: snap.failedSttChunkIndices.length,
@@ -1050,7 +1093,8 @@ async function executeGenerationInsideTask(
     };
 
     const cacheIdentityFor = (
-      result: Extract<ProgressiveSubtitleJobResult, { ok: true }>,
+      track: SubtitleTrack,
+      outputLanguage: string,
     ): GeneratedCacheIdentity | undefined =>
       fingerprint
         ? {
@@ -1062,10 +1106,10 @@ async function executeGenerationInsideTask(
             audioFingerprint: fingerprint,
             timelineOffsetMs: sourceMeta.timelineOffsetMs,
             durationMs: sourceMeta.durationMs,
-            engineId: result.track.generated?.engineId ?? "whisper-base-q8",
+            engineId: track.generated?.engineId ?? "whisper-base-q8",
             modelRevision: WHISPER_BASE_Q8_REVISION,
             requestedLanguage: sttLang,
-            outputLanguage: result.outputLanguage,
+            outputLanguage,
           }
         : undefined;
 
@@ -1101,6 +1145,7 @@ async function executeGenerationInsideTask(
             initialCues,
             completedRanges: finishedRanges,
             ...(initialTranslations ? { initialTranslations } : {}),
+            editedTexts,
           }
         : {}),
       signal: attempt.signal,
@@ -1125,7 +1170,7 @@ async function executeGenerationInsideTask(
 
     if (!isCurrent()) {
       const cancelledIdentity = result.ok
-        ? cacheIdentityFor(result)
+        ? cacheIdentityFor(result.track, result.outputLanguage)
         : undefined;
       settlePartial(
         result.ok
@@ -1135,7 +1180,6 @@ async function executeGenerationInsideTask(
               ...(cancelledIdentity
                 ? { cacheIdentity: cancelledIdentity }
                 : {}),
-              generatedThroughMs: result.snapshot.generatedThroughMs,
               completedRanges: result.completedRanges,
               failedChunkIndices: result.failedSttChunkIndices,
               ...(resumePartial ? { continuesId: resumePartial.id } : {}),
@@ -1149,7 +1193,6 @@ async function executeGenerationInsideTask(
                       targetLanguage: result.translatedTrack.language ?? "",
                       routeKind: result.routeKind,
                       status: "partial" as const,
-                      coveredThroughMs: result.snapshot.translatedThroughMs,
                       failedIds: [...result.failedTranslationCueIds],
                       translatedTrack: result.translatedTrack,
                       ...(result.intermediateEnglishTrack
@@ -1193,7 +1236,7 @@ async function executeGenerationInsideTask(
       return;
     }
 
-    const cacheIdentity = cacheIdentityFor(result);
+    const cacheIdentity = cacheIdentityFor(result.track, result.outputLanguage);
 
     const finalTrErrorKey =
       result.translationStage === "unsupported"
@@ -1225,8 +1268,6 @@ async function executeGenerationInsideTask(
       translationStage: result.translationStage,
       ...(finalTrErrorKey ? { translationErrorKey: finalTrErrorKey } : {}),
       translationFailedIds: result.failedTranslationCueIds,
-      generatedThroughMs: result.snapshot.generatedThroughMs,
-      translatedThroughMs: result.snapshot.translatedThroughMs,
       completedDurationMs: result.snapshot.completedAudioDurationMs,
       totalDurationMs: result.snapshot.totalDurationMs,
       failedUnits: result.failedSttChunkIndices.length,

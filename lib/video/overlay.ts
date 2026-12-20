@@ -79,6 +79,11 @@ export interface FloatingPanelPayload {
   readonly translationStatus: PanelTranslationStatus;
   readonly generationStatus: PanelGenerationStatus;
   readonly errorMessage?: string;
+  /**
+   * Media time recognized so far. Present while subtitles are being made, so
+   * that a gap reads as "not yet" and not as silence.
+   */
+  readonly processedRanges?: readonly (readonly [number, number])[];
   /** Present while the tab is being heard; length of the heard media. */
   readonly listeningDurationMs?: number;
   readonly noticeMessage?: string;
@@ -1352,6 +1357,8 @@ export function mountFloatingSubtitlePanel(
     const upcoming = cues[next];
     if (
       !last ||
+      // Heard before a jump, so not what led up to this moment.
+      last.endMs <= lastJumpMs ||
       timeMs - last.endMs > 20_000 ||
       (upcoming && upcoming.startMs - timeMs < 10_000)
     ) {
@@ -1359,9 +1366,29 @@ export function mountFloatingSubtitlePanel(
     }
     return cues
       .slice(Math.max(0, next - 3), next)
-      .filter((cue) => cue.startMs > last.endMs - 8_000)
+      .filter(
+        (cue) => cue.startMs > last.endMs - 8_000 && cue.endMs > lastJumpMs,
+      )
       .map((cue) => cue.text)
       .join("\n");
+  };
+
+  /** What is still being made for this moment, or "" if nothing is missing. */
+  const pendingText = (timeMs: number): string => {
+    const { processedRanges, labels } = payload;
+    if (!processedRanges || showsOtherMediaWhileListening()) return "";
+    // Listening always runs behind what plays; only a longer gap is news.
+    const lagMs = payload.listeningDurationMs === undefined ? 0 : 15_000;
+    const processed = processedRanges.some(
+      ([start, end]) =>
+        timeMs >= start && timeMs < end + (end > lastJumpMs ? lagMs : 0),
+    );
+    if (!processed) return labels.generatingSubtitles;
+    return payload.view === "translated" &&
+      payload.translationStatus.state === "translating" &&
+      lookupCueText(payload.originalCues, timeMs, maxOriginalDurMs)
+      ? labels.translating
+      : "";
   };
 
   const renderSubtitle = () => {
@@ -1408,7 +1435,9 @@ export function mountFloatingSubtitlePanel(
         (payload.view === "translated" || !payload.hasOriginalTrack))
     ) {
       statusText = payload.labels.consentNeededInTab;
-    } else if (!isProcessing) {
+    } else if (isProcessing) {
+      if (!activeText) statusText = pendingText(timeMs);
+    } else {
       if (!payload.hasOriginalTrack) {
         if (payload.emptyHintKind === "detection_off") {
           statusText = payload.labels.hintDetectionOff;
@@ -1460,7 +1489,10 @@ export function mountFloatingSubtitlePanel(
     }
   };
 
-  const onVideoSyncEvent = () => {
+  const onVideoSyncEvent = (event?: Event) => {
+    if (event?.type === "seeking" && boundVideo) {
+      lastJumpMs = boundVideo.currentTime * 1000;
+    }
     rememberPlayback();
     renderSubtitle();
     if (boundVideo && !boundVideo.paused && !boundVideo.ended) {
@@ -1475,6 +1507,8 @@ export function mountFloatingSubtitlePanel(
   let sourceBeforeSwap: { durationMs: number; timeMs: number } | null = null;
   let swapTimer: number | null = null;
   let lastKnownTimeMs = 0;
+  /** Where the viewer last jumped to. */
+  let lastJumpMs = 0;
   let lastKnownDurationMs = 0;
 
   const rememberPlayback = () => {

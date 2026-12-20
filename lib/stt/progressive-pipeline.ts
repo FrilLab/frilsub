@@ -85,8 +85,8 @@ export interface ProgressiveJobSnapshot {
   readonly mode: ProgressiveJobMode;
   readonly totalDurationMs: number;
   readonly timelineOffsetMs: number;
-  readonly generatedThroughMs: number;
-  readonly translatedThroughMs: number;
+  /** Recognized or silent media time, without the timeline offset. */
+  readonly completedRanges: readonly TimeRange[];
   /** Genuine sum of completed audio range durations (ms), unaffected by seeking near the end. */
   readonly completedAudioDurationMs: number;
   /** Genuine sum of completed translated cue durations (ms). */
@@ -159,6 +159,8 @@ export interface ProgressiveSubtitleJobOptions {
   /** Media time that needs no recognition, without the timeline offset. */
   readonly completedRanges?: readonly TimeRange[];
   readonly initialTranslations?: ReadonlyMap<string, string>;
+  /** The user's wording of initial cues, to translate in place of theirs. */
+  readonly editedTexts?: ReadonlyMap<string, string>;
   readonly initialIntermediateEnglish?: ReadonlyMap<string, string>;
   readonly scope?: ChromeAIGlobalScope;
   readonly signal?: AbortSignal;
@@ -551,21 +553,15 @@ export async function runProgressiveSubtitleJob(
     }
   }
 
+  // Overlap boundary state: holds segments near the end of chunk i until chunk i+1
+  // resolves overlap deduplication.
+  let heldBoundary: NormalizedSegment[] = [];
   let completedChunks = 0;
   let spokenChunks = 0;
   let feed: WindowFeed | null = null;
   /** Gives up the window being recognized, but not the model. */
   let currentChunk: AbortController | null = null;
   let skippedSilenceChunks = 0;
-  let generatedThroughMs = finalizedUnits.reduce(
-    (max, u) => Math.max(max, u.endMs ?? u.startMs ?? 0),
-    0,
-  );
-  let translatedThroughMs = finalizedUnits.reduce(
-    (max, u) =>
-      translatedById.has(u.id) ? Math.max(max, u.endMs ?? u.startMs ?? 0) : max,
-    0,
-  );
   let timeToFirstOriginalMs: number | null =
     finalizedUnits.length > 0 ? 0 : null;
   let timeToFirstTranslatedMs: number | null =
@@ -774,6 +770,24 @@ export async function runProgressiveSubtitleJob(
     };
   };
 
+  /** Finished media time. Cues still held back do not count as finished. */
+  const finishedRanges = (): readonly TimeRange[] => {
+    const ranges = feed?.completedRanges() ?? [];
+    const held = heldBoundary[0];
+    if (!held) return ranges;
+    const offsetMs = source.meta.timelineOffsetMs;
+    const heldFromMs = (held.startMs ?? held.chunkStartMs) - offsetMs;
+    const heldToMs = held.chunkEndMs - offsetMs;
+    return ranges.flatMap(([start, end]): TimeRange[] =>
+      end <= heldFromMs || start >= heldToMs
+        ? [[start, end]]
+        : [
+            ...(start < heldFromMs ? [[start, heldFromMs] as const] : []),
+            ...(end > heldToMs ? [[heldToMs, end] as const] : []),
+          ],
+    );
+  };
+
   const makeSnapshot = (phase: ProgressiveJobPhase): ProgressiveJobSnapshot => {
     const built = buildTracks();
     const isPartial =
@@ -796,8 +810,7 @@ export async function runProgressiveSubtitleJob(
       mode: options.mode,
       totalDurationMs: source.meta.durationMs,
       timelineOffsetMs: source.meta.timelineOffsetMs,
-      generatedThroughMs,
-      translatedThroughMs,
+      completedRanges: finishedRanges(),
       completedAudioDurationMs: Math.min(
         source.meta.durationMs,
         feed?.coveredMs() ?? 0,
@@ -863,7 +876,11 @@ export async function runProgressiveSubtitleJob(
           withStallLimit(
             options.translationTimeoutMs ?? TRANSLATION_TIMEOUT_MS,
             signal,
-            (cueSignal) => translator.translateText(unit.text, cueSignal),
+            (cueSignal) =>
+              translator.translateText(
+                options.editedTexts?.get(unit.id) ?? unit.text,
+                cueSignal,
+              ),
           ),
         );
         if (epoch !== translationEpoch) return;
@@ -892,10 +909,6 @@ export async function runProgressiveSubtitleJob(
         if (timeToFirstTranslatedMs === null && res.text.trim()) {
           timeToFirstTranslatedMs = Math.max(0, now() - startTime);
         }
-        translatedThroughMs = Math.max(
-          translatedThroughMs,
-          unit.endMs ?? unit.startMs ?? translatedThroughMs,
-        );
       } catch (error) {
         if (epoch !== translationEpoch) return;
         if (signal.aborted) {
@@ -1053,6 +1066,13 @@ export async function runProgressiveSubtitleJob(
     }
   };
 
+  const earlierTranslations = new Map<
+    string,
+    {
+      readonly translated: ReadonlyMap<string, string>;
+      readonly english: ReadonlyMap<string, string>;
+    }
+  >();
   let pendingPreparation: Promise<void> | null = null;
   options.onControls?.({
     playheadJumped() {
@@ -1063,12 +1083,18 @@ export async function runProgressiveSubtitleJob(
       routeTranslator?.destroy();
       routeTranslator = null;
       routeKind = undefined;
+      // Kept for the case that the user returns to this language.
+      if (normalizedTarget) {
+        earlierTranslations.set(normalizedTarget, {
+          translated: new Map(translatedById),
+          english: new Map(intermediateEnglishById),
+        });
+      }
       translatedById.clear();
       intermediateEnglishById.clear();
       pendingTranslatedDeltas = [];
       failedTranslationCueIds.length = 0;
       completedTranslatedDurationMs = 0;
-      translatedThroughMs = 0;
       pendingTranslationPlan = undefined;
       translationErrorCode = undefined;
       translationTimeouts = 0;
@@ -1084,6 +1110,13 @@ export async function runProgressiveSubtitleJob(
       translationStage = "preparing";
       normalizedTarget =
         normalizeTranslationLanguageTag(targetLanguage) ?? targetLanguage;
+      const earlier = earlierTranslations.get(normalizedTarget);
+      for (const [id, text] of earlier?.translated ?? []) {
+        translatedById.set(id, text);
+      }
+      for (const [id, text] of earlier?.english ?? []) {
+        intermediateEnglishById.set(id, text);
+      }
       // Before detection finishes, the normal preparation step picks this up.
       if (!outputLanguage || !translationPrepared) return;
       const run = prepareTranslation(allowDownload)
@@ -1096,9 +1129,6 @@ export async function runProgressiveSubtitleJob(
     },
   });
 
-  // Overlap boundary state: holds segments near the end of chunk i until chunk i+1
-  // resolves overlap deduplication.
-  let heldBoundary: NormalizedSegment[] = [];
   let lastFinalizedSegment: NormalizedSegment | null = null;
 
   const commitSegments = (segments: readonly NormalizedSegment[]) => {
@@ -1142,11 +1172,6 @@ export async function runProgressiveSubtitleJob(
 
       if (timeToFirstOriginalMs === null) {
         timeToFirstOriginalMs = Math.max(0, now() - startTime);
-      }
-      if (unit.endMs !== null) {
-        generatedThroughMs = Math.max(generatedThroughMs, unit.endMs);
-      } else if (unit.startMs !== null) {
-        generatedThroughMs = Math.max(generatedThroughMs, unit.startMs);
       }
     }
 
@@ -1392,7 +1417,6 @@ export async function runProgressiveSubtitleJob(
         skippedSilenceChunks += 1;
         feed.settle("recognized");
         completedChunks += 1;
-        generatedThroughMs = Math.max(generatedThroughMs, chunkAbsEndMs);
         emitSnapshot("processing");
         continue;
       }
@@ -1509,12 +1533,6 @@ export async function runProgressiveSubtitleJob(
           cues: readyNow.length,
           tookMs: Math.round(now() - readyAt),
         }));
-        generatedThroughMs = Math.max(
-          generatedThroughMs,
-          overlapsNext && nextSpokenStartMs !== undefined
-            ? nextSpokenStartMs
-            : chunkAbsEndMs,
-        );
       } catch (error) {
         const isAbort =
           options.signal?.aborted ||
@@ -1575,11 +1593,6 @@ export async function runProgressiveSubtitleJob(
         });
         if (timeToFirstOriginalMs === null) {
           timeToFirstOriginalMs = Math.max(0, now() - startTime);
-        }
-        if (seg.endMs !== null) {
-          generatedThroughMs = Math.max(generatedThroughMs, seg.endMs);
-        } else if (seg.startMs !== null) {
-          generatedThroughMs = Math.max(generatedThroughMs, seg.startMs);
         }
       }
     }
@@ -1691,7 +1704,7 @@ export async function runProgressiveSubtitleJob(
     requestedLanguage,
     outputLanguage,
     ...(languageDetection ? { languageDetection } : {}),
-    completedRanges: (feed as WindowFeed | null)?.completedRanges() ?? [],
+    completedRanges: finalSnapshot.completedRanges,
     failedSttChunkIndices,
     failedTranslationCueIds,
     cancelled,

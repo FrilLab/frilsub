@@ -39,6 +39,8 @@ export function SubtitleToolbar({
   canExport,
   canExportTimed,
   onExport,
+  exportNote,
+  canFinishExport = false,
   hasTimedCues,
   editorMode,
   onToggleEditorMode,
@@ -64,7 +66,11 @@ export function SubtitleToolbar({
   onCopy: () => void;
   canExport: boolean;
   canExportTimed: boolean;
-  onExport: (format: SubtitleExportFormat) => void;
+  onExport: (format: SubtitleExportFormat, finishFirst: boolean) => void;
+  /** Set while the export would leave something out. */
+  exportNote?: string;
+  /** The missing parts can be made first. */
+  canFinishExport?: boolean;
   hasTimedCues: boolean;
   editorMode: "text" | "cues";
   onToggleEditorMode: () => void;
@@ -75,6 +81,7 @@ export function SubtitleToolbar({
   onSelectPlayer: (playerId: string) => void;
 }) {
   const [openMenu, setOpenMenu] = useState<"language" | "export" | null>(null);
+  const [finishFirst, setFinishFirst] = useState(false);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
 
   const closeMenu = useCallback(() => setOpenMenu(null), []);
@@ -189,7 +196,7 @@ export function SubtitleToolbar({
             className={`toolbar-icon-btn ${openMenu === "export" ? "active" : ""}`}
             aria-label={message("exportSubtitles")}
             aria-expanded={openMenu === "export"}
-            aria-haspopup="menu"
+            aria-haspopup="dialog"
             title={message("exportSubtitles")}
             disabled={!canExport}
             onClick={() =>
@@ -235,9 +242,20 @@ export function SubtitleToolbar({
       {openMenu === "export" && (
         <div
           className="toolbar-popover export-popover"
-          role="menu"
+          role="dialog"
           aria-label={message("exportSubtitles")}
         >
+          {exportNote && <p className="export-note">{exportNote}</p>}
+          {exportNote && canFinishExport && (
+            <label className="export-note export-finish">
+              <input
+                type="checkbox"
+                checked={finishFirst}
+                onChange={(event) => setFinishFirst(event.target.checked)}
+              />
+              {message("exportFinishFirst")}
+            </label>
+          )}
           {(["txt", "srt", "vtt"] as const).map((format) => {
             const disabled =
               !canExport || (format !== "txt" && !canExportTimed);
@@ -245,7 +263,6 @@ export function SubtitleToolbar({
               <button
                 key={format}
                 type="button"
-                role="menuitem"
                 className="export-menu-item"
                 disabled={disabled}
                 title={
@@ -255,7 +272,10 @@ export function SubtitleToolbar({
                 }
                 onClick={() => {
                   setOpenMenu(null);
-                  onExport(format);
+                  onExport(
+                    format,
+                    Boolean(exportNote) && canFinishExport && finishFirst,
+                  );
                 }}
               >
                 {format.toUpperCase()}

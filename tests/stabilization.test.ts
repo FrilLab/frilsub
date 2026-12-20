@@ -307,7 +307,6 @@ describe("incremental playback-prioritized translation and caching", () => {
         targetLanguage: "ko",
         routeKind: "direct",
         status: "complete",
-        coveredThroughMs: 2000,
         failedIds: [],
         translatedTrack: tr.track,
         updatedAt: 100,

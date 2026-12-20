@@ -213,9 +213,6 @@ function isCachedTranslationObject(value: unknown): boolean {
     entry.targetLanguage.length <= 32 &&
     (entry.routeKind === "direct" || entry.routeKind === "pivot-en") &&
     (entry.status === "complete" || entry.status === "partial") &&
-    typeof entry.coveredThroughMs === "number" &&
-    Number.isFinite(entry.coveredThroughMs) &&
-    entry.coveredThroughMs >= 0 &&
     Array.isArray(entry.failedIds) &&
     isTrackObject(entry.translatedTrack) &&
     (entry.intermediateEnglishTrack === undefined ||

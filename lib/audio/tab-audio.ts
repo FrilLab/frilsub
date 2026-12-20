@@ -124,6 +124,8 @@ export async function openTabAudioSource(params: {
   readonly jobId: string;
   readonly name: string;
   readonly pageOrigin?: string;
+  /** Identifies the player's media, as another video can have its length. */
+  readonly mediaKey: string;
   readonly signal: AbortSignal;
   readonly onState: (state: LiveAudioState) => void;
   /**
@@ -264,7 +266,9 @@ export async function openTabAudioSource(params: {
     return {
       source,
       // Page-bound: these records are cleared when the tab navigates.
-      fingerprint: `${tabAudioId(playerId)}:${durationMs}`.slice(0, 128),
+      fingerprint: [tabAudioId(playerId), params.mediaKey, durationMs].join(
+        ":",
+      ),
     };
   } catch (error) {
     release();

@@ -517,5 +517,11 @@
   },
   "subtitlesNotStored": {
     "message": "공간이 부족해 이 자막을 보관하지 못했습니다. 먼저 내보내세요."
+  },
+  "panelChooseSource": {
+    "message": "자막 선택"
+  },
+  "panelOpenPopup": {
+    "message": "FrilSub 열기"
   }
 }

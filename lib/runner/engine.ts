@@ -75,6 +75,7 @@ type StartGenerationCommand = {
   resource: AudioEntry;
   /** Identifies the media in the player. */
   mediaKey: string;
+  playerDurationMs?: number;
   /** What the page requested, to tell which of several tracks it plays. */
   observedUrls?: readonly string[];
   sourceLanguage: string;
@@ -665,6 +666,9 @@ async function executeGenerationInsideTask(
           playerId,
           jobId: cmd.jobId,
           mediaKey: cmd.mediaKey,
+          ...(cmd.playerDurationMs === undefined
+            ? {}
+            : { knownDurationMs: cmd.playerDurationMs }),
           name: cmd.resource.name,
           ...(cmd.resource.pageOrigin
             ? { pageOrigin: cmd.resource.pageOrigin }

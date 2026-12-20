@@ -256,6 +256,11 @@ describe("listening to a playing tab", () => {
     ],
     ["the page stopped reporting", { timeMs: 30_000 }, 10_000],
     ["its source was removed", { playing: false, durationMs: null }, 10_001],
+    [
+      "a page that hides it out of focus does not bring it back",
+      { playing: false, durationMs: null, away: true },
+      30_001,
+    ],
   ])("finishes when %s", (_case, over, afterMs) => {
     const { source, states } = makeSource();
     source.setAnchor(anchor());

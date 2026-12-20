@@ -20,6 +20,8 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
         validRevision(message.revision) &&
         typeof message.documentId === "string" &&
         message.documentId.length <= 128 &&
+        (message.focused === undefined ||
+          typeof message.focused === "boolean") &&
         Array.isArray(message.players) &&
         Array.isArray(message.trackElements) &&
         Array.isArray(message.nativeTracks) &&
@@ -241,9 +243,21 @@ export function isPanelRuntimeMessage(
         typeof message.playerId === "string" && message.playerId.length <= 128
       );
     case "PANEL_REQUEST_TRANSLATE":
+      return (
+        (message.resourceId === undefined || validId(message.resourceId)) &&
+        (message.resume === undefined || typeof message.resume === "boolean")
+      );
+    case "PANEL_SELECT_SOURCE":
+      return (
+        (message.kind === "subtitle" || message.kind === "generated") &&
+        validId(message.id)
+      );
+    case "PANEL_CONFIRM_SPEECH_MODEL":
+    case "PANEL_OPEN_POPUP":
     case "PANEL_CANCEL_JOB":
     case "PANEL_CLOSED_BY_USER":
     case "PANEL_VIDEO_REPLACED":
+    case "PAGE_VIDEO_MAY_BE_BACK":
       return true;
     case "PANEL_SET_POSITION": {
       const pos = message.position as Record<string, unknown> | undefined;

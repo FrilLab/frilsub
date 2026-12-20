@@ -16,6 +16,8 @@ export const TAB_AUDIO_PERMISSION: chrome.permissions.Permissions = {
   permissions: ["tabCapture"],
 };
 const FIRST_ANCHOR_TIMEOUT_MS = 5_000;
+/** Media that plays without an end for longer than this is a live stream. */
+const MAX_LOADING_MS = 5_000;
 /** An opening advert is short; a longer video that changes was the video. */
 const MAX_OPENING_ADVERT_MS = 60_000;
 const END_CHECK_MS = 500;
@@ -126,6 +128,8 @@ export async function openTabAudioSource(params: {
   readonly pageOrigin?: string;
   /** Identifies the player's media, as another video can have its length. */
   readonly mediaKey: string;
+  /** Length seen earlier, for a page that empties its player for now. */
+  readonly knownDurationMs?: number;
   readonly signal: AbortSignal;
   readonly onState: (state: LiveAudioState) => void;
   /**
@@ -144,12 +148,17 @@ export async function openTabAudioSource(params: {
   };
   try {
     let onAnchor: (anchor: PlaybackAnchor) => void = () => undefined;
+    let emptied = false;
+    let liveSince: number | undefined;
     const first = new Promise<PlaybackAnchor>((resolve, reject) => {
       const early: PlaybackAnchor[] = [];
       onAnchor = (anchor) => {
         early.push(anchor);
         if (anchor.durationMs !== null || anchor.live || anchor.drm) {
           resolve(anchor);
+        } else if (params.knownDurationMs !== undefined) {
+          emptied = true;
+          resolve({ ...anchor, durationMs: params.knownDurationMs });
         }
       };
       const timer = setTimeout(
@@ -223,6 +232,23 @@ export async function openTabAudioSource(params: {
     );
 
     onAnchor = (next) => {
+      if (emptied) {
+        // Nothing is heard until the page brings the chosen video back. While
+        // it loads, its length can be unknown or look endless for a moment.
+        if (next.live && next.playing) liveSince ??= next.at;
+        const live = next.at - (liveSince ?? next.at) > MAX_LOADING_MS;
+        if (next.durationMs === null && !next.drm && !live) return;
+        emptied = false;
+        if (
+          next.live ||
+          next.drm ||
+          Math.abs((next.durationMs ?? 0) - durationMs) > 1_500
+        ) {
+          source.finish();
+          params.onOtherVideo();
+          return;
+        }
+      }
       source.setAnchor(next);
       if ((next.durationMs ?? 0) <= durationMs + 1_500) return;
       // Capture ends here either way. Subtitles of a short clip that was not

@@ -99,8 +99,9 @@ function stubTab(
     },
   );
   const otherVideo = vi.fn();
-  const open = () =>
+  const open = (knownDurationMs?: number) =>
     openTabAudioSource({
+      ...(knownDurationMs === undefined ? {} : { knownDurationMs }),
       tabId: 7,
       frameId: 0,
       playerId: "p1",
@@ -169,6 +170,49 @@ describe("listening to the selected tab", () => {
       expect(tab.reports).toEqual([true, false]);
     },
   );
+
+  describe("when the page empties its player while the popup is open", () => {
+    const empty = anchor({ playing: false, durationMs: null });
+    const openEmptied = async () => {
+      const whole = anchor().durationMs ?? 0;
+      const tab = stubTab(empty);
+      const { source } = await tab.open(whole);
+      return { tab, source, whole };
+    };
+
+    it("waits for the same video, also while it loads", async () => {
+      const { tab, source, whole } = await openEmptied();
+      expect(source.meta.durationMs).toBe(whole);
+      tab.emit(empty);
+      const endless = anchor({ live: true, durationMs: null });
+      tab.emit({ ...endless, playing: false });
+      tab.emit(endless);
+      tab.emit({ ...endless, at: endless.at + 2_000 });
+      tab.emit(anchor({ durationMs: whole }));
+      expect(tab.otherVideo).not.toHaveBeenCalled();
+      expect(tab.track.stop).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a shorter video", anchor({ durationMs: 20_000 })],
+      ["a protected video", anchor({ drm: true })],
+    ])("stops if %s comes back instead", async (_name, other) => {
+      const { tab } = await openEmptied();
+      tab.emit(other);
+      expect(tab.otherVideo).toHaveBeenCalledOnce();
+      expect(tab.track.stop).toHaveBeenCalled();
+    });
+
+    it("stops if what comes back goes on without an end", async () => {
+      const { tab } = await openEmptied();
+      const live = anchor({ live: true, durationMs: null });
+      tab.emit(live);
+      expect(tab.otherVideo).not.toHaveBeenCalled();
+      tab.emit({ ...live, at: live.at + 6_000 });
+      expect(tab.otherVideo).toHaveBeenCalledOnce();
+      expect(tab.track.stop).toHaveBeenCalled();
+    });
+  });
 
   it("captures only the chosen tab and stops everything on release", async () => {
     const tab = stubTab(anchor());

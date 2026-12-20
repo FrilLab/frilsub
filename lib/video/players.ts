@@ -68,6 +68,8 @@ export interface DiscoveredResource {
 
 export interface DiscoveredPageMedia {
   readonly documentId: string;
+  /** False while the popup or another window is in front of the page. */
+  readonly focused?: boolean;
   readonly frameOrigin?: string;
   readonly players: readonly VideoPlayer[];
   readonly trackElements: readonly DiscoveredTrackElement[];
@@ -515,6 +517,7 @@ export function discoverPageMediaInDocument(
 
   return {
     documentId: registry.documentId,
+    focused: document.hasFocus(),
     frameOrigin,
     players,
     trackElements,
@@ -652,6 +655,7 @@ export async function findPageMedia(
 
   return {
     documentId: topFrame.documentId,
+    ...(topFrame.focused === undefined ? {} : { focused: topFrame.focused }),
     frameOrigin: origin,
     players: mergedPlayers,
     trackElements: mergedTracks,

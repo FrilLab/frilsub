@@ -235,6 +235,11 @@ function sortSubtitlesByLanguagePreference(
   });
 }
 
+/**
+ * An open popup has the focus. For a moment the page still reports it as its
+ * own while it already takes its video away, so the page is not asked.
+ */
+const PAGE_FOCUSED = false;
 /** Choice in the audio source list that is not a file. */
 const LISTEN_CHOICE = "listen";
 /** Longer than it takes for an edit to be stored and reported back. */
@@ -268,6 +273,11 @@ export default function App() {
     readonly format: SubtitleExportFormat;
     readonly view: SubtitleViewMode;
   } | null>(null);
+  /**
+   * The panel takes over, so the popup closes: at once, or when the tab is
+   * being heard, which Chrome allows only while the popup asks for it.
+   */
+  const [closeFor, setCloseFor] = useState<"panel" | "listening" | null>(null);
   /** The user's last keystroke in a subtitle. */
   const lastEditRef = useRef({ id: "", at: 0 });
   const exportTrackRef = useRef<
@@ -332,6 +342,7 @@ export default function App() {
       activeJob.kind === "translate" &&
       isActiveJobRunning(activeJob),
   );
+  const hearsTab = Boolean(activeJob?.sourceId.startsWith("tab-audio:"));
   const needsSttConsent =
     activeJob?.status === "needs_stt_consent" ||
     panelState?.generationStatus.state === "needs_consent";
@@ -666,6 +677,7 @@ export default function App() {
             tabId: id,
             revision: rev,
             documentId: discovered.documentId,
+            focused: PAGE_FOCUSED,
             players: discovered.players,
             trackElements: discovered.trackElements,
             nativeTracks: discovered.nativeTracks,
@@ -999,9 +1011,6 @@ export default function App() {
       if (!granted) throw new Error("permissionDenied");
 
       const discovered = await findPageMedia(tabId, state.origin);
-      const foundPlayers = filterMeaningfulVideoPlayers(
-        discovered ? discovered.players : [],
-      );
       let latestState: DetectionState | null = null;
       if (discovered) {
         const reg = (await chrome.runtime
@@ -1010,6 +1019,7 @@ export default function App() {
             tabId,
             revision: tabRevisionRef.current,
             documentId: discovered.documentId,
+            focused: PAGE_FOCUSED,
             players: discovered.players,
             trackElements: discovered.trackElements,
             nativeTracks: discovered.nativeTracks,
@@ -1025,6 +1035,10 @@ export default function App() {
           setGeneratedRecords(reg.generatedTranscripts ?? []);
         }
       }
+      // The service worker also knows a player the page hides for now.
+      const foundPlayers = filterMeaningfulVideoPlayers(
+        latestState?.panelState?.players ?? discovered?.players ?? [],
+      );
 
       const chosen =
         foundPlayers.find((p) => p.id === playerId) ??
@@ -1097,6 +1111,7 @@ export default function App() {
       })) as Reply<{ panelState: TabPanelState }>;
       if (res.ok && res.panelState) {
         setPanelState(res.panelState);
+        setCloseFor((current) => current ?? "panel");
       }
     } catch (error) {
       toast.error(localizedError(error));
@@ -1329,6 +1344,7 @@ export default function App() {
       );
     } else if (res.panelState) {
       setPanelState(res.panelState);
+      if (panelOpen) setCloseFor(hearsTab ? "listening" : "panel");
     }
   };
 
@@ -1402,6 +1418,7 @@ export default function App() {
       })) as Reply<{ panelState?: TabPanelState }>;
       if (!res.ok) throw new Error(res.error ?? "listenFailed");
       if (res.panelState) setPanelState(res.panelState);
+      setCloseFor("listening");
       if (!res.panelState?.panelOpen) await toggleFloatingPanel();
     } catch (error) {
       const key = error instanceof Error ? error.message : "listenFailed";
@@ -1466,6 +1483,7 @@ export default function App() {
         }
       }
       await handleStartTranslation(true);
+      if (panelOpen) setCloseFor("panel");
     } finally {
       setConsentBusy(false);
     }
@@ -1688,6 +1706,28 @@ export default function App() {
   }, [jobPending, pendingComplete, pendingExport]);
   exportTrackRef.current = exportTrack;
 
+  // Closing gives the page its focus back, which some need to show their video.
+  const popupIsBusy =
+    panelPending ||
+    primaryPending ||
+    consentBusy ||
+    memoTranslating ||
+    pendingExport !== null ||
+    needsTranslationConsent;
+  const waitsForTabSound =
+    hearsTab &&
+    (needsSttConsent || isActiveJobRunning(activeJob)) &&
+    activeJob?.status !== "generating";
+  useEffect(() => {
+    if (!closeFor || !panelOpen || popupIsBusy || waitsForTabSound) return;
+    // A failed start is explained here, where it can be tried again.
+    if (closeFor === "listening" && activeJob?.status !== "generating") {
+      if (activeJob?.status === "error") setCloseFor(null);
+      return;
+    }
+    window.close();
+  }, [activeJob?.status, closeFor, panelOpen, popupIsBusy, waitsForTabSound]);
+
   const copy = async () => {
     if (!displayText) return;
     try {
@@ -1730,7 +1770,7 @@ export default function App() {
       (view === "original" || translatedTrack),
   );
   const coverage = coverageOf(view);
-  const listened = (activeJob?.sourceId ?? "").startsWith("tab-audio:")
+  const listened = hearsTab
     ? isGenerating
     : Boolean(
         partialRecord?.cacheIdentity?.sourceAudioId.startsWith("tab-audio:"),

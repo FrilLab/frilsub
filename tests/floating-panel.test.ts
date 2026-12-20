@@ -239,6 +239,59 @@ describe("floating subtitle panel helpers and shared state", () => {
     expect(isPanelRuntimeMessage({ type: "UNKNOWN_MSG" })).toBe(false);
   });
 
+  it("accepts only well-formed requests for what the panel can do itself", () => {
+    for (const valid of [
+      { type: "PANEL_REQUEST_TRANSLATE" },
+      { type: "PANEL_REQUEST_TRANSLATE", resourceId: "a1", resume: true },
+      { type: "PANEL_SELECT_SOURCE", kind: "generated", id: "g1" },
+      { type: "PANEL_CONFIRM_SPEECH_MODEL" },
+      { type: "PANEL_OPEN_POPUP" },
+    ]) {
+      expect(isPanelRuntimeMessage(valid)).toBe(true);
+    }
+    for (const invalid of [
+      { type: "PANEL_REQUEST_TRANSLATE", resourceId: "" },
+      { type: "PANEL_REQUEST_TRANSLATE", resume: "yes" },
+      { type: "PANEL_SELECT_SOURCE", kind: "media", id: "a1" },
+      { type: "PANEL_SELECT_SOURCE", kind: "subtitle", id: "x".repeat(129) },
+    ]) {
+      expect(isPanelRuntimeMessage(invalid)).toBe(false);
+    }
+  });
+
+  it("asks for the speech model itself and sends the rest to the popup", () => {
+    const state = createEmptyTabPanelState(1, 1, "https://a.test", "ko", "d");
+    const asking = (
+      sourceId: string,
+      needs: "generationStatus" | "translationStatus",
+    ) =>
+      buildFloatingPanelPayload(
+        {
+          ...state,
+          [needs]: { state: "needs_consent" },
+          activeJob: {
+            jobId: "j",
+            kind: "generate-and-translate",
+            tabRevision: 1,
+            documentId: "d",
+            playerId: "p",
+            sourceId,
+            sourceLanguage: "",
+            targetLanguage: "ko",
+            status: "generating",
+            updatedAt: 1,
+          },
+        },
+        DEFAULT_FLOATING_PANEL_POSITION,
+      ).consent?.kind;
+    expect(asking("file", "generationStatus")).toBe("speech");
+    expect(asking("tab-audio:p", "generationStatus")).toBe("popup");
+    expect(asking("file", "translationStatus")).toBe("popup");
+    expect(
+      buildFloatingPanelPayload(state, DEFAULT_FLOATING_PANEL_POSITION).consent,
+    ).toBeUndefined();
+  });
+
   it("produces identical shared-state signatures across updatedAt and sanitized bytes to prevent echo sync loops", () => {
     const withBytes = createDerivedTimedTrack({
       id: "sub-1",

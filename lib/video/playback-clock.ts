@@ -14,6 +14,8 @@ export interface PlaybackAnchor {
   readonly durationMs: number | null;
   readonly live: boolean;
   readonly drm: boolean;
+  /** The page is not in focus, so it may hide its video for now. */
+  readonly away?: boolean;
 }
 
 export interface PlaybackAnchorMessage {
@@ -109,6 +111,7 @@ export function reportPlaybackInDocument(
               : null,
           live: media.duration === Number.POSITIVE_INFINITY,
           drm: Boolean(media.mediaKeys),
+          ...(document.hasFocus() ? {} : { away: true }),
         },
       })
       .catch(() => undefined);

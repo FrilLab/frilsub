@@ -1,8 +1,13 @@
-import { computeRms, DEFAULT_CHUNKING_OPTIONS } from "../stt-poc/audio";
+import { computeRms } from "../stt-poc/audio";
 
 const FRAME_MS = 100;
 const MIN_SILENCE_MS = 1_000;
 const LEAD_IN_MS = 200;
+/**
+ * Background noise, about -50 dB. Much lower than the level below which a whole
+ * window is skipped, because a sentence may begin quietly.
+ */
+const NOISE_RMS = 0.003;
 
 /** Marks the 100 ms frames of a window in which something can be heard. */
 export function findAudibleFrames(
@@ -13,8 +18,7 @@ export function findAudibleFrames(
   return Array.from(
     { length: Math.floor(samples.length / size) },
     (_, frame) =>
-      computeRms(samples, frame * size, (frame + 1) * size) >=
-      DEFAULT_CHUNKING_OPTIONS.silenceThresholdRms,
+      computeRms(samples, frame * size, (frame + 1) * size) >= NOISE_RMS,
   );
 }
 

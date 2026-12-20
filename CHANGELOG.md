@@ -15,6 +15,8 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ### Fixed
 
+- End a listening job when a looping video was heard in full, or when the page never reports the end, instead of running forever.
+- Always show the last translated cue, and report cues as failed when the translator stops answering.
 - Keep background generation at full speed when the popup is closed.
 - Generate subtitles from files up to 50 MiB in Chrome 102–105, whose audio decoder lacks an event that mediabunny needs, instead of failing partway.
 - Identify the language of a tab being listened to from its sound only, so a silent opening is no longer taken for another language.
@@ -25,6 +27,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ### Changed
 
+- Offer generating and listening in one compact row, with details behind a help button, and show one short status line per job.
 - Document the recorded-video product scope, single v2.0 release strategy, on-device AI safeguards and staged Chrome verification gates.
 
 ## [1.0.2] - 2026-12-04

@@ -2219,14 +2219,13 @@ async function handleRunnerMessage(
           },
         };
       } else if (message.status === "generating") {
-        const genPct = computeProgressPercent({
-          completedDurationMs: message.completedDurationMs,
-          totalDurationMs: message.totalDurationMs,
-          completedUnits: message.completedUnits,
-          totalUnits: message.totalUnits,
-          failedUnits: message.failedUnits,
-          hasGaps: message.hasGaps,
-        });
+        // The runner knows about translation still to come; never show a
+        // running job as complete.
+        const genPct =
+          typeof message.percent === "number" &&
+          Number.isFinite(message.percent)
+            ? Math.max(0, Math.min(99, message.percent))
+            : null;
         nextGenStatus = {
           state: "generating",
           ...(message.progressText

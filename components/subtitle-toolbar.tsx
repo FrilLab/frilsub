@@ -7,18 +7,16 @@ import {
   RotateCcw,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import {
-  formatTranslationLanguageLabel,
-  TRANSLATION_CATALOG_LANGUAGES,
-} from "../lib/ai/languages";
+import { useCallback, useRef, useState } from "react";
 import type { SubtitleViewMode } from "../lib/video/panel-state";
 import {
   filterMeaningfulVideoPlayers,
   type VideoPlayer,
 } from "../lib/video/players";
 import type { SubtitleExportFormat } from "../types/subtitle";
+import { LanguageFields } from "./language-fields";
 import { Button } from "./ui/button";
+import { useDismiss } from "./use-dismiss";
 
 const message = (key: string, substitution?: string) =>
   chrome.i18n.getMessage(key, substitution);
@@ -79,40 +77,10 @@ export function SubtitleToolbar({
   const [openMenu, setOpenMenu] = useState<"language" | "export" | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!openMenu) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (
-        toolbarRef.current &&
-        !toolbarRef.current.contains(event.target as Node)
-      ) {
-        setOpenMenu(null);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpenMenu(null);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [openMenu]);
+  const closeMenu = useCallback(() => setOpenMenu(null), []);
+  useDismiss(toolbarRef, openMenu !== null, closeMenu);
 
-  const extraSource =
-    sourceLanguage && !TRANSLATION_CATALOG_LANGUAGES.includes(sourceLanguage)
-      ? [sourceLanguage]
-      : [];
-  const extraTarget =
-    targetLanguage && !TRANSLATION_CATALOG_LANGUAGES.includes(targetLanguage)
-      ? [targetLanguage]
-      : [];
   const meaningfulPlayers = filterMeaningfulVideoPlayers(players);
-  const autoSourceLabel = detectedSourceLanguage
-    ? `${message("languageAuto")} (${formatTranslationLanguageLabel(detectedSourceLanguage)})`
-    : message("languageAuto");
-
   return (
     <div className="subtitle-toolbar-wrap" ref={toolbarRef}>
       <div className="subtitle-toolbar">
@@ -239,33 +207,13 @@ export function SubtitleToolbar({
           role="dialog"
           aria-label={message("languageSettings")}
         >
-          <label className="popover-field">
-            <span>{message("sourceLanguage")}</span>
-            <select
-              value={sourceLanguage}
-              onChange={(event) => onChangeSourceLanguage(event.target.value)}
-            >
-              <option value="">{autoSourceLabel}</option>
-              {[...TRANSLATION_CATALOG_LANGUAGES, ...extraSource].map((tag) => (
-                <option key={tag} value={tag}>
-                  {formatTranslationLanguageLabel(tag)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="popover-field">
-            <span>{message("targetLanguage")}</span>
-            <select
-              value={targetLanguage}
-              onChange={(event) => onChangeTargetLanguage(event.target.value)}
-            >
-              {[...TRANSLATION_CATALOG_LANGUAGES, ...extraTarget].map((tag) => (
-                <option key={tag} value={tag}>
-                  {formatTranslationLanguageLabel(tag)}
-                </option>
-              ))}
-            </select>
-          </label>
+          <LanguageFields
+            sourceLanguage={sourceLanguage}
+            detectedSourceLanguage={detectedSourceLanguage}
+            targetLanguage={targetLanguage}
+            onChangeSourceLanguage={onChangeSourceLanguage}
+            onChangeTargetLanguage={onChangeTargetLanguage}
+          />
           {meaningfulPlayers.length > 1 && (
             <label className="popover-field">
               <span>{message("videoPlayer")}</span>

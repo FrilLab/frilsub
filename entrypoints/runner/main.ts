@@ -31,6 +31,10 @@ import {
   type GeneratedCacheIdentity,
   type GeneratedTranscriptRecord,
 } from "../../lib/stt/history";
+import {
+  describeGeneration,
+  type JobActivity,
+} from "../../lib/stt/job-progress";
 import { WHISPER_AUTO_LANGUAGE } from "../../lib/stt/languages";
 import {
   type ProgressiveJobControls,
@@ -39,6 +43,7 @@ import {
   runProgressiveWindowedSubtitleJob,
 } from "../../lib/stt/progressive-pipeline";
 import { WHISPER_BASE_Q8_REVISION } from "../../lib/stt/whisper-model";
+import { clearTimings, timed } from "../../lib/timing";
 import {
   type FailureStage,
   failureStageFor,
@@ -388,6 +393,33 @@ function mapKnownErrorKey(error: unknown, fallback: string): string {
   return known.includes(key) ? key : fallback;
 }
 
+const SNAPSHOT_INTERVAL_MS = 250;
+
+const ACTIVITY_LABELS: Readonly<Record<JobActivity, string>> = {
+  waiting_audio: "activityWaiting",
+  initializing: "activityStarting",
+  detecting: "detectingLanguage",
+  recognizing: "activityRecognizing",
+  downloading_translation: "activityTranslationModel",
+  translating: "activityTranslating",
+  finalizing: "activityFinishing",
+};
+
+/** One short line: what the job is doing, and how far it is. */
+function activityText(
+  activity: JobActivity,
+  snap: ProgressiveJobSnapshot | null,
+  heardMs: number | null,
+): string {
+  const label = msg(ACTIVITY_LABELS[activity]);
+  if (!snap) return label;
+  if (activity === "translating") {
+    return `${label} · ${snap.completedTranslatedCues} / ${snap.completedOriginalCues}`;
+  }
+  if (activity !== "recognizing") return label;
+  return `${heardMs === null ? label : msg("listeningToTab")} · ${formatDuration(heardMs ?? snap.completedAudioDurationMs)} / ${formatDuration(snap.totalDurationMs)}`;
+}
+
 async function executeGenerationInsideTask(
   task: ActiveRunnerTask,
   cmd: StartGenerationCommand,
@@ -402,8 +434,10 @@ async function executeGenerationInsideTask(
   const attempt = new AbortController();
   const endAttempt = () => attempt.abort();
   controller.signal.addEventListener("abort", endAttempt, { once: true });
+  let snapTimer: number | undefined;
 
   const finishCleanup = () => {
+    window.clearTimeout(snapTimer);
     windowedSource?.releaseAll();
     windowedSource = null;
     if (activeTasks.get(cmd.tabId)?.jobId === cmd.jobId) {
@@ -482,30 +516,36 @@ async function executeGenerationInsideTask(
         status: "downloading_stt",
         progressText: msg("aiState_downloading"),
       });
-      const downloaded = await engine.downloadModel({
-        signal: controller.signal,
-        onStateChange: (nextCap) => {
-          if (!isCurrent()) return;
-          if (nextCap.state === "downloading") {
-            const downloadPercent = Math.max(
-              0,
-              Math.min(100, Math.round((nextCap.progress ?? 0) * 100)),
-            );
-            const progressText = `${msg("aiState_downloading")} · ${downloadPercent}%`;
-            task.statusText = progressText;
-            renderRunnerUi();
-            sendUpdate({
-              tabId: cmd.tabId,
-              tabRevision: cmd.tabRevision,
-              jobId: cmd.jobId,
-              playerId: cmd.playerId,
-              status: "downloading_stt",
-              progressText,
-              downloadPercent,
-            });
-          }
-        },
-      });
+      const { downloadModel } = engine;
+      const downloaded = await timed("model-download", () =>
+        downloadModel({
+          signal: controller.signal,
+          onStateChange: (nextCap) => {
+            if (!isCurrent()) return;
+            if (nextCap.state === "downloading") {
+              const downloadPercent = Math.max(
+                0,
+                Math.min(100, Math.round((nextCap.progress ?? 0) * 100)),
+              );
+              const toMb = (bytes: number) => Math.round(bytes / (1024 * 1024));
+              const progressText = nextCap.modelSizeBytes
+                ? `${msg("aiState_downloading")} · ${toMb(nextCap.modelSizeBytes * (nextCap.progress ?? 0))} / ${toMb(nextCap.modelSizeBytes)} MB`
+                : `${msg("aiState_downloading")} · ${downloadPercent}%`;
+              task.statusText = progressText;
+              renderRunnerUi();
+              sendUpdate({
+                tabId: cmd.tabId,
+                tabRevision: cmd.tabRevision,
+                jobId: cmd.jobId,
+                playerId: cmd.playerId,
+                status: "downloading_stt",
+                progressText,
+                downloadPercent,
+              });
+            }
+          },
+        }),
+      );
       if (!isCurrent()) return;
       if (downloaded.state !== "ready") {
         sendUpdate({
@@ -556,25 +596,28 @@ async function executeGenerationInsideTask(
     let coverEarlier: ((ranges: readonly TimeRange[]) => void) | undefined;
     if (cmd.resource.kind === "tab-audio") {
       if (!cmd.playerId) throw new Error("audioUnavailable");
-      const opened = await openTabAudioSource({
-        tabId: cmd.tabId,
-        frameId: cmd.frameId ?? 0,
-        playerId: cmd.playerId,
-        jobId: cmd.jobId,
-        name: cmd.resource.name,
-        ...(cmd.resource.pageOrigin
-          ? { pageOrigin: cmd.resource.pageOrigin }
-          : {}),
-        signal: attempt.signal,
-        onState: (state) => {
-          heardState = state;
-          reportListening?.();
-        },
-        onLongerMedia: () => {
-          restartForLongerMedia = true;
-          endAttempt();
-        },
-      });
+      const playerId = cmd.playerId;
+      const opened = await timed("open-media", () =>
+        openTabAudioSource({
+          tabId: cmd.tabId,
+          frameId: cmd.frameId ?? 0,
+          playerId,
+          jobId: cmd.jobId,
+          name: cmd.resource.name,
+          ...(cmd.resource.pageOrigin
+            ? { pageOrigin: cmd.resource.pageOrigin }
+            : {}),
+          signal: attempt.signal,
+          onState: (state) => {
+            heardState = state;
+            reportListening?.();
+          },
+          onLongerMedia: () => {
+            restartForLongerMedia = true;
+            endAttempt();
+          },
+        }),
+      );
       windowedSource = opened.source;
       coverEarlier = opened.source.cover;
       fingerprint = opened.fingerprint;
@@ -582,19 +625,21 @@ async function executeGenerationInsideTask(
       cmd.resource.kind === "hls-manifest" ||
       cmd.resource.kind === "dash-manifest"
     ) {
-      const opened = await loadSegmentedVodWindowedSource(
-        cmd.resource.url,
-        cmd.resource.kind,
-        baseAudioMeta,
-        { signal: controller.signal, authorizeUrl: hasHostAccess },
+      const kind = cmd.resource.kind;
+      const opened = await timed("open-media", () =>
+        loadSegmentedVodWindowedSource(cmd.resource.url, kind, baseAudioMeta, {
+          signal: controller.signal,
+          authorizeUrl: hasHostAccess,
+        }),
       );
       windowedSource = opened.source;
       fingerprint = opened.fingerprint;
     } else {
-      const opened = await openRecordedMediaSource(
-        cmd.resource.url,
-        baseAudioMeta,
-        { signal: controller.signal, authorizeUrl: hasHostAccess },
+      const opened = await timed("open-media", () =>
+        openRecordedMediaSource(cmd.resource.url, baseAudioMeta, {
+          signal: controller.signal,
+          authorizeUrl: hasHostAccess,
+        }),
       );
       windowedSource = opened.source;
       fingerprint = opened.fingerprint;
@@ -791,63 +836,70 @@ async function executeGenerationInsideTask(
           }
         : {};
     let lastSnapSentAt = 0;
+    let lastSnap: ProgressiveJobSnapshot | null = null;
     let lastReportedTrStage: ProgressiveJobSnapshot["translationStage"] | "" =
       "";
-    if (live) {
-      reportListening = () => {
-        if (!isCurrent()) return;
-        sendUpdate({
-          tabId: cmd.tabId,
-          tabRevision: cmd.tabRevision,
-          jobId: cmd.jobId,
-          playerId: cmd.playerId,
-          status: "generating",
-          progressText: lastSnapSentAt
-            ? task.statusText
-            : `${msg("listeningToTab")} · ${formatDuration(live.coveredMs())} / ${formatDuration(sourceMeta.durationMs)}`,
-          completedDurationMs: live.coveredMs(),
-          totalDurationMs: sourceMeta.durationMs,
-          ...(lastReportedTrStage
-            ? { translationStage: lastReportedTrStage }
-            : {}),
-          ...noticeFor(),
-        });
+    let shownPercent = 0;
+    const progress = () => {
+      const { activity, percent } = describeGeneration(
+        lastSnap,
+        live ? heardState : null,
+      );
+      // New cues raise the amount to translate; the bar must not run back.
+      if (percent !== null) shownPercent = Math.max(shownPercent, percent);
+      task.statusText = activityText(
+        activity,
+        lastSnap,
+        live ? live.coveredMs() : null,
+      );
+      renderRunnerUi();
+      return {
+        progressText: task.statusText,
+        percent: percent === null ? null : shownPercent,
+        ...noticeFor(),
       };
-      reportListening();
-    }
+    };
+    const reportProgress = () => {
+      if (!isCurrent()) return;
+      sendUpdate({
+        tabId: cmd.tabId,
+        tabRevision: cmd.tabRevision,
+        jobId: cmd.jobId,
+        playerId: cmd.playerId,
+        status: "generating",
+        ...progress(),
+        ...(lastReportedTrStage
+          ? { translationStage: lastReportedTrStage }
+          : {}),
+      });
+    };
+    if (live) reportListening = reportProgress;
+    reportProgress();
 
     const pushProgressiveSnap = (snap: ProgressiveJobSnapshot) => {
       if (!isCurrent()) return;
+      window.clearTimeout(snapTimer);
       const nowMs = Date.now();
       const stageChanged = snap.translationStage !== lastReportedTrStage;
-      const hasFirstCue =
-        snap.completedOriginalCues === 1 || snap.completedTranslatedCues === 1;
-      const isFinalPhase =
+      const isImmediate =
+        stageChanged ||
+        snap.completedOriginalCues === 1 ||
+        snap.completedTranslatedCues === 1 ||
+        snap.recognitionDone !== (lastSnap?.recognitionDone ?? false) ||
         snap.phase === "completed" ||
         snap.phase === "cancelled" ||
         snap.phase === "failed";
-      // Throttle routine snapshots to avoid IPC/storage storms while always
-      // delivering first cues, stage transitions, and final states immediately.
-      if (
-        !isFinalPhase &&
-        !stageChanged &&
-        !hasFirstCue &&
-        nowMs - lastSnapSentAt < 250
-      ) {
+      // Throttle routine snapshots to avoid IPC/storage storms. The newest one
+      // is delayed, never dropped: it may be the last.
+      const waitMs = lastSnapSentAt + SNAPSHOT_INTERVAL_MS - nowMs;
+      if (!isImmediate && waitMs > 0) {
+        snapTimer = window.setTimeout(() => pushProgressiveSnap(snap), waitMs);
         return;
       }
       lastSnapSentAt = nowMs;
+      lastSnap = snap;
       lastReportedTrStage = snap.translationStage;
       if (stageChanged) offerTranslationDownload(snap);
-
-      const genText = `${msg(live ? "listeningToTab" : "generatingSubtitles")} · ${formatDuration(snap.completedAudioDurationMs)} / ${formatDuration(snap.totalDurationMs)}`;
-      const progressText =
-        snap.mode === "generate-and-translate" &&
-        snap.completedTranslatedCues > 0
-          ? `${genText} · ${snap.completedTranslatedCues}/${snap.completedOriginalCues}`
-          : genText;
-      task.statusText = progressText;
-      renderRunnerUi();
       const trErrorKey =
         snap.translationStage === "unsupported"
           ? "translationUnsupportedBrowser"
@@ -860,8 +912,7 @@ async function executeGenerationInsideTask(
         jobId: cmd.jobId,
         playerId: cmd.playerId,
         status: "generating",
-        ...noticeFor(),
-        progressText,
+        ...progress(),
         generatedThroughMs: snap.generatedThroughMs,
         translatedThroughMs: snap.translatedThroughMs,
         completedDurationMs: snap.completedAudioDurationMs,
@@ -1105,6 +1156,7 @@ async function executeGenerationInsideTask(
 }
 
 async function runGenerationTask(cmd: StartGenerationCommand) {
+  clearTimings();
   cancelOtherHeavyTasks(cmd.tabId);
   cancelTask(cmd.tabId);
   const controller = new AbortController();

@@ -24,6 +24,14 @@ const SILENCE_RMS = 0.004;
 const QUIET_FRAME_MS = 200;
 /** Another length this different means an advert or another video is showing. */
 const SAME_MEDIA_TOLERANCE_MS = 1_500;
+/** The last captured blocks arrive shortly after the player has ended. */
+const END_SETTLE_MS = 500;
+/** Some players stop just short of the end without reporting it. */
+const NEAR_END_MS = 500;
+/** A playing page checks in every second; longer silence means it is gone. */
+const LOST_PLAYER_MS = 10_000;
+/** Longest advert to sit through before assuming another video took over. */
+const MAX_OTHER_MEDIA_MS = 5 * 60_000;
 
 interface Run {
   startMs: number;
@@ -32,7 +40,7 @@ interface Run {
   length: number;
 }
 
-export type LiveAudioState = "listening" | "waiting" | "muted";
+export type LiveAudioState = "listening" | "waiting" | "muted" | "ended";
 
 export interface LiveWindowSource extends WindowedAudioSource {
   readonly live: NonNullable<WindowedAudioSource["live"]>;
@@ -41,7 +49,14 @@ export interface LiveWindowSource extends WindowedAudioSource {
   pushBlock(samples: Float32Array, at: number): void;
   /** Skips media time that an earlier run already recognized. */
   cover(ranges: readonly TimeRange[]): void;
-  /** No more audio will come; what is left is still handed out. */
+  /** Whether (nearly) all of this media was heard, recognized or not. */
+  heardToEnd(): boolean;
+  /** Finishes once the media has no more sound to give. Call it regularly. */
+  finishIfOver(now: number): void;
+  /**
+   * No more audio will come. Capture is released at once; what was already
+   * heard is still handed out.
+   */
   finish(): void;
 }
 
@@ -114,6 +129,9 @@ export function createLiveWindowSource(
   let finished = false;
   let state: LiveAudioState = "waiting";
   let probes = 0;
+  /** Playback reached a part that was heard before, as a looping video does. */
+  let replaying = false;
+  let otherMediaSince: number | null = null;
   let wake: (() => void) | null = null;
 
   const notify = () => {
@@ -127,8 +145,27 @@ export function createLiveWindowSource(
     });
   options.signal?.addEventListener("abort", notify, { once: true });
 
-  const isCovered = (ms: number) =>
-    covered.some(([start, end]) => ms >= start && ms < end);
+  const spanOf = (item: Run): TimeRange => [
+    item.startMs,
+    item.startMs + toMs(item.length) * item.rate,
+  ];
+  /** Heard before: recognized, or still waiting to be. */
+  const isHeard = (ms: number) =>
+    [...covered, ...closed.map(spanOf)].some(
+      ([start, end]) => ms >= start && ms < end,
+    ) ||
+    (run !== null && ms >= run.startMs && ms < spanOf(run)[1] - JUMP_MS);
+
+  /** Players report a pause just before, or instead of, the end. */
+  const isAtEnd = (anchor: PlaybackAnchor) =>
+    isThisMedia(anchor) &&
+    !anchor.playing &&
+    (anchor.ended || meta.durationMs - anchor.timeMs <= NEAR_END_MS);
+
+  const isWhole = (ranges: readonly TimeRange[]) =>
+    meta.durationMs -
+      ranges.reduce((sum, [start, end]) => sum + end - start, 0) <=
+    Math.max(3_000, meta.durationMs * 0.02);
 
   const closeRun = () => {
     if (run && toMs(run.length) >= MIN_LEFTOVER_MS) closed.push(run);
@@ -187,13 +224,16 @@ export function createLiveWindowSource(
         anchor && anchor.at <= block.at
           ? anchor.timeMs + (block.at - anchor.at) * anchor.rate
           : null;
+      if (anchor?.playing && startMs !== null && isThisMedia(anchor)) {
+        replaying = isHeard(startMs);
+      }
       if (
         !anchor ||
         startMs === null ||
         !anchor.playing ||
         anchor.volume === 0 ||
         !isThisMedia(anchor) ||
-        isCovered(startMs) ||
+        replaying ||
         pendingMs() > MAX_PENDING_MS
       ) {
         closeRun();
@@ -282,11 +322,36 @@ export function createLiveWindowSource(
       },
       coveredMs: () =>
         covered.reduce((sum, [start, end]) => sum + end - start, 0),
-      isComplete: () =>
-        meta.durationMs - source.live.coveredMs() <=
-        Math.max(3_000, meta.durationMs * 0.02),
+      isComplete: () => isWhole(covered),
+    },
+    heardToEnd: () =>
+      isWhole(
+        completedWindowRanges(
+          [],
+          [],
+          [...covered, ...[...closed, ...(run ? [run] : [])].map(spanOf)],
+        ),
+      ),
+    finishIfOver(now) {
+      const last = anchors.at(-1);
+      if (finished || !last) return;
+      const idleMs = now - last.at;
+      const over = !isThisMedia(last)
+        ? source.heardToEnd() ||
+          now - (otherMediaSince ?? now) >
+            (last.durationMs === null ? LOST_PLAYER_MS : MAX_OTHER_MEDIA_MS)
+        : last.ended
+          ? idleMs >= END_SETTLE_MS
+          : last.playing
+            ? idleMs >= LOST_PLAYER_MS
+            : isAtEnd(last) && idleMs >= 2 * END_SETTLE_MS;
+      if (over) source.finish();
     },
     setAnchor(anchor) {
+      if (finished) return;
+      otherMediaSince = isThisMedia(anchor)
+        ? null
+        : (otherMediaSince ?? anchor.at);
       anchors.push(anchor);
       if (anchors.length > 500) anchors = anchors.slice(-250);
       const next =
@@ -295,22 +360,29 @@ export function createLiveWindowSource(
           : anchor.playing && isThisMedia(anchor)
             ? "listening"
             : "waiting";
-      if (next !== state) {
+      if (next !== state && !(next === "waiting" && isAtEnd(anchor))) {
         state = next;
         options.onState?.(next);
       }
     },
     pushBlock(samples, at) {
+      if (finished) return;
       blocks.push({ samples, at });
       drain(at - SETTLE_MS);
+      // A looping video never ends; once all of it was heard, the job does,
+      // even if language detection is still waiting for more sound.
+      if (replaying && !run && source.heardToEnd()) source.finish();
     },
     cover(ranges) {
       covered = completedWindowRanges([], [], [...covered, ...ranges]);
     },
     finish() {
+      if (finished) return;
       drain(Number.POSITIVE_INFINITY);
       closeRun();
       finished = true;
+      options.onRelease?.();
+      options.onState?.("ended");
       notify();
     },
     async decodeWindow(index) {

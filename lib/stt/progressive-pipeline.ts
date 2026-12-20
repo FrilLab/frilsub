@@ -38,6 +38,7 @@ import {
   createUntimedSubtitleTrack,
   type DerivedTimedCueInput,
 } from "../subtitles/serializer";
+import { timed } from "../timing";
 import { getDefaultLocalSttEngine } from "./engine";
 import {
   isAutoSpeechLanguage,
@@ -115,6 +116,8 @@ export interface ProgressiveJobSnapshot {
   readonly timeToFirstOriginalMs: number | null;
   readonly timeToFirstTranslatedMs: number | null;
   readonly isPartial: boolean;
+  /** All audio was recognized; only translation may still be running. */
+  readonly recognitionDone: boolean;
 }
 
 /** Changes translation for a running job without repeating speech recognition. */
@@ -170,6 +173,8 @@ export interface ProgressiveSubtitleJobOptions {
   readonly onSnapshot?: (snapshot: ProgressiveJobSnapshot) => void;
   readonly now?: () => number;
   readonly deviceMemoryGb?: number;
+  /** Longest wait for one translated cue. Defaults to 10s. */
+  readonly translationTimeoutMs?: number;
 }
 
 export type ProgressiveSubtitleJobResult =
@@ -271,6 +276,54 @@ export function selectProgressiveStrategy(params: {
 const BACKLOG_BATCH_SIZE = 6;
 /** Stops a job whose media has become unreachable, keeping finished cues. */
 const MAX_CONSECUTIVE_READ_FAILURES = 3;
+/** One cue takes well under a second, so this means the translator hangs. */
+const TRANSLATION_TIMEOUT_MS = 10_000;
+const MAX_CONSECUTIVE_TRANSLATION_TIMEOUTS = 2;
+/** Preparing a translator may download a model; this long without news is a hang. */
+const TRANSLATOR_STALL_MS = 120_000;
+
+class StalledError extends Error {}
+
+/** Time `work` gets to stop by itself once it is cancelled. */
+const CANCEL_GRACE_MS = 500;
+
+/** Runs `work` until it settles or goes `limitMs` without calling `alive`. */
+async function withStallLimit<T>(
+  limitMs: number,
+  parent: AbortSignal | undefined,
+  work: (signal: AbortSignal, alive: () => void) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let abort = () => controller.abort(parent?.reason);
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      abort = () => {
+        controller.abort(parent?.reason);
+        clearTimeout(timer);
+        timer = setTimeout(
+          () => reject(new DOMException("Cancelled", "AbortError")),
+          CANCEL_GRACE_MS,
+        );
+      };
+      parent?.addEventListener("abort", abort, { once: true });
+      const alive = () => {
+        if (controller.signal.aborted) return;
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          reject(new StalledError("translation_stalled"));
+          controller.abort();
+        }, limitMs);
+      };
+      if (parent?.aborted) abort();
+      else alive();
+      work(controller.signal, alive).then(resolve, reject);
+    });
+  } finally {
+    clearTimeout(timer);
+    parent?.removeEventListener("abort", abort);
+  }
+}
 
 function isUnderHeapPressure(): boolean {
   const perf = globalThis.performance as Performance & {
@@ -462,13 +515,15 @@ export async function runProgressiveSubtitleJob(
     };
   }
 
-  const prepared = await engine.prepare({
-    language: requestedLanguage,
-    ...(options.signal ? { signal: options.signal } : {}),
-    ...(options.onSttStateChange
-      ? { onStateChange: options.onSttStateChange }
-      : {}),
-  });
+  const prepared = await timed("model-init", () =>
+    engine.prepare({
+      language: requestedLanguage,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.onSttStateChange
+        ? { onStateChange: options.onSttStateChange }
+        : {}),
+    }),
+  );
 
   if (!prepared.ok) {
     zeroChunkBuffers(chunks);
@@ -572,6 +627,7 @@ export async function runProgressiveSubtitleJob(
   let timeToFirstTranslatedMs: number | null =
     translatedById.size > 0 ? 0 : null;
   let cancelled = false;
+  let sttDone = false;
   let mediaErrorCode: string | undefined;
 
   const trackId = `generated:${audio.id}:${Date.now()}`;
@@ -840,6 +896,7 @@ export async function runProgressiveSubtitleJob(
       timeToFirstOriginalMs,
       timeToFirstTranslatedMs,
       isPartial,
+      recognitionDone: sttDone,
     };
   };
 
@@ -849,7 +906,6 @@ export async function runProgressiveSubtitleJob(
 
   // Bounded producer-consumer translation queue
   const translationQueue: FinalizedUnit[][] = [];
-  let sttDone = false;
   let wakeConsumer: (() => void) | null = null;
   let wakeProducer: (() => void) | null = null;
 
@@ -866,6 +922,9 @@ export async function runProgressiveSubtitleJob(
 
   // Bumped when the target language changes so late results are discarded.
   let translationEpoch = 0;
+  let translationTimeouts = 0;
+  /** The translator stopped answering; the remaining cues count as failed. */
+  let translationStalled = false;
   const translateUnitBatch = async (batch: readonly FinalizedUnit[]) => {
     const translator = routeTranslator;
     if (!translator || batch.length === 0) return;
@@ -876,10 +935,18 @@ export async function runProgressiveSubtitleJob(
         cancelled = true;
         return;
       }
+      if (translationStalled) break;
       if (translatedById.has(unit.id)) continue;
       try {
-        const res = await translator.translateText(unit.text, signal);
+        const res = await timed("translate-cue", () =>
+          withStallLimit(
+            options.translationTimeoutMs ?? TRANSLATION_TIMEOUT_MS,
+            signal,
+            (cueSignal) => translator.translateText(unit.text, cueSignal),
+          ),
+        );
         if (epoch !== translationEpoch) return;
+        translationTimeouts = 0;
         translatedById.set(unit.id, res.text);
         pendingTranslatedDeltas.push({
           id: unit.id,
@@ -916,6 +983,13 @@ export async function runProgressiveSubtitleJob(
         if (!failedTranslationCueIds.includes(unit.id)) {
           failedTranslationCueIds.push(unit.id);
         }
+        if (error instanceof StalledError) {
+          translationTimeouts += 1;
+          if (translationTimeouts >= MAX_CONSECUTIVE_TRANSLATION_TIMEOUTS) {
+            translationStalled = true;
+            translationErrorCode = "translation_stalled";
+          }
+        }
         // Safe sequential fallback on repeated/pressure errors.
         if (strategyUsed === "pipelined" && isUnderHeapPressure()) {
           strategyUsed = "sequential";
@@ -945,6 +1019,8 @@ export async function runProgressiveSubtitleJob(
           wakeConsumer = resolve;
         });
       }
+      // A later change of language can start it again.
+      consumerPromise = null;
     })();
   };
 
@@ -1025,17 +1101,34 @@ export async function runProgressiveSubtitleJob(
             if (plan.requiresDownload) {
               translationStage = "downloading";
             }
-            const prepTr = await prepareRouteTranslator(plan, {
-              ...(options.signal ? { signal: options.signal } : {}),
-              ...(options.scope ? { scope: options.scope } : {}),
-              ...(allowDownload !== undefined ? { allowDownload } : {}),
-              onStateChange: (st) => {
-                if (st.state === "downloading") {
-                  translationStage = "downloading";
+            const prepTr = await withStallLimit(
+              TRANSLATOR_STALL_MS,
+              options.signal,
+              async (signal, alive) => {
+                const prepared = await prepareRouteTranslator(plan, {
+                  signal,
+                  ...(options.scope ? { scope: options.scope } : {}),
+                  ...(allowDownload !== undefined ? { allowDownload } : {}),
+                  onStateChange: (st) => {
+                    alive();
+                    if (epoch !== translationEpoch) return;
+                    if (
+                      st.state === "downloading" &&
+                      translationStage !== "downloading"
+                    ) {
+                      translationStage = "downloading";
+                      emitSnapshot("processing");
+                    }
+                    options.onTranslationStateChange?.(st);
+                  },
+                });
+                // Nobody waits for a translator that arrives after the limit.
+                if (signal.aborted && prepared.ok) {
+                  prepared.translator.destroy();
                 }
-                options.onTranslationStateChange?.(st);
+                return prepared;
               },
-            });
+            );
             if (epoch !== translationEpoch) {
               // A newer target superseded this preparation.
               if (prepTr.ok) prepTr.translator.destroy();
@@ -1090,6 +1183,8 @@ export async function runProgressiveSubtitleJob(
       translatedThroughMs = 0;
       pendingTranslationPlan = undefined;
       translationErrorCode = undefined;
+      translationTimeouts = 0;
+      translationStalled = false;
       targetChosenByUser = true;
       if (targetLanguage === null) {
         translationEnabled = false;
@@ -1207,12 +1302,15 @@ export async function runProgressiveSubtitleJob(
       }
 
       const probe = windowedSource
-        ? await windowedSource.readProbeSamples(
-            30,
-            Math.max(
-              0,
-              (options.getPriorityStartMs?.() ?? options.priorityStartMs ?? 0) -
-                windowedSource.meta.timelineOffsetMs,
+        ? await timed("probe-audio", () =>
+            windowedSource.readProbeSamples(
+              30,
+              Math.max(
+                0,
+                (options.getPriorityStartMs?.() ??
+                  options.priorityStartMs ??
+                  0) - windowedSource.meta.timelineOffsetMs,
+              ),
             ),
           )
         : buildProbeSamples(nonSilentChunks, audio.sampleRate);
@@ -1312,7 +1410,13 @@ export async function runProgressiveSubtitleJob(
     }
 
     translationPrepared = true;
-    await prepareTranslation(options.allowTranslationDownload);
+    // A translator that cannot start must not cost the user the original cues.
+    await timed("translator-init", () =>
+      prepareTranslation(options.allowTranslationDownload),
+    ).catch(() => {
+      translationEnabled = false;
+      translationStage = "failed";
+    });
 
     emitSnapshot("processing");
 
@@ -1419,7 +1523,9 @@ export async function runProgressiveSubtitleJob(
 
       if (windowedSource) {
         try {
-          decodedWin = await windowedSource.decodeWindow(i);
+          decodedWin = await timed("decode-window", () =>
+            windowedSource.decodeWindow(i),
+          );
           consecutiveReadFailures = 0;
         } catch (error) {
           if (options.signal?.aborted) {
@@ -1674,11 +1780,29 @@ export async function runProgressiveSubtitleJob(
       }
     }
 
-    if (pendingRetarget) await pendingRetarget;
     sttDone = true;
-    notifyConsumer();
-    if (consumerPromise) {
-      await consumerPromise;
+    if (!cancelled) emitSnapshot("processing");
+    // The language may change again while the last translations finish.
+    while (!cancelled) {
+      const preparing: Promise<void> | null = pendingRetarget;
+      if (preparing) await preparing;
+      if (preparing !== pendingRetarget) continue;
+      notifyConsumer();
+      const translating: Promise<void> | null = consumerPromise;
+      if (translating) await translating;
+      if (preparing === pendingRetarget && translating === consumerPromise) {
+        break;
+      }
+    }
+    if (translationStalled) {
+      for (const unit of finalizedUnits) {
+        if (
+          !translatedById.has(unit.id) &&
+          !failedTranslationCueIds.includes(unit.id)
+        ) {
+          failedTranslationCueIds.push(unit.id);
+        }
+      }
     }
   } finally {
     sttDone = true;

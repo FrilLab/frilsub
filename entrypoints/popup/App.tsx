@@ -84,7 +84,7 @@ import {
   resolveTabMediaCapability,
 } from "../../lib/video/media-capability";
 import {
-  getFloatingPanelStatus,
+  findFloatingPanel,
   isGeneratedSubtitleTrack,
   openOrUpdateFloatingPanel,
   type PanelEmptyHintKind,
@@ -741,10 +741,7 @@ export default function App() {
         const selectedPlayer = reconciledPanel.players.find(
           (player) => player.id === reconciledPanel?.selectedPlayerId,
         );
-        const live = await getFloatingPanelStatus(
-          id,
-          selectedPlayer?.frameId ?? 0,
-        );
+        const live = await findFloatingPanel(id, selectedPlayer?.frameId ?? 0);
         if (
           requestId !== refreshRequestId.current ||
           revision !== accessRevision.current
@@ -1118,7 +1115,8 @@ export default function App() {
     setPanelPending(true);
     try {
       if (panelOpen) {
-        await stopVideoOverlay(tabId, selectedPlayer?.frameId ?? 0);
+        // The page shows it, or the player's frame while fullscreen.
+        await stopVideoOverlay(tabId);
         const res = (await chrome.runtime.sendMessage({
           type: "SET_PANEL_VISIBILITY",
           tabId,

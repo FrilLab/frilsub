@@ -1,4 +1,4 @@
-import type { SubtitleTrack } from "../../types/subtitle";
+import type { PanelClock, SubtitleTrack } from "../../types/subtitle";
 import { hasHostAccess, webOrigin } from "../permissions";
 import { normalizeSubtitlePresentationText } from "../subtitles/parser";
 import type {
@@ -64,8 +64,14 @@ export interface FloatingPanelLabels {
 
 export interface FloatingPanelPayload {
   readonly origin: string;
+  /** Frame of the chosen player. */
   readonly frameId: number;
   readonly frameOrigin: string;
+  /**
+   * Frame that shows the panel: the page itself, so that the panel can be
+   * moved anywhere, or the player's frame while that player is fullscreen.
+   */
+  readonly hostFrameId: number;
   readonly tabRevision: number;
   readonly panelClosedEpoch: number;
   readonly playerId: string | null;
@@ -279,6 +285,123 @@ export function clampPanelCoordinates(params: {
   };
 }
 
+/**
+ * Sends the clock of one player in this frame to the panel shown on the page
+ * itself, which cannot see the player. Serialized by Chrome, so it must stay
+ * self-contained. `null` stops it. It sends neither addresses nor subtitles,
+ * and stops by itself once nobody needs the clock.
+ */
+export function reportPanelClockInDocument(playerId: string | null): boolean {
+  const scope = globalThis as typeof globalThis & {
+    __frilsubPlayers?: {
+      elements: Map<string, WeakRef<HTMLMediaElement>>;
+    };
+    __frilsubPanelClock?: {
+      playerId: string;
+      media: HTMLMediaElement;
+      stop: () => void;
+      send: (event: string) => void;
+    };
+  };
+  const media = playerId
+    ? scope.__frilsubPlayers?.elements.get(playerId)?.deref()
+    : undefined;
+  const earlier = scope.__frilsubPanelClock;
+  if (earlier && earlier.playerId === playerId && earlier.media === media) {
+    // A new panel asks: it needs to know where the player is now.
+    earlier.send("check");
+    return true;
+  }
+  earlier?.stop();
+  if (!playerId) return true;
+  if (!media) return false;
+
+  const events = [
+    "timeupdate",
+    "seeking",
+    "seeked",
+    "play",
+    "playing",
+    "pause",
+    "waiting",
+    "ratechange",
+    "durationchange",
+    "loadedmetadata",
+    "loadeddata",
+    "loadstart",
+    "emptied",
+    "ended",
+  ];
+  let stopped = false;
+  // Tells a new source from the old one without revealing its address.
+  let lastSource = media.currentSrc;
+  let source = lastSource ? 1 : 0;
+  let connected = media.isConnected;
+  const send = (event: string) => {
+    if (stopped) return;
+    const current = media.currentSrc;
+    if (current && current !== lastSource) {
+      lastSource = current;
+      source += 1;
+    }
+    const duration = media.duration;
+    void chrome.runtime
+      .sendMessage({
+        type: "PANEL_CLOCK",
+        playerId,
+        event,
+        clock: {
+          timeMs: Math.max(0, media.currentTime * 1000) || 0,
+          durationMs:
+            Number.isFinite(duration) && duration > 0 ? duration * 1000 : null,
+          live: duration === Number.POSITIVE_INFINITY,
+          paused: media.paused,
+          ended: media.ended,
+          advancing:
+            !media.paused &&
+            !media.ended &&
+            !media.seeking &&
+            media.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA,
+          rate: Math.min(16, Math.max(0, media.playbackRate)),
+          source: current ? source : 0,
+          connected: media.isConnected,
+        },
+      })
+      .then(
+        (reply: { ok?: boolean } | undefined) => {
+          if (reply?.ok !== true) stop();
+        },
+        () => stop(),
+      );
+  };
+  const listeners = events.map((event) => {
+    const listener = () => send(event);
+    media.addEventListener(event, listener);
+    return [event, listener] as const;
+  });
+  // Removing the player fires no media event.
+  const check = window.setInterval(() => {
+    if (media.isConnected !== connected) {
+      connected = media.isConnected;
+      send("check");
+    }
+  }, 1_000);
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    window.clearInterval(check);
+    for (const [event, listener] of listeners) {
+      media.removeEventListener(event, listener);
+    }
+    if (scope.__frilsubPanelClock?.stop === stop) {
+      delete scope.__frilsubPanelClock;
+    }
+  };
+  scope.__frilsubPanelClock = { playerId, media, stop, send };
+  send("check");
+  return true;
+}
+
 interface FloatingPanelController {
   readonly stop: (notifyUserClose?: boolean) => void;
   readonly update: (nextPayload: FloatingPanelPayload) => boolean;
@@ -306,7 +429,10 @@ interface FloatingPanelController {
 export function mountFloatingSubtitlePanel(
   initialPayload: FloatingPanelPayload,
 ): boolean {
-  if (location.origin !== initialPayload.frameOrigin) return false;
+  // The page itself shows the panel, unless the player's frame is fullscreen.
+  const hostOrigin = (next: FloatingPanelPayload) =>
+    next.hostFrameId === next.frameId ? next.frameOrigin : next.origin;
+  if (location.origin !== hostOrigin(initialPayload)) return false;
 
   const scope = globalThis as typeof globalThis & {
     __frilsubPlayers?: {
@@ -353,6 +479,73 @@ export function mountFloatingSubtitlePanel(
   let rafId: number | null = null;
   let boundVideo: HTMLMediaElement | null = null;
   let boundVideoSrc = "";
+  /** The player is in a frame, so only its clock reaches this panel. */
+  const isRemote = () => payload.hostFrameId !== payload.frameId;
+  /** Longest the clock goes on without news from the player. */
+  const MAX_REMOTE_DRIFT_MS = 1_500;
+  /** Stands in for a player in another frame, driven by its reported clock. */
+  const createRemotePlayer = (playerId: string) => {
+    const target = new EventTarget();
+    let clock: PanelClock | null = null;
+    let receivedAt = 0;
+    const source = () =>
+      clock && clock.source > 0 ? `frilsub-source:${clock.source}` : "";
+    const media = {
+      get currentTime() {
+        if (!clock) return 0;
+        const sinceMs = clock.advancing
+          ? Math.min(MAX_REMOTE_DRIFT_MS, performance.now() - receivedAt)
+          : 0;
+        return (clock.timeMs + sinceMs * clock.rate) / 1000;
+      },
+      get duration() {
+        if (!clock) return Number.NaN;
+        if (clock.live) return Number.POSITIVE_INFINITY;
+        return clock.durationMs === null ? Number.NaN : clock.durationMs / 1000;
+      },
+      get paused() {
+        return clock?.paused ?? true;
+      },
+      get ended() {
+        return clock?.ended ?? false;
+      },
+      get currentSrc() {
+        return source();
+      },
+      get src() {
+        return source();
+      },
+      get isConnected() {
+        return clock?.connected ?? true;
+      },
+      addEventListener: target.addEventListener.bind(target),
+      removeEventListener: target.removeEventListener.bind(target),
+    };
+    const element = media as unknown as HTMLMediaElement;
+    return {
+      playerId,
+      media: element,
+      /** A playing player reports several times a second. */
+      isQuiet: () => !clock || performance.now() - receivedAt > 5_000,
+      receive(event: string, next: PanelClock) {
+        const first = clock === null;
+        const wasConnected = clock?.connected ?? true;
+        clock = next;
+        receivedAt = performance.now();
+        // Its source is known only now; that is no replacement.
+        if (first && boundVideo === element && !boundVideoSrc) {
+          boundVideoSrc = source();
+        }
+        target.dispatchEvent(
+          new Event(event === "check" ? "timeupdate" : event),
+        );
+        if (wasConnected && !next.connected) checkVideoIsThere();
+      },
+    };
+  };
+  let remote: ReturnType<typeof createRemotePlayer> | null = null;
+  /** The player's frame is fullscreen and shows the panel meanwhile. */
+  let handedOver = false;
   let nativeTrackActive = false;
   let nativeTrack: TextTrack | null = null;
   const nativeCueMap = new Map<string, VTTCue>();
@@ -1058,7 +1251,13 @@ export function mountFloatingSubtitlePanel(
 
   const getMountContainer = (): Element => {
     const fsEl = document.fullscreenElement;
-    if (fsEl && fsEl !== boundVideo && fsEl instanceof HTMLElement) {
+    // Nothing appended to a frame's element is shown.
+    if (
+      fsEl &&
+      fsEl !== boundVideo &&
+      fsEl instanceof HTMLElement &&
+      !(fsEl instanceof HTMLIFrameElement)
+    ) {
       return fsEl;
     }
     return document.documentElement;
@@ -1408,6 +1607,23 @@ export function mountFloatingSubtitlePanel(
 
   const syncFullscreenPresentation = () => {
     const fsEl = document.fullscreenElement;
+    if (isRemote()) {
+      // A fullscreen frame covers the page, so its own panel takes over.
+      const frameFullscreen = fsEl instanceof HTMLIFrameElement;
+      if (frameFullscreen !== handedOver) {
+        handedOver = frameFullscreen;
+        void chrome.runtime
+          .sendMessage({
+            type: "PANEL_PLAYER_FULLSCREEN",
+            active: frameFullscreen,
+          })
+          .catch(() => undefined);
+      }
+      if (frameFullscreen) {
+        panel.classList.add("hidden");
+        return;
+      }
+    }
     const webkitFs = Boolean(
       boundVideo &&
         (
@@ -1739,6 +1955,14 @@ export function mountFloatingSubtitlePanel(
   const resolveVideoElement = (
     targetPlayerId: string | null,
   ): HTMLMediaElement | null => {
+    if (isRemote()) {
+      if (!targetPlayerId) return null;
+      if (remote?.playerId !== targetPlayerId) {
+        remote = createRemotePlayer(targetPlayerId);
+      }
+      return remote.media;
+    }
+    remote = null;
     if (targetPlayerId) {
       return (
         scope.__frilsubPlayers?.elements.get(targetPlayerId)?.deref() ?? null
@@ -1785,6 +2009,15 @@ export function mountFloatingSubtitlePanel(
       syncFullscreenPresentation,
     );
     if (!boundVideo.paused && !boundVideo.ended) ensureRaf();
+    watchRemotePlayer();
+  };
+
+  /** Asks for the clock of a player in a frame; again if it went quiet. */
+  const watchRemotePlayer = () => {
+    if (!remote || boundVideo !== remote.media) return;
+    void chrome.runtime
+      .sendMessage({ type: "PANEL_WATCH_PLAYER", playerId: remote.playerId })
+      .catch(() => undefined);
   };
 
   const populateSelect = (
@@ -2177,14 +2410,22 @@ export function mountFloatingSubtitlePanel(
   const onPageHide = () => stop(false);
 
   const update = (nextPayload: FloatingPanelPayload): boolean => {
-    if (destroyed || location.origin !== nextPayload.frameOrigin) return false;
+    if (
+      destroyed ||
+      location.origin !== hostOrigin(nextPayload) ||
+      nextPayload.hostFrameId !== payload.hostFrameId
+    ) {
+      return false;
+    }
     if (nextPayload.panelClosedEpoch < payload.panelClosedEpoch) {
       return false;
     }
     payload = nextPayload;
     inlineNotice = null;
     recomputeMaxCueDurations();
+    const bound = boundVideo;
     bindVideo(payload.playerId);
+    if (bound === boundVideo && remote?.isQuiet()) watchRemotePlayer();
     syncControls();
     renderSubtitle();
     if (nativeTrackActive) syncNativeTrack();
@@ -2212,6 +2453,25 @@ export function mountFloatingSubtitlePanel(
       sendResponse({ ok: true });
     } else if (typed.type === "UPDATE_FRILSUB_PANEL" && typed.payload) {
       sendResponse({ ok: update(typed.payload) });
+    } else if (typed.type === "FRILSUB_PANEL_CLOCK") {
+      const report = msg as {
+        playerId?: unknown;
+        event?: unknown;
+        clock?: PanelClock;
+      };
+      const current = remote;
+      const ok = Boolean(
+        !destroyed &&
+          current &&
+          boundVideo === current.media &&
+          report.playerId === current.playerId &&
+          typeof report.event === "string" &&
+          report.clock,
+      );
+      if (ok && current && report.clock) {
+        current.receive(report.event as string, report.clock);
+      }
+      sendResponse({ ok });
     } else if (
       typed.type === "GET_FRILSUB_OVERLAY" ||
       typed.type === "GET_FRILSUB_PANEL"
@@ -2297,24 +2557,30 @@ export async function openOrUpdateFloatingPanel(
     !Number.isSafeInteger(frameId) ||
     frameId < 0 ||
     (frameId === 0 && frameOrigin !== payload.origin) ||
-    (frameOrigin !== payload.origin && !(await hasHostAccess(frameOrigin)))
+    (frameOrigin !== payload.origin && !(await hasHostAccess(frameOrigin))) ||
+    (payload.hostFrameId !== 0 && payload.hostFrameId !== frameId)
   ) {
     throw new Error("permissionDenied");
   }
+  const hostFrameId = payload.hostFrameId;
   const updated = (await chrome.tabs
-    .sendMessage(tabId, { type: "UPDATE_FRILSUB_PANEL", payload }, { frameId })
+    .sendMessage(
+      tabId,
+      { type: "UPDATE_FRILSUB_PANEL", payload },
+      { frameId: hostFrameId },
+    )
     .catch(() => null)) as { ok?: boolean } | null;
   if (updated?.ok) return true;
 
   const result = await chrome.scripting.executeScript({
-    target: { tabId, frameIds: [frameId] },
+    target: { tabId, frameIds: [hostFrameId] },
     func: mountFloatingSubtitlePanel,
     args: [payload],
   });
   try {
     await assertPlayerAccess(tabId, payload.origin);
   } catch (error) {
-    await stopVideoOverlay(tabId, frameId);
+    await stopVideoOverlay(tabId, hostFrameId);
     throw error;
   }
   return result[0]?.result === true;
@@ -2328,7 +2594,7 @@ export async function pushFloatingPanelUpdate(
     .sendMessage(
       tabId,
       { type: "UPDATE_FRILSUB_PANEL", payload },
-      { frameId: payload.frameId },
+      { frameId: payload.hostFrameId },
     )
     .catch(() => null)) as { ok?: boolean } | null;
   return response?.ok === true;
@@ -2360,6 +2626,19 @@ export async function getFloatingPanelStatus(
       ? { panelClosedEpoch: response.panelClosedEpoch }
       : {}),
   };
+}
+
+/**
+ * The panel of a player in `playerFrameId`: shown by the page itself, or by
+ * that frame while it is fullscreen.
+ */
+export async function findFloatingPanel(
+  tabId: number,
+  playerFrameId: number,
+): ReturnType<typeof getFloatingPanelStatus> {
+  const onPage = await getFloatingPanelStatus(tabId, 0);
+  if (onPage.open || playerFrameId === 0) return onPage;
+  return getFloatingPanelStatus(tabId, playerFrameId);
 }
 
 export async function stopVideoOverlay(tabId: number, frameId?: number) {

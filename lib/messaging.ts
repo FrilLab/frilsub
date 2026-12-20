@@ -1,7 +1,9 @@
-import type {
-  ExtensionMessage,
-  PanelRuntimeMessage,
-  RunnerRuntimeMessage,
+import {
+  type ExtensionMessage,
+  PANEL_CLOCK_EVENTS,
+  type PanelClockMessage,
+  type PanelRuntimeMessage,
+  type RunnerRuntimeMessage,
 } from "../types/subtitle";
 import { MAX_PAGE_BLOB_READ_BYTES } from "./audio/page-blob";
 
@@ -264,6 +266,10 @@ export function isPanelRuntimeMessage(
     case "PANEL_VIDEO_REPLACED":
     case "PAGE_VIDEO_MAY_BE_BACK":
       return true;
+    case "PANEL_WATCH_PLAYER":
+      return validId(message.playerId);
+    case "PANEL_PLAYER_FULLSCREEN":
+      return typeof message.active === "boolean";
     case "PANEL_SET_POSITION": {
       const pos = message.position as Record<string, unknown> | undefined;
       return (
@@ -288,6 +294,33 @@ export function isPanelRuntimeMessage(
     default:
       return false;
   }
+}
+
+const isTime = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0;
+
+export function isPanelClockMessage(
+  value: unknown,
+): value is PanelClockMessage {
+  if (!value || typeof value !== "object") return false;
+  const message = value as Record<string, unknown>;
+  const clock = message.clock as Record<string, unknown> | null;
+  return (
+    message.type === "PANEL_CLOCK" &&
+    validId(message.playerId) &&
+    (message.event === "check" ||
+      (PANEL_CLOCK_EVENTS as readonly unknown[]).includes(message.event)) &&
+    typeof clock === "object" &&
+    clock !== null &&
+    isTime(clock.timeMs) &&
+    (clock.durationMs === null || isTime(clock.durationMs)) &&
+    isTime(clock.rate) &&
+    (clock.rate as number) <= 16 &&
+    validRevision(clock.source) &&
+    ["live", "paused", "ended", "advancing", "connected"].every(
+      (key) => typeof clock[key] === "boolean",
+    )
+  );
 }
 
 export function isRunnerRuntimeMessage(

@@ -26,7 +26,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Find the player of a page that takes its video away while it is not in focus. Opening the popup is enough for that, so such a video was never found.
 - Go on listening when such a page hides its video for up to 30 seconds, as while the popup is open, and keep the panel's subtitles.
 - Close the popup when the floating panel takes over, so that the page gets its focus back.
-- Move the floating panel along when the chosen video turns out to be in an embedded frame.
+- Let the floating panel be moved anywhere in the window when the video plays in an embedded frame. It could not leave the video's area before. In fullscreen it is shown in that frame.
 - Read a video whose address looks like a part of a stream when it is the player's own address. Only listening was offered before.
 - Keep every letter and space typed into a cue. Saving an edit used to undo what was typed meanwhile.
 - Go on showing the progress of a job after Chrome restarted the background worker. Opening the popup then used to freeze it.

@@ -26,6 +26,13 @@ export type PanelEmptyHintKind =
   | "unsupported_stream"
   | "no_subtitles";
 
+/** Something the panel can show, or make subtitles from. */
+export interface PanelSource {
+  readonly kind: "subtitle" | "generated" | "media";
+  readonly id: string;
+  readonly label: string;
+}
+
 export interface FloatingPanelLabels {
   readonly dragHandle: string;
   readonly resizeHandle: string;
@@ -48,6 +55,10 @@ export interface FloatingPanelLabels {
   readonly consentNeededInTab: string;
   readonly untimedSubtitlesHint: string;
   readonly generatingSubtitles: string;
+  readonly chooseSource: string;
+  readonly resume: string;
+  readonly openPopup: string;
+  readonly downloadSpeechModel: string;
 }
 
 export interface FloatingPanelPayload {
@@ -70,6 +81,16 @@ export interface FloatingPanelPayload {
   readonly hasTranslatedTrack: boolean;
   readonly canGenerateAudio?: boolean;
   readonly primaryActionKind?: "translate" | "generate" | "none";
+  /** The shown subtitles are unfinished and the rest can be made. */
+  readonly canResume?: boolean;
+  readonly canOpenPopup?: boolean;
+  readonly sources?: readonly PanelSource[];
+  readonly selectedSourceId?: string | null;
+  /** A model download the job waits for, and who may allow it. */
+  readonly consent?: {
+    readonly kind: "speech" | "popup";
+    readonly text: string;
+  };
   readonly emptyHintKind: PanelEmptyHintKind;
   readonly trackLabel: string;
   readonly sourceLanguage: string;
@@ -353,6 +374,9 @@ export function mountFloatingSubtitlePanel(
   let maxTranslatedDurMs = 0;
   let lastRenderedSubtitle = "\u0000";
   let lastRenderedStatus = "\u0000";
+  let statusAction: "speech" | "popup" | null = null;
+  /** The media file the user chose to make subtitles from. */
+  let chosenMediaId = "";
 
   const recomputeMaxCueDurations = () => {
     maxOriginalDurMs = 0;
@@ -735,6 +759,46 @@ export function mountFloatingSubtitlePanel(
     .resize-handle:hover {
       color: #38a3e6;
     }
+    .source-control {
+      position: relative;
+      display: none;
+      align-items: center;
+      width: 34px;
+      height: 24px;
+      padding-left: 4px;
+      border: 1px solid rgba(128, 128, 128, 0.32);
+      border-radius: 5px;
+      background: rgba(128, 128, 128, 0.08);
+    }
+    .source-control:focus-within {
+      outline: 2px solid #1186ce;
+      outline-offset: 1px;
+    }
+    .status-actions {
+      display: none;
+      gap: 6px;
+      justify-content: center;
+    }
+    .text-btn {
+      height: 26px;
+      padding: 0 10px;
+      border: 1px solid rgba(128, 128, 128, 0.4);
+      border-radius: 5px;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .text-btn.primary {
+      border-color: #0f79b8;
+      background: #0f79b8;
+      color: #fff;
+    }
+    .text-btn:focus-visible {
+      outline: 2px solid #1186ce;
+      outline-offset: 1px;
+    }
     .subtitle-status {
       margin: 0;
       font-size: 12px;
@@ -837,6 +901,20 @@ export function mountFloatingSubtitlePanel(
     return { select, shortLabel };
   };
 
+  const sourceField = document.createElement("div");
+  sourceField.className = "source-control";
+  const sourceSelect = document.createElement("select");
+  sourceSelect.className = "language-select";
+  sourceSelect.id = "frilsub-panel-source";
+  const sourceChevron = createSvg(["m6 9 6 6 6-6"], 10);
+  sourceChevron.classList.add("lang-chevron");
+  sourceField.append(
+    createSvg(["M3 5h18v14H3z", "M7 15h4", "M15 15h2", "M7 11h2", "M13 11h4"]),
+    sourceSelect,
+    sourceChevron,
+  );
+  languageControls.append(sourceField);
+
   const { select: srcSelect, shortLabel: srcShortLabel } =
     createLanguageControl("frilsub-panel-src");
   languageControls.append(createSvg(["M5 12h14", "m12 5 7 7-7 7"], 10));
@@ -861,7 +939,12 @@ export function mountFloatingSubtitlePanel(
   closeBtn.className = "icon-btn";
   closeBtn.append(createSvg(["M18 6 6 18", "m6 6 12 12"]));
 
-  actions.append(translateBtn, closeBtn);
+  const resumeBtn = document.createElement("button");
+  resumeBtn.type = "button";
+  resumeBtn.className = "icon-btn";
+  resumeBtn.append(createSvg(["M5 4v16", "m10 4 10 8-10 8z"]));
+
+  actions.append(resumeBtn, translateBtn, closeBtn);
 
   const playerField = document.createElement("div");
   playerField.className = "player-control";
@@ -891,11 +974,20 @@ export function mountFloatingSubtitlePanel(
   const statusEl = document.createElement("p");
   statusEl.className = "subtitle-status";
   statusEl.setAttribute("role", "status");
+  const statusActions = document.createElement("div");
+  statusActions.className = "status-actions";
+  const statusBtn = document.createElement("button");
+  statusBtn.type = "button";
+  statusBtn.className = "text-btn primary";
+  const statusCancelBtn = document.createElement("button");
+  statusCancelBtn.type = "button";
+  statusCancelBtn.className = "text-btn";
+  statusActions.append(statusBtn, statusCancelBtn);
   const resizeHandle = document.createElement("button");
   resizeHandle.type = "button";
   resizeHandle.className = "resize-handle";
   resizeHandle.append(createSvg(["M21 15 15 21", "M21 9 9 21"], 11));
-  body.append(subtitleTextEl, statusEl, resizeHandle);
+  body.append(subtitleTextEl, statusEl, statusActions, resizeHandle);
 
   panel.append(bar, progressTrack, body);
   shadow.append(panel);
@@ -1423,18 +1515,18 @@ export function mountFloatingSubtitlePanel(
     // genuine errors, and non-processing unavailable/empty states. Routine
     // numerical progress is conveyed solely by the thin progress bar + tooltip.
     let statusText = "";
+    const waitsForConsent =
+      payload.generationStatus.state === "needs_consent" ||
+      (payload.translationStatus.state === "needs_consent" &&
+        (payload.view === "translated" || !payload.hasOriginalTrack));
     if (inlineNotice) {
       statusText = inlineNotice;
     } else if (payload.errorMessage) {
       statusText = payload.errorMessage;
     } else if (payload.noticeMessage) {
       statusText = payload.noticeMessage;
-    } else if (
-      payload.generationStatus.state === "needs_consent" ||
-      (payload.translationStatus.state === "needs_consent" &&
-        (payload.view === "translated" || !payload.hasOriginalTrack))
-    ) {
-      statusText = payload.labels.consentNeededInTab;
+    } else if (waitsForConsent) {
+      statusText = payload.consent?.text ?? payload.labels.consentNeededInTab;
     } else if (isProcessing) {
       if (!activeText) statusText = pendingText(timeMs);
     } else {
@@ -1459,6 +1551,32 @@ export function mountFloatingSubtitlePanel(
       lastRenderedStatus = statusText;
       statusEl.textContent = statusText;
       statusEl.style.display = statusText ? "block" : "none";
+    }
+
+    // What only the popup can do is one click away from here.
+    const needsPopup = waitsForConsent
+      ? payload.consent?.kind !== "speech"
+      : !isProcessing &&
+        !payload.hasOriginalTrack &&
+        (payload.emptyHintKind === "detection_off" ||
+          payload.emptyHintKind === "unsupported_stream");
+    const nextAction =
+      waitsForConsent && !needsPopup
+        ? "speech"
+        : needsPopup && payload.canOpenPopup
+          ? "popup"
+          : null;
+    if (nextAction !== statusAction) {
+      statusAction = nextAction;
+      statusActions.style.display = nextAction ? "flex" : "none";
+      statusBtn.textContent =
+        nextAction === "speech"
+          ? payload.labels.downloadSpeechModel
+          : payload.labels.openPopup;
+    }
+    const cancelDisplay = waitsForConsent ? "" : "none";
+    if (statusCancelBtn.style.display !== cancelDisplay) {
+      statusCancelBtn.style.display = cancelDisplay;
     }
   };
 
@@ -1746,6 +1864,30 @@ export function mountFloatingSubtitlePanel(
     translateBtn.disabled = !isBusy && !canTriggerPrimary;
     translateBtn.setAttribute("data-active", String(isBusy));
 
+    resumeBtn.title = labels.resume;
+    resumeBtn.setAttribute("aria-label", labels.resume);
+    resumeBtn.style.display = payload.canResume && !isBusy ? "" : "none";
+    statusCancelBtn.textContent = labels.cancelJob;
+
+    const sources = payload.sources ?? [];
+    if (!sources.some(({ id }) => id === chosenMediaId)) chosenMediaId = "";
+    const shownSource = chosenMediaId || payload.selectedSourceId || "";
+    const offersOther = sources.some(({ id }) => id !== shownSource);
+    sourceField.style.display =
+      !isBusy && (offersOther || chosenMediaId) ? "inline-flex" : "none";
+    sourceSelect.setAttribute("aria-label", labels.chooseSource);
+    const isListed = sources.some(({ id }) => id === shownSource);
+    populateSelect(
+      sourceSelect,
+      [
+        ...(isListed ? [] : [{ value: "", text: labels.chooseSource }]),
+        ...sources.map(({ id, label }) => ({ value: id, text: label })),
+      ],
+      isListed ? shownSource : "",
+    );
+    sourceSelect.title =
+      sourceSelect.selectedOptions[0]?.textContent ?? labels.chooseSource;
+
     closeBtn.title = labels.close;
     closeBtn.setAttribute("aria-label", labels.close);
 
@@ -1881,6 +2023,53 @@ export function mountFloatingSubtitlePanel(
       .catch(() => undefined);
   });
 
+  /** Asks the service worker, and shows why if it could not be done. */
+  const request = (message: Record<string, unknown>) => {
+    inlineNotice = null;
+    renderSubtitle();
+    void chrome.runtime
+      .sendMessage(message)
+      .then((res: { ok?: boolean; error?: string } | undefined) => {
+        if (!res?.ok && res?.error) {
+          inlineNotice = res.error;
+          renderSubtitle();
+        }
+      })
+      .catch(() => undefined);
+  };
+
+  // These download or fetch, so a click made by the page itself does nothing.
+  sourceSelect.addEventListener("change", (event) => {
+    const source = payload.sources?.find(({ id }) => id === sourceSelect.value);
+    if (!event.isTrusted || !source) return;
+    if (source.kind === "media") {
+      chosenMediaId = source.id;
+      syncControls();
+    } else {
+      request({
+        type: "PANEL_SELECT_SOURCE",
+        kind: source.kind,
+        id: source.id,
+      });
+    }
+  });
+  resumeBtn.addEventListener("click", (event) => {
+    if (!event.isTrusted) return;
+    request({ type: "PANEL_REQUEST_TRANSLATE", resume: true });
+  });
+  statusBtn.addEventListener("click", (event) => {
+    if (!event.isTrusted) return;
+    request({
+      type:
+        statusAction === "speech"
+          ? "PANEL_CONFIRM_SPEECH_MODEL"
+          : "PANEL_OPEN_POPUP",
+    });
+  });
+  statusCancelBtn.addEventListener("click", () =>
+    request({ type: "PANEL_CANCEL_JOB" }),
+  );
+
   translateBtn.addEventListener("click", () => {
     const isBusy =
       payload.generationStatus.state === "extracting" ||
@@ -1896,16 +2085,12 @@ export function mountFloatingSubtitlePanel(
       return;
     }
     if (!payload.hasOriginalTrack && !payload.canGenerateAudio) return;
-    inlineNotice = null;
-    void chrome.runtime
-      .sendMessage({ type: "PANEL_REQUEST_TRANSLATE" })
-      .then((res: { ok?: boolean; error?: string } | undefined) => {
-        if (!res?.ok && res?.error) {
-          inlineNotice = res.error;
-          renderSubtitle();
-        }
-      })
-      .catch(() => undefined);
+    request({
+      type: "PANEL_REQUEST_TRANSLATE",
+      ...(chosenMediaId && !payload.hasOriginalTrack
+        ? { resourceId: chosenMediaId }
+        : {}),
+    });
   });
 
   const stop = (notifyUserClose = false) => {
@@ -1916,6 +2101,8 @@ export function mountFloatingSubtitlePanel(
     mutationObserver.disconnect();
     window.removeEventListener("resize", applyPosition);
     window.removeEventListener("pagehide", onPageHide);
+    window.removeEventListener("focus", onFocus);
+    window.clearTimeout(focusTimer);
     document.removeEventListener(
       "fullscreenchange",
       syncFullscreenPresentation,
@@ -1992,12 +2179,19 @@ export function mountFloatingSubtitlePanel(
 
   // When the previously selected <video> disappears from DOM, clear stale cues
   // and notify background without silently binding to an unrelated video.
-  const mutationObserver = new MutationObserver(() => {
-    if (boundVideo && !boundVideo.isConnected) {
+  // Some pages take it away only while they are not in focus.
+  const checkVideoIsThere = () => {
+    if (boundVideo && !boundVideo.isConnected && document.hasFocus()) {
       detachVideo();
       clearSubtitlesForVideoReplacement();
     }
-  });
+  };
+  const mutationObserver = new MutationObserver(checkVideoIsThere);
+  let focusTimer: number | undefined;
+  const onFocus = () => {
+    window.clearTimeout(focusTimer);
+    focusTimer = window.setTimeout(checkVideoIsThere, 2_500);
+  };
 
   const resizeObserver = new ResizeObserver(() => {
     if (!destroyed && !resizing) applyPosition();
@@ -2017,6 +2211,7 @@ export function mountFloatingSubtitlePanel(
     resizeObserver.observe(panel);
     window.addEventListener("resize", applyPosition);
     window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("focus", onFocus);
     document.addEventListener("fullscreenchange", syncFullscreenPresentation);
     document.addEventListener(
       "webkitfullscreenchange",

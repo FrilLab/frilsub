@@ -387,7 +387,16 @@ export type PanelRuntimeMessage =
       targetManual?: boolean;
     }
   | { type: "PANEL_SELECT_PLAYER"; playerId: string }
-  | { type: "PANEL_REQUEST_TRANSLATE" }
+  | {
+      type: "PANEL_REQUEST_TRANSLATE";
+      /** The media file the user chose, when FrilSub cannot tell. */
+      resourceId?: string;
+      /** Makes the missing part of unfinished subtitles. */
+      resume?: boolean;
+    }
+  | { type: "PANEL_SELECT_SOURCE"; kind: "subtitle" | "generated"; id: string }
+  | { type: "PANEL_CONFIRM_SPEECH_MODEL" }
+  | { type: "PANEL_OPEN_POPUP" }
   | { type: "PANEL_CANCEL_JOB" }
   | { type: "PANEL_CLOSED_BY_USER" }
   | { type: "PANEL_VIDEO_REPLACED" }

@@ -517,5 +517,11 @@
   },
   "subtitlesNotStored": {
     "message": "Not enough memory to keep these subtitles. Export them before you go on."
+  },
+  "panelChooseSource": {
+    "message": "Choose subtitles"
+  },
+  "panelOpenPopup": {
+    "message": "Open FrilSub"
   }
 }

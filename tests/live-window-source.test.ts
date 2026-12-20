@@ -259,7 +259,7 @@ describe("listening to a playing tab", () => {
     [
       "a page that hides it out of focus does not bring it back",
       { playing: false, durationMs: null, away: true },
-      300_001,
+      30_001,
     ],
   ])("finishes when %s", (_case, over, afterMs) => {
     const { source, states } = makeSource();

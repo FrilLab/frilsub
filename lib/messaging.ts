@@ -243,6 +243,17 @@ export function isPanelRuntimeMessage(
         typeof message.playerId === "string" && message.playerId.length <= 128
       );
     case "PANEL_REQUEST_TRANSLATE":
+      return (
+        (message.resourceId === undefined || validId(message.resourceId)) &&
+        (message.resume === undefined || typeof message.resume === "boolean")
+      );
+    case "PANEL_SELECT_SOURCE":
+      return (
+        (message.kind === "subtitle" || message.kind === "generated") &&
+        validId(message.id)
+      );
+    case "PANEL_CONFIRM_SPEECH_MODEL":
+    case "PANEL_OPEN_POPUP":
     case "PANEL_CANCEL_JOB":
     case "PANEL_CLOSED_BY_USER":
     case "PANEL_VIDEO_REPLACED":

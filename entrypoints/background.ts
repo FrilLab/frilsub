@@ -88,7 +88,10 @@ import { isAutoSpeechLanguage } from "../lib/stt/languages";
 import { detectSubtitle } from "../lib/subtitles/detector";
 import { fetchSubtitle } from "../lib/subtitles/fetcher";
 import { parseSubtitleTrack } from "../lib/subtitles/parser";
-import { createDerivedTimedTrack } from "../lib/subtitles/serializer";
+import {
+  createDerivedTimedTrack,
+  createUntimedSubtitleTrack,
+} from "../lib/subtitles/serializer";
 import {
   audioActionHistory,
   isFailureStage,
@@ -109,9 +112,11 @@ import {
   resolveTabMediaCapability,
 } from "../lib/video/media-capability";
 import {
+  type FloatingPanelPayload,
   getFloatingPanelStatus,
   openOrUpdateFloatingPanel,
   type PanelEmptyHintKind,
+  type PanelSource,
   pushFloatingPanelUpdate,
   stopVideoOverlay,
 } from "../lib/video/overlay";
@@ -156,6 +161,7 @@ import type {
   PanelRuntimeMessage,
   PopupStreamIdRequest,
   RunnerRuntimeMessage,
+  SubtitlePreviewContent,
 } from "../types/subtitle";
 
 const MAX_IN_FLIGHT = 2;
@@ -224,12 +230,19 @@ function invalidate(tabId?: number) {
  * user asked for it in the panel. Where neither opens, the panel says what to do.
  */
 async function showConsent(tabId: number): Promise<void> {
-  if (await runner.showTab()) return;
+  if (!(await runner.showTab())) await openPopup(tabId);
+}
+
+/** Opens the toolbar popup on this tab, where Chrome allows it. */
+async function openPopup(tabId: number): Promise<boolean> {
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-  if (!tab?.active || typeof chrome.action.openPopup !== "function") return;
-  await chrome.action
-    .openPopup({ windowId: tab.windowId })
-    .catch(() => undefined);
+  if (!tab?.active || typeof chrome.action.openPopup !== "function") {
+    return false;
+  }
+  return chrome.action.openPopup({ windowId: tab.windowId }).then(
+    () => true,
+    () => false,
+  );
 }
 
 /** Told when finished subtitles are only on screen and may be lost. */
@@ -363,10 +376,20 @@ async function computePanelHintAndCapability(
 ): Promise<{
   readonly hintKind: PanelEmptyHintKind;
   readonly canGenerateAudio: boolean;
+  readonly canResume: boolean;
+  readonly canOpenPopup: boolean;
+  readonly sources: readonly PanelSource[];
 }> {
   const origin = await authorizedOrigin(tabId);
+  const canOpenPopup = typeof chrome.action.openPopup === "function";
   if (!origin) {
-    return { hintKind: "detection_off", canGenerateAudio: false };
+    return {
+      hintKind: "detection_off",
+      canGenerateAudio: false,
+      canResume: false,
+      canOpenPopup,
+      sources: [],
+    };
   }
   const [rawAudio, rawSubtitles, generatedTranscripts] = await Promise.all([
     getTabAudioResources(tabId),
@@ -398,11 +421,61 @@ async function computePanelHintAndCapability(
     selectedPlayer,
     ...audioActionHistory(state),
   });
-  return panelHintForAudioAction(action, {
-    hasOriginal: Boolean(effectiveOriginal),
-    hasCandidates:
-      capability.subtitleCount > 0 || capability.generatedCount > 0,
-  });
+  return {
+    ...panelHintForAudioAction(action, {
+      hasOriginal: Boolean(effectiveOriginal),
+      hasCandidates:
+        capability.subtitleCount > 0 || capability.generatedCount > 0,
+    }),
+    canResume:
+      action.kind === "generate" &&
+      state.selectedSourceKind === "generated" &&
+      generatedTranscripts.some(
+        ({ id, status }) =>
+          id === state.selectedSourceId && status === "partial",
+      ),
+    canOpenPopup,
+    sources: [
+      ...filterSubtitlesForPlayer(subtitles, selectedPlayer)
+        .filter(mayBeCaptions)
+        .map(({ id, name }) => ({
+          kind: "subtitle" as const,
+          id,
+          label: name,
+        })),
+      ...generatedTranscripts.map(({ id, filename, recognizedTrack }) => ({
+        kind: "generated" as const,
+        id,
+        label: recognizedTrack.generated?.sourceAudioName ?? filename,
+      })),
+      ...(action.kind === "select" && !effectiveOriginal
+        ? action.candidates.map(({ id, name }) => ({
+            kind: "media" as const,
+            id,
+            label: name,
+          }))
+        : []),
+    ],
+  };
+}
+
+/**
+ * Shows the panel in the frame of the chosen player. Returns false without a
+ * panel in another frame: one that is closed is never opened again.
+ */
+async function movePanel(
+  tabId: number,
+  payload: FloatingPanelPayload,
+  state: TabPanelState,
+): Promise<boolean> {
+  const frames = new Set([0, ...state.players.map((p) => p.frameId ?? 0)]);
+  frames.delete(payload.frameId);
+  for (const frameId of frames) {
+    if (!(await getFloatingPanelStatus(tabId, frameId)).open) continue;
+    await stopVideoOverlay(tabId, frameId);
+    return openOrUpdateFloatingPanel(tabId, payload).catch(() => false);
+  }
+  return false;
 }
 
 async function persistAndPushPanelState(
@@ -424,13 +497,16 @@ async function persistAndPushPanelState(
     getFloatingPanelPosition(),
     computePanelHintAndCapability(tabId, saved.state),
   ]);
-  const pushed = await pushFloatingPanelUpdate(
-    tabId,
-    buildFloatingPanelPayload(saved.state, position, hintInfo.hintKind, {
-      canGenerateAudio: hintInfo.canGenerateAudio,
-    }),
+  const payload = buildFloatingPanelPayload(
+    saved.state,
+    position,
+    hintInfo.hintKind,
+    hintInfo,
   );
-  if (!pushed) {
+  if (
+    !(await pushFloatingPanelUpdate(tabId, payload)) &&
+    !(await movePanel(tabId, payload, saved.state))
+  ) {
     // Reconcile stored visibility with actual DOM controller status so we never
     // report the panel as active when it is not mounted.
     const selectedPlayer = saved.state.players.find(
@@ -1556,6 +1632,7 @@ async function handlePanelPrimaryAction(
   tabId: number,
   senderOrigin: string,
   senderFrameId: number,
+  request: { readonly resourceId?: string; readonly resume?: boolean },
 ): Promise<Record<string, unknown>> {
   const init = await serial(async () => {
     const { tabOrigin, existing } = await authorizePanelSender(
@@ -1567,7 +1644,7 @@ async function handlePanelPrimaryAction(
       existing.editedOriginalTrack ??
       existing.originalTrack ??
       existing.recognizedOriginalTrack;
-    if (existingSource && existing.selectedSourceId) {
+    if (existingSource && existing.selectedSourceId && !request.resume) {
       const res = await startTranslationForTab(tabId, {
         allowTranslationDownload: false,
         focusRunnerForConsent: true,
@@ -1598,6 +1675,24 @@ async function handlePanelPrimaryAction(
       };
     }
 
+    if (request.resourceId) {
+      const player = existing.players.find(
+        ({ id }) => id === existing.selectedPlayerId,
+      );
+      return {
+        done: true as const,
+        reply: await startGenerationForTab(tabId, {
+          resourceId: request.resourceId,
+          sourceLanguage: existing.sourceLanguage,
+          targetLanguage: existing.targetLanguage,
+          withTranslation: true,
+          focusRunnerForConsent: true,
+          priorityStartMs: player?.currentTimeMs,
+          playerId: existing.selectedPlayerId,
+        }).catch(localizedFailure),
+      };
+    }
+
     return {
       done: false as const,
       authOrigin,
@@ -1608,6 +1703,65 @@ async function handlePanelPrimaryAction(
   if (init.done) return init.reply;
   return runPrimaryActionForTab(tabId, init.authOrigin, init.requestRevision, {
     focusRunnerForConsent: true,
+    preferAudio: Boolean(request.resume),
+  });
+}
+
+function localizedFailure(error: unknown) {
+  const key = error instanceof Error ? error.message : "requestFailed";
+  return { ok: false, error: i18nMessage(key, key) };
+}
+
+/** Shows the subtitles the user chose in the panel. */
+async function selectSourceFromPanel(
+  tabId: number,
+  kind: "subtitle" | "generated",
+  id: string,
+): Promise<Record<string, unknown>> {
+  const revision = revisionFor(tabId);
+  const select = { type: "SELECT_SUBTITLE_SOURCE", tabId, revision } as const;
+  if (kind === "generated") {
+    const record = (await getTabGeneratedTranscripts(tabId)).find(
+      (entry) => entry.id === id,
+    );
+    if (!record) throw new Error("subtitleUnavailable");
+    return handle({
+      ...select,
+      sourceKind: "generated",
+      sourceId: id,
+      filename: record.filename,
+      recognizedTrack: record.recognizedTrack,
+      editedTrack: record.editedTrack ?? null,
+    });
+  }
+  const entry = await findSubtitle(tabId, id);
+  if (!entry) throw new Error("subtitleUnavailable");
+  const fetched = (await handle({ type: "GET_CONTENT", tabId, id })) as {
+    ok: boolean;
+    error?: string;
+    content?: SubtitlePreviewContent;
+  };
+  if (!fetched.content) throw new Error(fetched.error ?? "requestFailed");
+  const { extractedText, filename, track } = fetched.content;
+  if (extractedText === null) throw new Error("parseUnavailable");
+  const recognizedTrack =
+    track ??
+    createUntimedSubtitleTrack({
+      id,
+      text: extractedText,
+      origin: "detected",
+      ...(entry.language ? { language: entry.language } : {}),
+    });
+  return handle({
+    ...select,
+    sourceKind: entry.sourceKind === "native-track" ? "native" : "detected",
+    sourceId: id,
+    filename,
+    recognizedTrack,
+    detectedSourceLanguage:
+      normalizeTranslationLanguageTag(
+        recognizedTrack.language ?? entry.language ?? "",
+      ) ?? "",
   });
 }
 
@@ -2779,7 +2933,13 @@ async function handleRunnerMessage(
       message.status === "needs_translation_consent" ||
       message.status === "needs_stt_consent" ||
       message.translationStage === "download_required";
-    const askNow = needsConsent && panelStartedTabs.delete(message.tabId);
+    // An open panel asks for the speech model itself.
+    const askedInPanel =
+      message.status === "needs_stt_consent" &&
+      existing.panelOpen &&
+      !isListening(existing);
+    const askNow =
+      needsConsent && !askedInPanel && panelStartedTabs.delete(message.tabId);
 
     let nextCached = existing.cachedTranslations;
 
@@ -3105,7 +3265,30 @@ async function handlePanelMessage(
   }
 
   if (message.type === "PANEL_REQUEST_TRANSLATE") {
-    return handlePanelPrimaryAction(tabId, senderOrigin, senderFrameId);
+    return handlePanelPrimaryAction(
+      tabId,
+      senderOrigin,
+      senderFrameId,
+      message,
+    );
+  }
+
+  if (message.type === "PANEL_OPEN_POPUP") {
+    await serial(() =>
+      authorizePanelSender(tabId, senderOrigin, senderFrameId),
+    );
+    return (await openPopup(tabId))
+      ? { ok: true }
+      : { ok: false, error: i18nMessage("listenNeedsClick", "") };
+  }
+
+  if (message.type === "PANEL_SELECT_SOURCE") {
+    await serial(() =>
+      authorizePanelSender(tabId, senderOrigin, senderFrameId),
+    );
+    return selectSourceFromPanel(tabId, message.kind, message.id).catch(
+      localizedFailure,
+    );
   }
 
   if (message.type === "PANEL_VIDEO_REPLACED") {
@@ -3320,6 +3503,13 @@ async function handlePanelMessage(
         });
       }
       return { ok: res.ok, panelState: res.panelState };
+    }
+
+    if (message.type === "PANEL_CONFIRM_SPEECH_MODEL") {
+      return confirmSttConsentForTab(
+        tabId,
+        existing.activeJob?.jobId ?? "",
+      ).catch(localizedFailure);
     }
 
     if (message.type === "PANEL_CANCEL_JOB") {
@@ -3759,8 +3949,9 @@ async function handle(
           ? { players: message.players as unknown as VideoPlayer[] }
           : {}),
       };
-      const saved = await saveTabPanelState(message.tabId, next);
-      return { ok: saved.ok, panelState: saved.state };
+      // The popup has just shown it; this adds what else it can offer.
+      const saved = await persistAndPushPanelState(message.tabId, next);
+      return { ok: saved.ok, panelState: saved.panelState };
     });
   }
 

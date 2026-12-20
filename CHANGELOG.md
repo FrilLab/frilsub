@@ -14,12 +14,15 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Show the stored speech model's size in the popup and let the user delete it.
 - Translate while generating, change the target language mid-job, and cancel and resume without losing finished cues.
 - Bundle third-party licence notices.
+- Choose the shown subtitles, resume unfinished ones and allow the speech model download in the floating panel, without going back to the popup.
 - Export what is ready of unfinished subtitles, marked as partial, or finish the missing parts first and export then.
 
 ### Fixed
 
 - Find the player of a page that takes its video away while it is not in focus. Opening the popup is enough for that, so such a video was never found.
-- Go on listening when such a page hides its video for a while, as while the popup is open.
+- Go on listening when such a page hides its video for up to 30 seconds, as while the popup is open, and keep the panel's subtitles.
+- Close the popup when the floating panel takes over, so that the page gets its focus back.
+- Move the floating panel along when the chosen video turns out to be in an embedded frame.
 - Read a video whose address looks like a part of a stream when it is the player's own address. Only listening was offered before.
 - Keep every letter and space typed into a cue. Saving an edit used to undo what was typed meanwhile.
 - Go on showing the progress of a job after Chrome restarted the background worker. Opening the popup then used to freeze it.

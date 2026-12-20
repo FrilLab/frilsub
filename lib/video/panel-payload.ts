@@ -14,6 +14,7 @@ import {
   type FloatingPanelPayload,
   overlayTrackLabel,
   type PanelEmptyHintKind,
+  type PanelSource,
 } from "./overlay";
 import {
   type FloatingPanelPosition,
@@ -25,9 +26,9 @@ import {
   requiresManualPlayerSelection,
 } from "./players";
 
-function i18n(key: string, fallback: string): string {
+function i18n(key: string, fallback: string, sub?: string): string {
   try {
-    const val = chrome?.i18n?.getMessage?.(key);
+    const val = chrome?.i18n?.getMessage?.(key, sub);
     return val || fallback;
   } catch {
     return fallback;
@@ -107,6 +108,10 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
       "Timestamps are unavailable for synchronized playback.",
     ),
     generatingSubtitles: i18n("generatingSubtitles", "Generating subtitles…"),
+    chooseSource: i18n("panelChooseSource", "Choose subtitles"),
+    resume: i18n("resumeRemaining", "Generate the rest"),
+    openPopup: i18n("panelOpenPopup", "Open FrilSub"),
+    downloadSpeechModel: i18n("downloadAndGenerate", "Download & generate"),
   };
 }
 
@@ -127,12 +132,49 @@ export function buildFloatingPanelLanguageOptions(
   }));
 }
 
+/**
+ * The model download a job waits for. The panel can ask for the speech model.
+ * Chrome allows a translation model, and a tab's sound, only from the popup.
+ */
+function pendingConsent(
+  state: TabPanelState,
+): FloatingPanelPayload["consent"] | undefined {
+  const job = state.activeJob;
+  const speech = state.generationStatus.state === "needs_consent";
+  if (!speech && state.translationStatus.state !== "needs_consent") {
+    return undefined;
+  }
+  if (!speech || job?.sourceId.startsWith("tab-audio:")) {
+    return {
+      kind: "popup",
+      text: i18n(
+        "panelConsentNeeded",
+        "A local model download is needed. Open FrilSub from the toolbar to allow it.",
+      ),
+    };
+  }
+  const megabytes = Math.round(
+    (job?.pendingModelSizeBytes ?? 76 * 1024 * 1024) / (1024 * 1024),
+  );
+  return {
+    kind: "speech",
+    text: i18n(
+      "sttConsentPrompt",
+      "Download the local speech model on this device to generate subtitles?",
+      `${megabytes} MB`,
+    ),
+  };
+}
+
 export function buildFloatingPanelPayload(
   state: TabPanelState,
   position: FloatingPanelPosition,
   emptyHintKind: PanelEmptyHintKind = "no_subtitles",
   options?: {
     readonly canGenerateAudio?: boolean;
+    readonly canResume?: boolean;
+    readonly canOpenPopup?: boolean;
+    readonly sources?: readonly PanelSource[];
   },
 ): FloatingPanelPayload {
   const selectedPlayer = state.players.find(
@@ -194,6 +236,8 @@ export function buildFloatingPanelPayload(
     isActiveJobRunning(state.activeJob) &&
     Boolean(state.activeJob?.sourceId.startsWith("tab-audio:"));
 
+  const consent = pendingConsent(state);
+
   return {
     origin: state.pageOrigin,
     frameId,
@@ -218,6 +262,11 @@ export function buildFloatingPanelPayload(
     hasTranslatedTrack: Boolean(state.translatedTrack),
     canGenerateAudio,
     primaryActionKind,
+    canResume: options?.canResume ?? false,
+    canOpenPopup: options?.canOpenPopup ?? false,
+    sources: options?.sources ?? [],
+    selectedSourceId: state.selectedSourceId,
+    ...(consent ? { consent } : {}),
     emptyHintKind,
     trackLabel,
     sourceLanguage: state.sourceLanguage,

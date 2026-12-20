@@ -517,5 +517,11 @@
   },
   "subtitlesNotStored": {
     "message": "空き容量が足りず、この字幕を保持できませんでした。先にエクスポートしてください。"
+  },
+  "panelChooseSource": {
+    "message": "字幕を選択"
+  },
+  "panelOpenPopup": {
+    "message": "FrilSub を開く"
   }
 }

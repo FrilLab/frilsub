@@ -48,6 +48,8 @@ const END_SETTLE_MS = 500;
 const NEAR_END_MS = 500;
 /** A playing page checks in every second; longer silence means it is gone. */
 const LOST_PLAYER_MS = 10_000;
+/** How long a page may take its video away while the viewer is elsewhere. */
+const AWAY_PLAYER_MS = 30_000;
 /** Longest advert to sit through before assuming another video took over. */
 const MAX_OTHER_MEDIA_MS = 5 * 60_000;
 
@@ -401,9 +403,11 @@ export function createLiveWindowSource(
       const over = !isThisMedia(last)
         ? source.heardToEnd() ||
           now - (otherMediaSince ?? now) >
-            (last.durationMs === null && !last.away
-              ? LOST_PLAYER_MS
-              : MAX_OTHER_MEDIA_MS)
+            (last.durationMs !== null
+              ? MAX_OTHER_MEDIA_MS
+              : last.away
+                ? AWAY_PLAYER_MS
+                : LOST_PLAYER_MS)
         : last.ended
           ? idleMs >= END_SETTLE_MS
           : last.playing

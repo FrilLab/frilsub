@@ -24,12 +24,12 @@ Reading that stream would mean rebuilding the player's private requests, which t
 | --- | --- |
 | Permissions | Optional `tabCapture`, requested by the start button. The stream is held by the offscreen document, or by the runner tab before Chrome 116. |
 | Chrome version | The minimum stays 102. Tested in Chrome 159 only. |
-| Starting it | From the popup. Chrome allows capture only after the user opened FrilSub from the toolbar on that page. From Chrome 116 the popup itself asks Chrome for the sound, so nothing can start without it. If a model download comes in between and the popup was closed, the user presses the button again. |
+| Starting it | From the popup. Chrome allows capture only after the user opened FrilSub from the toolbar on that page. From Chrome 116 the popup itself asks Chrome for the sound, so nothing can start without it. The popup closes by itself once the tab is being heard. If a model download comes in between and the popup was closed, the user presses the button again. |
 | Consent | A separate "Listen to this tab" button. A line next to it says that the sound stays on the device and is not saved; a "?" button explains the rest. It is never started as a fallback. |
 | While active | The popup says "Listening" with the time heard so far, the popup and the panel can stop it, and Chrome marks the tab itself. |
 | Sound | Chrome mutes a captured tab, so FrilSub plays the sound back to the user. |
 | Privacy | One selected tab only. Sound stays in memory until it is recognized and is never saved or sent. Capture stops on stop, navigation, tab close, OFF, failure or revoked access. No fallback to microphone, screen or another tab. |
-| When it ends | When the video ends, when a looping video was heard in full, when the page stops reporting its player for 10 seconds, or when another video takes over. Capture stops at once; the sound already heard is still recognized and translated. |
+| When it ends | When the video ends, when a looping video was heard in full, when the page stops reporting its player for 10 seconds, when a page that is not in focus keeps its video away for 30 seconds, or when another video takes over. Capture stops at once; the sound already heard is still recognized and translated. |
 | Next video | Never followed. When a longer video takes over, capture ends and FrilSub offers to listen to the new one. Subtitles of a clip of up to 60 seconds that was not heard in full are dropped, because it was probably an advert. Shorter videos in between, such as adverts in the middle, are not heard. |
 | DRM and live | Refused before any sound is captured. |
 | Speed | Tied to playback: a 30-minute video takes 30 minutes, and unplayed parts have no subtitles. |

@@ -240,7 +240,7 @@ Chrome 159.0.8154.60 on the same machine, on mains power, unless another version
 | Words recognized wrongly, 4 min of English against the book | 6.3% | 6.3% |
 
 - Both builds were a little slower than on 2026-12-19 (27 s and 164 s), because other programs were running. Quieter runs of the new code earlier that day took 163 s for 30 minutes and 331 s for 60 minutes, with all cues translated and peaks of 2.0 and 2.1 GB (`247db51`, which differs in cue starts and frame discovery).
-- Word errors were 7.2% for HLS and 6.7% for DASH. Speech begins at 8.2 s in this recording: the first HLS and DASH cue started at 0 s before and starts at 4.6 s now (`e024c8b`). On four pages with 178 cues, only these two starts changed.
+- Word errors were 7.2% for HLS and 6.7% for DASH. Speech begins at 8.2 s in this recording: the first HLS and DASH cue started at 0 s before and starts at 4.6 s now (`e024c8b`). On four pages with 182 cues, only these two starts changed.
 - Started at 2:30 of a 5-minute MP4, the cue at the playhead came after 3.6 s (`06168a3`). The existing order of work met this, so it was not changed.
 
 **Real websites** (`06168a3` unless noted). Results apply to these pages on this day, not to the sites in general.

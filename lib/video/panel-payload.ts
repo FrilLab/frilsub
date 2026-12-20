@@ -110,6 +110,7 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     generatingSubtitles: i18n("generatingSubtitles", "Generating subtitles…"),
     chooseSource: i18n("panelChooseSource", "Choose subtitles"),
     resume: i18n("resumeRemaining", "Generate the rest"),
+    download: i18n("download", "Download"),
     openPopup: i18n("panelOpenPopup", "Open FrilSub"),
     downloadSpeechModel: i18n("downloadAndGenerate", "Download & generate"),
   };
@@ -174,6 +175,7 @@ export function buildFloatingPanelPayload(
     readonly canGenerateAudio?: boolean;
     readonly canResume?: boolean;
     readonly canOpenPopup?: boolean;
+    readonly waitsForVideo?: boolean;
     readonly sources?: readonly PanelSource[];
   },
 ): FloatingPanelPayload {
@@ -212,7 +214,7 @@ export function buildFloatingPanelPayload(
       )
     : "FrilSub";
 
-  const errorKey =
+  const foundErrorKey =
     state.activeJob?.status === "error"
       ? state.activeJob.errorKey
       : state.translationStatus.state === "error"
@@ -220,6 +222,13 @@ export function buildFloatingPanelPayload(
         : state.generationStatus.state === "error"
           ? state.generationStatus.errorKey
           : undefined;
+  // Subtitles already in the viewer's language need no translation.
+  const errorKey =
+    foundErrorKey === "translationRouteSameLanguage" &&
+    hasOriginalTrack &&
+    state.view === "original"
+      ? undefined
+      : foundErrorKey;
   const failedStage = errorKey
     ? failureStageFor(
         errorKey,
@@ -288,7 +297,9 @@ export function buildFloatingPanelPayload(
       : {}),
     ...(listening && state.activeJob?.noticeKey
       ? { noticeMessage: i18n(state.activeJob.noticeKey, "") }
-      : {}),
+      : options?.waitsForVideo
+        ? { noticeMessage: i18n("listenWaiting", "Play the video.") }
+        : {}),
     position,
     labels: buildFloatingPanelLabels(),
   };

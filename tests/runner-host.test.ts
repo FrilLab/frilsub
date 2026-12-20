@@ -176,6 +176,13 @@ describe("where subtitle jobs run", () => {
     expect(isExtensionMessage(listen)).toBe(true);
     expect(isExtensionMessage({ ...listen, streamId: "id" })).toBe(true);
     expect(isExtensionMessage({ ...listen, streamId: 5 })).toBe(false);
+    const primary = { ...listen, type: "START_TAB_PRIMARY_ACTION" };
+    for (const message of [listen, primary]) {
+      const asks = (allowSttModelDownload: unknown) =>
+        isExtensionMessage({ ...message, allowSttModelDownload });
+      expect(asks(true)).toBe(true);
+      expect(asks("yes")).toBe(false);
+    }
     const report = {
       type: "RUNNER_REPORT_PLAYBACK",
       tabId: 1,

@@ -182,13 +182,15 @@ export type ExtensionMessage =
       revision: number;
       view: "original" | "translated";
     }
-  /** Separate start for hearing the tab; never begun by another action. */
+  /** Hears the tab, after a click on a button that says so. */
   | {
       type: "START_TAB_LISTENING";
       tabId: number;
       revision: number;
       /** From the click itself, where an offscreen document will listen. */
       streamId?: string;
+      /** The button named the size of the speech model. */
+      allowSttModelDownload?: boolean;
     }
   /** Consent to the speech model download for the job waiting on it. */
   | { type: "CONFIRM_STT_CONSENT"; tabId: number; jobId: string }
@@ -226,6 +228,8 @@ export type ExtensionMessage =
       revision: number;
       /** Skip subtitle files: the user asked for subtitles from the audio. */
       preferAudio?: boolean;
+      /** The button named the size of the speech model. */
+      allowSttModelDownload?: boolean;
     }
   | {
       type: "START_TAB_TRANSLATION";
@@ -397,6 +401,7 @@ export type PanelRuntimeMessage =
   | { type: "PANEL_SELECT_SOURCE"; kind: "subtitle" | "generated"; id: string }
   | { type: "PANEL_CONFIRM_SPEECH_MODEL" }
   | { type: "PANEL_OPEN_POPUP" }
+  | { type: "PANEL_EXPORT" }
   | { type: "PANEL_CANCEL_JOB" }
   | { type: "PANEL_CLOSED_BY_USER" }
   | { type: "PANEL_VIDEO_REPLACED" }

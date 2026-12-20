@@ -1,9 +1,9 @@
 import { Captions, Check, CircleAlert, Download, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
-import { AudioActionRow } from "../../components/audio-action-row";
 import { CueEditor } from "../../components/cue-editor";
 import { JobProgress } from "../../components/job-progress";
+import { StartAction } from "../../components/start-action";
 import { SubtitleList } from "../../components/subtitle-list";
 import { SubtitlePreview } from "../../components/subtitle-preview";
 import { SubtitleToolbar } from "../../components/subtitle-toolbar";
@@ -45,7 +45,9 @@ import type { GeneratedTranscriptRecord } from "../../lib/stt/history";
 import { formatDuration } from "../../lib/stt/job-progress";
 import {
   deleteWhisperModelCache,
+  isWhisperModelCached,
   storedWhisperModelBytes,
+  WHISPER_BASE_Q8_TOTAL_BYTES,
 } from "../../lib/stt/whisper-model";
 import {
   buildEditedTimedTrack,
@@ -59,16 +61,10 @@ import {
   validateCueEditorSession,
 } from "../../lib/subtitles/cue-editor";
 import { countCodePoints } from "../../lib/subtitles/detector";
-import {
-  exportCoverage,
-  withoutEmptyCues,
-} from "../../lib/subtitles/export-coverage";
+import { exportCoverage } from "../../lib/subtitles/export-coverage";
+import { buildExportFile } from "../../lib/subtitles/export-file";
 import { textFilename } from "../../lib/subtitles/parser";
-import {
-  createUntimedSubtitleTrack,
-  serializeSubtitleTrack,
-  subtitleExportFilename,
-} from "../../lib/subtitles/serializer";
+import { createUntimedSubtitleTrack } from "../../lib/subtitles/serializer";
 import {
   audioActionHistory,
   failureStageFor,
@@ -76,6 +72,7 @@ import {
   isUsableSubtitle,
   jobErrorMessageKey,
   lastFailureStageOf,
+  mayBeCaptions,
   panelHintForAudioAction,
   resolveAudioAction,
 } from "../../lib/video/audio-action";
@@ -131,6 +128,8 @@ type DetectionState = {
   audioResources?: AudioResourceSummary[];
   generatedTranscripts?: GeneratedTranscriptRecord[];
   panelState?: TabPanelState | null;
+  /** An earlier click waits for the tab's sound, which only a popup can get. */
+  continuesListening?: boolean;
 };
 
 const message = (key: string, substitution?: string) =>
@@ -240,8 +239,8 @@ function sortSubtitlesByLanguagePreference(
  * own while it already takes its video away, so the page is not asked.
  */
 const PAGE_FOCUSED = false;
-/** Choice in the audio source list that is not a file. */
-const LISTEN_CHOICE = "listen";
+/** One-time download of the speech model, as the start button names it. */
+const MODEL_SIZE = `${Math.round(WHISPER_BASE_Q8_TOTAL_BYTES / (1024 * 1024))} MB`;
 /** Longer than it takes for an edit to be stored and reported back. */
 const OWN_EDIT_MS = 1_000;
 
@@ -277,7 +276,9 @@ export default function App() {
    * The panel takes over, so the popup closes: at once, or when the tab is
    * being heard, which Chrome allows only while the popup asks for it.
    */
-  const [closeFor, setCloseFor] = useState<"panel" | "listening" | null>(null);
+  const [closeFor, setCloseFor] = useState<
+    "panel" | "start" | "listening" | null
+  >(null);
   /** The user's last keystroke in a subtitle. */
   const lastEditRef = useRef({ id: "", at: 0 });
   const exportTrackRef = useRef<
@@ -307,6 +308,10 @@ export default function App() {
   const lastDiscoveryRevRef = useRef<number>(-1);
   const lastDiscoveryAtRef = useRef<number>(0);
   const discoveryInFlightRef = useRef<boolean>(false);
+  const continuedRef = useRef(false);
+  const continueListeningRef = useRef<
+    (asAllowedBefore?: boolean) => Promise<void>
+  >(async () => {});
   const lastToastedErrorJobRef = useRef<string | null>(null);
 
   const active = !!(state?.enabled && state.allowed && state.granted);
@@ -390,6 +395,11 @@ export default function App() {
     selectedPlayer,
     ...audioActionHistory(panelState),
   });
+  // Never guessed: without a choice, the source is searched for or heard.
+  const selectedAmbiguousResource =
+    audioAction.kind === "select"
+      ? (audioAction.candidates.find((c) => c.id === selectedMediaId) ?? null)
+      : null;
   // Captions FrilSub has read (or the player holds) are preferred; audio stays
   // one compact click away.
   const hasUsableSubtitles = filterSubtitlesForPlayer(
@@ -463,12 +473,16 @@ export default function App() {
 
   // Only reads local storage; never starts a download.
   const [storedModelBytes, setStoredModelBytes] = useState(0);
+  /** Null until known: no click may download what was not announced. */
+  const [modelMissing, setModelMissing] = useState<boolean | null>(null);
   useEffect(() => {
     if (isGenerating) return;
     let mounted = true;
-    void storedWhisperModelBytes()
-      .then((bytes) => {
-        if (mounted) setStoredModelBytes(bytes);
+    void Promise.all([storedWhisperModelBytes(), isWhisperModelCached()])
+      .then(([bytes, complete]) => {
+        if (!mounted) return;
+        setStoredModelBytes(bytes);
+        setModelMissing(!complete);
       })
       .catch(() => undefined);
     return () => {
@@ -481,6 +495,7 @@ export default function App() {
     await deleteWhisperModelCache().catch(() => false);
     const left = await storedWhisperModelBytes().catch(() => 0);
     setStoredModelBytes(left);
+    setModelMissing(!(await isWhisperModelCached()));
     if (left === 0) toast.success(message("modelDeleted"));
     else toast.error(message("requestFailed"));
   };
@@ -930,7 +945,10 @@ export default function App() {
         return;
       }
       requestTabStreamId(wanted).then(
-        (streamId) => reply({ streamId }),
+        (streamId) => {
+          reply({ streamId });
+          setCloseFor("listening");
+        },
         (error) => reply({ error: listenErrorKey(error) }),
       );
       return true;
@@ -988,6 +1006,110 @@ export default function App() {
     }
   };
 
+  const openFloatingPanel = async () => {
+    if (tabId === null || !state?.origin) return;
+    const discovered = await findPageMedia(tabId, state.origin);
+    let latestState: DetectionState | null = null;
+    if (discovered) {
+      const reg = (await chrome.runtime
+        .sendMessage({
+          type: "REGISTER_DISCOVERED_PAGE_MEDIA",
+          tabId,
+          revision: tabRevisionRef.current,
+          documentId: discovered.documentId,
+          focused: PAGE_FOCUSED,
+          players: discovered.players,
+          trackElements: discovered.trackElements,
+          nativeTracks: discovered.nativeTracks,
+          directVideoMedia: discovered.directVideoMedia,
+          resources: discovered.resources,
+        })
+        .catch(() => null)) as Reply<DetectionState> | null;
+      if (reg?.ok) {
+        latestState = reg;
+        setState(reg);
+        setItems(reg.subtitles);
+        setAudioItems(reg.audioResources ?? []);
+        setGeneratedRecords(reg.generatedTranscripts ?? []);
+      }
+    }
+    // The service worker also knows a player the page hides for now.
+    const foundPlayers = filterMeaningfulVideoPlayers(
+      latestState?.panelState?.players ?? discovered?.players ?? [],
+    );
+
+    const chosen =
+      foundPlayers.find((p) => p.id === playerId) ??
+      selectPreferredVideoPlayer(foundPlayers);
+    const nextPlayerId = chosen?.id ?? null;
+
+    const position = await getFloatingPanelPosition();
+    const baseState: TabPanelState =
+      latestState?.panelState ??
+      panelState ??
+      createEmptyTabPanelState(
+        tabId,
+        tabRevisionRef.current,
+        state.origin,
+        targetLanguage,
+        discovered?.documentId ?? "",
+      );
+    const mountState: TabPanelState = {
+      ...baseState,
+      selectedPlayerId: nextPlayerId,
+      players: foundPlayers,
+      panelOpen: true,
+    };
+    const latestSubtitles = latestState?.subtitles ?? items;
+    const latestAudio = latestState?.audioResources ?? audioItems;
+    const latestGenerated =
+      latestState?.generatedTranscripts ?? generatedRecords;
+    const latestCap = resolveTabMediaCapability({
+      origin: state.origin,
+      subtitles: latestSubtitles,
+      generatedTranscripts: latestGenerated,
+      audioResources: latestAudio,
+      players: foundPlayers,
+      selectedPlayer: chosen,
+    });
+    const mountHint = panelHintForAudioAction(
+      resolveAudioAction({
+        mediaAvailability: latestCap.mediaAvailability,
+        selectedPlayer: chosen,
+        ...audioActionHistory(mountState),
+      }),
+      {
+        hasOriginal: Boolean(
+          mountState.originalTrack ?? mountState.recognizedOriginalTrack,
+        ),
+        hasCandidates:
+          latestCap.subtitleCount > 0 || latestCap.generatedCount > 0,
+      },
+    );
+    const mountHintKind: PanelEmptyHintKind = active
+      ? mountHint.hintKind
+      : "detection_off";
+    const canGenerateAudio = active && mountHint.canGenerateAudio;
+
+    const mounted = await openOrUpdateFloatingPanel(
+      tabId,
+      buildFloatingPanelPayload(mountState, position, mountHintKind, {
+        canGenerateAudio,
+      }),
+    );
+    if (!mounted) throw new Error("subtitleUnavailable");
+
+    const res = (await chrome.runtime.sendMessage({
+      type: "SET_PANEL_VISIBILITY",
+      tabId,
+      revision: tabRevisionRef.current,
+      open: true,
+      playerId: nextPlayerId,
+      players: foundPlayers,
+    })) as Reply<{ panelState: TabPanelState }>;
+    if (res.ok && res.panelState) setPanelState(res.panelState);
+  };
+
   const toggleFloatingPanel = async () => {
     if (tabId === null || !state?.origin || panelPending) return;
     setPanelPending(true);
@@ -1010,109 +1132,8 @@ export default function App() {
       });
       if (!granted) throw new Error("permissionDenied");
 
-      const discovered = await findPageMedia(tabId, state.origin);
-      let latestState: DetectionState | null = null;
-      if (discovered) {
-        const reg = (await chrome.runtime
-          .sendMessage({
-            type: "REGISTER_DISCOVERED_PAGE_MEDIA",
-            tabId,
-            revision: tabRevisionRef.current,
-            documentId: discovered.documentId,
-            focused: PAGE_FOCUSED,
-            players: discovered.players,
-            trackElements: discovered.trackElements,
-            nativeTracks: discovered.nativeTracks,
-            directVideoMedia: discovered.directVideoMedia,
-            resources: discovered.resources,
-          })
-          .catch(() => null)) as Reply<DetectionState> | null;
-        if (reg?.ok) {
-          latestState = reg;
-          setState(reg);
-          setItems(reg.subtitles);
-          setAudioItems(reg.audioResources ?? []);
-          setGeneratedRecords(reg.generatedTranscripts ?? []);
-        }
-      }
-      // The service worker also knows a player the page hides for now.
-      const foundPlayers = filterMeaningfulVideoPlayers(
-        latestState?.panelState?.players ?? discovered?.players ?? [],
-      );
-
-      const chosen =
-        foundPlayers.find((p) => p.id === playerId) ??
-        selectPreferredVideoPlayer(foundPlayers);
-      const nextPlayerId = chosen?.id ?? null;
-
-      const position = await getFloatingPanelPosition();
-      const baseState: TabPanelState =
-        latestState?.panelState ??
-        panelState ??
-        createEmptyTabPanelState(
-          tabId,
-          tabRevisionRef.current,
-          state.origin,
-          targetLanguage,
-          discovered?.documentId ?? "",
-        );
-      const mountState: TabPanelState = {
-        ...baseState,
-        selectedPlayerId: nextPlayerId,
-        players: foundPlayers,
-        panelOpen: true,
-      };
-      const latestSubtitles = latestState?.subtitles ?? items;
-      const latestAudio = latestState?.audioResources ?? audioItems;
-      const latestGenerated =
-        latestState?.generatedTranscripts ?? generatedRecords;
-      const latestCap = resolveTabMediaCapability({
-        origin: state.origin,
-        subtitles: latestSubtitles,
-        generatedTranscripts: latestGenerated,
-        audioResources: latestAudio,
-        players: foundPlayers,
-        selectedPlayer: chosen,
-      });
-      const mountHint = panelHintForAudioAction(
-        resolveAudioAction({
-          mediaAvailability: latestCap.mediaAvailability,
-          selectedPlayer: chosen,
-          ...audioActionHistory(mountState),
-        }),
-        {
-          hasOriginal: Boolean(
-            mountState.originalTrack ?? mountState.recognizedOriginalTrack,
-          ),
-          hasCandidates:
-            latestCap.subtitleCount > 0 || latestCap.generatedCount > 0,
-        },
-      );
-      const mountHintKind: PanelEmptyHintKind = active
-        ? mountHint.hintKind
-        : "detection_off";
-      const canGenerateAudio = active && mountHint.canGenerateAudio;
-
-      const mounted = await openOrUpdateFloatingPanel(
-        tabId,
-        buildFloatingPanelPayload(mountState, position, mountHintKind, {
-          canGenerateAudio,
-        }),
-      );
-      if (!mounted) throw new Error("subtitleUnavailable");
-
-      const res = (await chrome.runtime.sendMessage({
-        type: "SET_PANEL_VISIBILITY",
-        tabId,
-        revision: tabRevisionRef.current,
-        open: true,
-        playerId: nextPlayerId,
-        players: foundPlayers,
-      })) as Reply<{ panelState: TabPanelState }>;
-      if (res.ok && res.panelState) {
-        setPanelState(res.panelState);
-        setCloseFor((current) => current ?? "panel");
-      }
+      await openFloatingPanel();
+      setCloseFor("panel");
     } catch (error) {
       toast.error(localizedError(error));
     } finally {
@@ -1286,12 +1307,7 @@ export default function App() {
 
   const handleStartGeneration = async (
     resource: AudioResourceSummary,
-    options?: {
-      allowSttModelDownload?: boolean;
-      allowTranslationDownload?: boolean;
-    },
-  ) => {
-    if (tabId === null) return;
+  ): Promise<boolean> => {
     const res = (await chrome.runtime
       .sendMessage({
         type: "START_TAB_GENERATION",
@@ -1301,8 +1317,8 @@ export default function App() {
         sourceLanguage,
         targetLanguage,
         withTranslation: true,
-        allowSttModelDownload: Boolean(options?.allowSttModelDownload),
-        allowTranslationDownload: Boolean(options?.allowTranslationDownload),
+        allowSttModelDownload: modelMissing !== null,
+        allowTranslationDownload: false,
         ...(selectedPlayer?.currentTimeMs !== undefined
           ? { priorityStartMs: selectedPlayer.currentTimeMs }
           : {}),
@@ -1319,6 +1335,7 @@ export default function App() {
     } else if (res.panelState) {
       setPanelState(res.panelState);
     }
+    return res.ok;
   };
 
   // Answers the speech model prompt for the job that asked. A job listening to
@@ -1348,45 +1365,70 @@ export default function App() {
     }
   };
 
-  // One action for "get subtitles for this video". The page can only be
-  // inspected for its <video> with the optional scripting permission, so it is
-  // requested here, inside the click that needs it.
-  const handlePrimaryAction = async (preferAudio = false) => {
-    if (tabId === null || primaryPending) return;
+  /** Captions of the video, or else its sound. Tells what came of it. */
+  const startFromVideo = async (
+    preferAudio: boolean,
+  ): Promise<"started" | "listen" | "failed"> => {
+    const res = (await chrome.runtime.sendMessage({
+      type: "START_TAB_PRIMARY_ACTION",
+      tabId,
+      revision: tabRevisionRef.current,
+      preferAudio,
+      allowSttModelDownload: modelMissing !== null,
+    })) as Reply<{ panelState?: TabPanelState }> & {
+      needsListening?: boolean;
+      failedStage?: string;
+    };
+    if (res.ok) {
+      if (res.panelState) setPanelState(res.panelState);
+      return "started";
+    }
+    if (res.needsListening) return "listen";
+    if (res.error) {
+      toast.error(
+        describeFailure(
+          message(res.error) || res.error,
+          failureStageFor(
+            res.error,
+            isFailureStage(res.failedStage) ? res.failedStage : undefined,
+          ),
+        ),
+      );
+    }
+    return "failed";
+  };
+
+  /** Hears the tab. The button that led here says so, and what stays private. */
+  const startListening = async (
+    allowSttModelDownload = modelMissing !== null,
+  ) => {
+    if (tabId === null) return;
+    if (!(await chrome.permissions.contains(TAB_AUDIO_PERMISSION))) {
+      throw new Error("permissionDenied");
+    }
+    const res = (await chrome.runtime.sendMessage({
+      type: "START_TAB_LISTENING",
+      tabId,
+      revision: tabRevisionRef.current,
+      allowSttModelDownload,
+      ...(supportsOffscreen()
+        ? {
+            streamId: await requestTabStreamId(tabId).catch((error) => {
+              throw new Error(listenErrorKey(error));
+            }),
+          }
+        : {}),
+    })) as Reply<{ panelState?: TabPanelState }>;
+    if (!res.ok) throw new Error(res.error ?? "listenFailed");
+    if (res.panelState) setPanelState(res.panelState);
+    setCloseFor("listening");
+  };
+
+  const runStart = async (steps: () => Promise<void>) => {
+    if (tabId === null || !state?.origin || primaryPending) return;
     setPrimaryPending(true);
     try {
-      const granted = await chrome.permissions.request({
-        permissions: ["scripting"],
-      });
-      if (!granted) throw new Error("permissionDenied");
-      const res = (await chrome.runtime.sendMessage({
-        type: "START_TAB_PRIMARY_ACTION",
-        tabId,
-        revision: tabRevisionRef.current,
-        ...(preferAudio ? { preferAudio: true } : {}),
-      })) as Reply<{ panelState?: TabPanelState }> & {
-        needsSource?: boolean;
-        needsListening?: boolean;
-        failedStage?: string;
-      };
-      if (res.ok && res.panelState) setPanelState(res.panelState);
-      else if (!res.ok && (res.needsSource || res.needsListening)) {
-        // The next step appears in place of this button; say why it changed.
-        toast.info(
-          message(res.needsSource ? "mediaSelectSource" : "listenInstead"),
-        );
-      } else if (!res.ok && res.error) {
-        const text = message(res.error) || res.error;
-        toast.error(
-          describeFailure(
-            text,
-            failureStageFor(
-              res.error,
-              isFailureStage(res.failedStage) ? res.failedStage : undefined,
-            ),
-          ),
-        );
-      }
+      await steps();
       await refresh(tabId);
     } catch (error) {
       const key = error instanceof Error ? error.message : "requestFailed";
@@ -1396,44 +1438,56 @@ export default function App() {
     }
   };
 
-  // A separate, explicit start: hearing the tab is never a silent fallback.
-  const handleStartListening = async () => {
-    if (tabId === null || primaryPending) return;
-    setPrimaryPending(true);
-    try {
-      if (!(await chrome.permissions.request(TAB_AUDIO_PERMISSION))) {
-        throw new Error("permissionDenied");
-      }
-      const res = (await chrome.runtime.sendMessage({
-        type: "START_TAB_LISTENING",
-        tabId,
-        revision: tabRevisionRef.current,
-        ...(supportsOffscreen()
-          ? {
-              streamId: await requestTabStreamId(tabId).catch((error) => {
-                throw new Error(listenErrorKey(error));
-              }),
-            }
-          : {}),
-      })) as Reply<{ panelState?: TabPanelState }>;
-      if (!res.ok) throw new Error(res.error ?? "listenFailed");
-      if (res.panelState) setPanelState(res.panelState);
-      setCloseFor("listening");
-      if (!res.panelState?.panelOpen) await toggleFloatingPanel();
-    } catch (error) {
-      const key = error instanceof Error ? error.message : "listenFailed";
-      toast.error(
-        describeFailure(
-          localizedError(error),
-          failureStageFor(key, "acquisition"),
-        ),
-      );
-    } finally {
-      setPrimaryPending(false);
-    }
-  };
+  /**
+   * Everything after the one click: the panel, then the chosen subtitles, the
+   * video's captions, its media file, or the sound of the tab, whichever comes
+   * first. Translation follows by itself.
+   */
+  const showSubtitles = (preferAudio = false) =>
+    runStart(async () => {
+      const resumes = Boolean(partialRecord);
+      const showsChosen = hasChosen && !preferAudio;
+      const needsAudio = preferAudio || resumes || !hasUsableSubtitles;
+      // Chrome asks only inside the click, so ask for all it may need.
+      const granted = await chrome.permissions.request({
+        permissions: [
+          "scripting",
+          ...(!showsChosen && needsAudio && audioAction.kind !== "unsupported"
+            ? (["tabCapture"] as const)
+            : []),
+        ],
+      });
+      if (!granted) throw new Error("permissionDenied");
+      if (!panelOpen) await openFloatingPanel();
 
-  const handleStartTranslation = async (allowTranslationDownload = false) => {
+      if (showsChosen) {
+        if (!translatedTrack && !isTranslating) {
+          await handleStartTranslation(false, true);
+        }
+        setCloseFor("start");
+        return;
+      }
+      const listensAtOnce =
+        audioAction.kind === "listen" &&
+        (preferAudio ||
+          resumes ||
+          (generatedRecords.length === 0 && !items.some(mayBeCaptions)));
+      const started = listensAtOnce
+        ? "listen"
+        : selectedAmbiguousResource
+          ? (await handleStartGeneration(selectedAmbiguousResource))
+            ? "started"
+            : "failed"
+          : await startFromVideo(preferAudio || resumes);
+      if (started === "listen") await startListening();
+      else if (started === "started") setCloseFor("start");
+    });
+
+  const handleStartTranslation = async (
+    allowTranslationDownload = false,
+    /** The original is as good when it is already in the viewer's language. */
+    acceptsOriginal = false,
+  ) => {
     if (tabId === null) return;
     const res = (await chrome.runtime
       .sendMessage({
@@ -1447,6 +1501,9 @@ export default function App() {
       panelState?: TabPanelState;
     }>;
     if (!res.ok) {
+      if (acceptsOriginal && res.error === "translationRouteSameLanguage") {
+        return;
+      }
       toast.error(localizedError(new Error(res.error ?? "translationFailed")));
     } else if (res.panelState) {
       setPanelState(res.panelState);
@@ -1629,50 +1686,24 @@ export default function App() {
   ) => {
     if (!sourceTrack || hasCueTimingErrors) return;
     if (exported === "translated" && !translatedTrack) return;
-    const partial = !coverageOf(exported).complete;
-    const track =
-      exported === "translated" && translatedTrack
-        ? withoutEmptyCues(translatedTrack)
-        : sourceTrack;
-    const result = serializeSubtitleTrack(track, format);
-    if (!result.ok) {
+    const file = buildExportFile({
+      original: sourceTrack,
+      ...(exported === "translated" ? { translated: translatedTrack } : {}),
+      format,
+      sourceName: draft?.filename ?? "subtitle",
+      targetLanguage,
+      generated: isGenerated,
+      edited: isEdited,
+      partial: !coverageOf(exported).complete,
+    });
+    if (!file) {
       toast.error(message("timingUnavailable"));
       return;
     }
-    const exportTargetLang = translatedTrack?.language ?? targetLanguage;
     downloadBlob(
-      new Blob([result.content], { type: result.mimeType }),
-      subtitleExportFilename(
-        draft?.filename ?? "subtitle",
-        format,
-        [
-          isGenerated ? "generated" : "",
-          exported === "translated"
-            ? exportTargetLang
-            : isEdited
-              ? "edited"
-              : isGenerated
-                ? ""
-                : "original",
-          partial ? "partial" : "",
-        ]
-          .filter(Boolean)
-          .join("-"),
-      ),
+      new Blob([file.content], { type: file.mimeType }),
+      file.filename,
     );
-  };
-
-  /** Starts the subtitles of the video, or goes on with unfinished ones. */
-  const generateFromAudio = () => {
-    if (
-      hasUsableSubtitles &&
-      audioAction.kind === "generate" &&
-      audioAction.resource
-    ) {
-      void handleStartGeneration(audioAction.resource);
-    } else {
-      void handlePrimaryAction(hasUsableSubtitles);
-    }
   };
 
   const exportView = (format: SubtitleExportFormat, finishFirst = false) => {
@@ -1681,7 +1712,9 @@ export default function App() {
       return;
     }
     setPendingExport({ format, view });
-    if (!isGenerating && !isTranslating) generateFromAudio();
+    if (!isGenerating && !isTranslating) {
+      void runStart(async () => void (await startFromVideo(true)));
+    }
   };
 
   // Exports once nothing is missing, or says that the rest cannot be made.
@@ -1720,13 +1753,44 @@ export default function App() {
     activeJob?.status !== "generating";
   useEffect(() => {
     if (!closeFor || !panelOpen || popupIsBusy || waitsForTabSound) return;
-    // A failed start is explained here, where it can be tried again.
-    if (closeFor === "listening" && activeJob?.status !== "generating") {
-      if (activeJob?.status === "error") setCloseFor(null);
+    const status = activeJob?.status;
+    if (closeFor !== "panel" && status === "error") {
+      // The file could not be read after all: the click covers the sound too.
+      const listens = closeFor === "start" && audioAction.kind === "listen";
+      setCloseFor(null);
+      if (listens) void continueListeningRef.current();
+      // Otherwise the failure is explained here, where it can be tried again.
+      return;
+    }
+    if (closeFor === "listening" && status !== "generating") return;
+    if (
+      closeFor === "start" &&
+      (needsSttConsent || status === "starting" || status === "extracting")
+    ) {
       return;
     }
     window.close();
-  }, [activeJob?.status, closeFor, panelOpen, popupIsBusy, waitsForTabSound]);
+  }, [
+    activeJob?.status,
+    audioAction.kind,
+    closeFor,
+    needsSttConsent,
+    panelOpen,
+    popupIsBusy,
+    waitsForTabSound,
+  ]);
+
+  // The page took its video away at the click, and it has come back since.
+  continueListeningRef.current = (asAllowedBefore) =>
+    runStart(() => startListening(asAllowedBefore ? false : undefined));
+  const continuesListening = Boolean(state?.continuesListening);
+  const ready = active && modelMissing !== null;
+  useEffect(() => {
+    if (!continuesListening || !ready || continuedRef.current) return;
+    continuedRef.current = true;
+    // The service worker knows what that click allowed.
+    void continueListeningRef.current(true);
+  }, [continuesListening, ready]);
 
   const copy = async () => {
     if (!displayText) return;
@@ -1782,14 +1846,23 @@ export default function App() {
       isTranslating ||
       (Boolean(partialRecord) && audioAction.kind === "generate"));
   const hasActiveSubtitle = Boolean(draft || loading || isGenerating);
-  const showMediaActions =
-    !hasActiveSubtitle ||
-    Boolean(partialRecord) ||
-    (generationFailed && !isGenerating);
+  /** The start button shows these subtitles and needs no sound. */
+  const hasChosen = Boolean(sourceTrack) && !partialRecord && !generationFailed;
+  const offersStart =
+    (!hasActiveSubtitle ||
+      Boolean(partialRecord) ||
+      generationFailed ||
+      !panelOpen) &&
+    // Protected and live video can still have captions.
+    (audioAction.kind !== "unsupported" ||
+      Boolean(draft) ||
+      items.some(mayBeCaptions));
   // With usable captions, audio stays one explicit click away, even while they show.
-  const offerCompactAudio =
+  const offersAudio =
     hasUsableSubtitles &&
-    (audioAction.kind === "generate" || audioAction.kind === "listen");
+    !partialRecord &&
+    audioAction.kind !== "unsupported" &&
+    audioAction.kind !== "none";
 
   // Independent session memo handlers (strictly isolated from detected/generated tracks).
   const memoDisplayText = memoView === "translated" ? memoTranslatedText : memo;
@@ -1977,17 +2050,6 @@ export default function App() {
     );
   };
 
-  // Strict ambiguous handling: NEVER auto-select the first candidate.
-  const selectedAmbiguousResource =
-    audioAction.kind === "select"
-      ? (audioAction.candidates.find((c) => c.id === selectedMediaId) ?? null)
-      : null;
-
-  const listenChosen =
-    audioAction.kind === "select" &&
-    audioAction.canListen &&
-    selectedMediaId === LISTEN_CHOICE;
-
   const changeSourceLanguage = (lang: string) =>
     void handleChangeLanguages(lang, targetLanguage, false);
   const changeTargetLanguage = (lang: string) =>
@@ -2002,10 +2064,6 @@ export default function App() {
         onChangeSourceLanguage: changeSourceLanguage,
         onChangeTargetLanguage: changeTargetLanguage,
       };
-  const hasUncheckedFiles = sortedItems.some(
-    (entry) => entry.status === undefined,
-  );
-
   return (
     <main className="popup">
       {/* 1. Header */}
@@ -2126,7 +2184,7 @@ export default function App() {
                     "sttConsentPrompt",
                     activeJob?.pendingModelSizeBytes
                       ? `${Math.round(activeJob.pendingModelSizeBytes / (1024 * 1024))} MB`
-                      : "76 MB",
+                      : MODEL_SIZE,
                   )}
                 </p>
                 <div className="flex items-center gap-1.5">
@@ -2148,88 +2206,64 @@ export default function App() {
                   </Button>
                 </div>
               </div>
-            ) : !showMediaActions &&
-              !offerCompactAudio ? null : audioAction.kind === "generate" ? (
-              <AudioActionRow
-                icon="generate"
-                note={
-                  partialRecord
-                    ? message("cachePartialNotice")
-                    : hasUncheckedFiles
-                      ? message("candidatesUnchecked")
-                      : hasUsableSubtitles || draft
-                        ? ""
-                        : message("emptyTitle")
-                }
-                {...(hasUncheckedFiles && !partialRecord
-                  ? { help: message("candidatesHelp") }
-                  : {})}
+            ) : offersStart || offersAudio ? (
+              <StartAction
                 action={message(
-                  partialRecord
-                    ? "resumeRemaining"
-                    : hasUsableSubtitles
+                  primaryPending
+                    ? "loading"
+                    : !offersStart
                       ? "generateFromAudio"
-                      : "generateSubtitles",
+                      : partialRecord
+                        ? "resumeRemaining"
+                        : "showSubtitles",
                 )}
-                quiet={hasUsableSubtitles}
-                disabled={primaryPending}
-                onAction={generateFromAudio}
-                languages={jobLanguages}
-              />
-            ) : audioAction.kind === "select" ? (
-              <AudioActionRow
-                icon="generate"
-                {...(listenChosen
-                  ? {
-                      note: message("listenPrivacy"),
-                      help: message("listenHelp"),
-                    }
-                  : {})}
-                action={message(
-                  listenChosen ? "listenStart" : "generateSubtitles",
-                )}
-                disabled={
-                  primaryPending ||
-                  (!listenChosen && !selectedAmbiguousResource)
+                notices={
+                  audioAction.kind === "unsupported" ||
+                  (hasChosen && !offersAudio)
+                    ? []
+                    : [
+                        ...(partialRecord
+                          ? [message("cachePartialNotice")]
+                          : []),
+                        message("startNotice"),
+                        ...(modelMissing
+                          ? [message("startModelNotice", MODEL_SIZE)]
+                          : []),
+                      ]
                 }
-                onAction={() => {
-                  if (listenChosen) void handleStartListening();
-                  else if (selectedAmbiguousResource) {
-                    void handleStartGeneration(selectedAmbiguousResource);
-                  }
-                }}
+                help={
+                  audioAction.kind === "unsupported"
+                    ? undefined
+                    : message("listenHelp")
+                }
+                disabled={primaryPending}
+                onAction={() => void showSubtitles(!offersStart)}
+                secondary={
+                  offersStart && offersAudio
+                    ? {
+                        action: message("generateFromAudio"),
+                        onAction: () => void showSubtitles(true),
+                      }
+                    : undefined
+                }
                 languages={jobLanguages}
               >
-                <select
-                  className="media-select"
-                  aria-label={message("mediaSelectSource")}
-                  value={selectedMediaId}
-                  onChange={(event) => setSelectedMediaId(event.target.value)}
-                >
-                  <option value="">{message("mediaSelectPlaceholder")}</option>
-                  {audioAction.candidates.map((cand) => (
-                    <option key={cand.id} value={cand.id}>
-                      {cand.name}
-                    </option>
-                  ))}
-                  {audioAction.canListen && (
-                    <option value={LISTEN_CHOICE}>
-                      {message("mediaSelectListen")}
-                    </option>
-                  )}
-                </select>
-              </AudioActionRow>
-            ) : audioAction.kind === "listen" ? (
-              <AudioActionRow
-                icon="listen"
-                note={message("listenPrivacy")}
-                help={message("listenHelp")}
-                action={message(partialRecord ? "listenResume" : "listenStart")}
-                quiet={hasUsableSubtitles}
-                disabled={primaryPending}
-                onAction={() => void handleStartListening()}
-                languages={jobLanguages}
-              />
+                {audioAction.kind === "select" && (
+                  <select
+                    className="media-select"
+                    aria-label={message("mediaSelectSource")}
+                    value={selectedMediaId}
+                    onChange={(event) => setSelectedMediaId(event.target.value)}
+                  >
+                    <option value="">{message("mediaSelectAuto")}</option>
+                    {audioAction.candidates.map((cand) => (
+                      <option key={cand.id} value={cand.id}>
+                        {cand.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </StartAction>
             ) : audioAction.kind === "unsupported" ? (
               <section className="empty-state">
                 {!hasUsableSubtitles && <p>{message("emptyTitle")}</p>}
@@ -2240,11 +2274,6 @@ export default function App() {
                       : "mediaUnsupportedLive",
                   )}
                 </p>
-              </section>
-            ) : generatedRecords.length === 0 && sortedItems.length === 0 ? (
-              <section className="empty-state">
-                <p>{message("emptyTitle")}</p>
-                <p>{message("emptyBody")}</p>
               </section>
             ) : null}
             {generationFailed &&

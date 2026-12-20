@@ -20,6 +20,7 @@ import {
   saveTabPanelState,
   upsertCachedTabTranslation,
 } from "../lib/video/panel-state";
+import type { SubtitleTrack } from "../types/subtitle";
 
 describe("floating subtitle panel helpers and shared state", () => {
   it("resolves active cues accurately including overlapping cues and boundaries", () => {
@@ -246,6 +247,7 @@ describe("floating subtitle panel helpers and shared state", () => {
       { type: "PANEL_SELECT_SOURCE", kind: "generated", id: "g1" },
       { type: "PANEL_CONFIRM_SPEECH_MODEL" },
       { type: "PANEL_OPEN_POPUP" },
+      { type: "PANEL_EXPORT" },
     ]) {
       expect(isPanelRuntimeMessage(valid)).toBe(true);
     }
@@ -257,6 +259,34 @@ describe("floating subtitle panel helpers and shared state", () => {
     ]) {
       expect(isPanelRuntimeMessage(invalid)).toBe(false);
     }
+  });
+
+  it("shows subtitles in the viewer's own language without an error", () => {
+    const track: SubtitleTrack = {
+      id: "s",
+      origin: "detected",
+      timing: "timed",
+      format: "vtt",
+      language: "ko",
+      plainText: "줄",
+      diagnostics: [],
+      cues: [{ id: "1", sourceIndex: 0, startMs: 0, endMs: 1000, text: "줄" }],
+    };
+    const error = (view: "original" | "translated") =>
+      buildFloatingPanelPayload(
+        {
+          ...createEmptyTabPanelState(1, 1, "https://a.test", "ko", "d"),
+          originalTrack: track,
+          view,
+          translationStatus: {
+            state: "error",
+            errorKey: "translationRouteSameLanguage",
+          },
+        },
+        DEFAULT_FLOATING_PANEL_POSITION,
+      ).errorMessage;
+    expect(error("original")).toBeUndefined();
+    expect(error("translated")).toBeTruthy();
   });
 
   it("asks for the speech model itself and sends the rest to the popup", () => {

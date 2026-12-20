@@ -14,9 +14,6 @@
   "emptyTitle": {
     "message": "감지된 자막이 없습니다."
   },
-  "emptyBody": {
-    "message": "자막을 켜고 영상을 재생하거나 페이지를 새로고침하세요."
-  },
   "permissionDenied": {
     "message": "사이트 접근 권한이 허용되지 않았습니다."
   },
@@ -239,9 +236,6 @@
   "audioDecoderUnavailable": {
     "message": "이 브라우저에서는 오프라인 오디오 디코딩을 사용할 수 없습니다."
   },
-  "generateSubtitles": {
-    "message": "자막 생성"
-  },
   "sttUnavailable": {
     "message": "이 기기에서 사용할 수 있는 로컬 STT 엔진이 없습니다."
   },
@@ -344,12 +338,6 @@
   "panelUntimedHint": {
     "message": "동기화 재생에 필요한 타임스탬프가 없습니다."
   },
-  "mediaSelectPlaceholder": {
-    "message": "감지된 미디어 소스를 선택하세요…"
-  },
-  "mediaSelectListen": {
-    "message": "해당 없음: 탭 소리 듣기"
-  },
   "panelHintDetectionOff": {
     "message": "자막을 찾으려면 FrilSub에서 감지를 켜세요."
   },
@@ -379,15 +367,6 @@
   },
   "retry": {
     "message": "다시 시도"
-  },
-  "listenStart": {
-    "message": "탭 소리 듣기"
-  },
-  "listenInstead": {
-    "message": "이 동영상의 오디오를 직접 읽을 수 없습니다. 대신 탭 소리를 들을 수 있습니다."
-  },
-  "listenResume": {
-    "message": "이어서 듣기"
   },
   "listeningToTab": {
     "message": "듣는 중"
@@ -449,9 +428,6 @@
   "generateFromAudio": {
     "message": "오디오로 자막 만들기"
   },
-  "candidatesUnchecked": {
-    "message": "위 파일은 자막이 아닐 수 있습니다."
-  },
   "subtitleStatus_chapters": {
     "message": "챕터"
   },
@@ -469,12 +445,6 @@
   },
   "help": {
     "message": "도움말"
-  },
-  "candidatesHelp": {
-    "message": "파일을 먼저 확인하고, 자막이 없으면 오디오로 만듭니다."
-  },
-  "listenPrivacy": {
-    "message": "소리는 기기 밖으로 나가지 않고 저장되지 않습니다."
   },
   "listenHelp": {
     "message": "이 플레이어는 미디어 파일을 제공하지 않아, 동영상이 재생되는 동안 소리를 듣고 자막을 만듭니다. 재생한 부분만 몇 초 늦게 만들어집니다. 동영상에 자막이 있다면 플레이어에서 자막을 껐다 켜는 편이 더 빠릅니다."
@@ -523,5 +493,17 @@
   },
   "panelOpenPopup": {
     "message": "FrilSub 열기"
+  },
+  "showSubtitles": {
+    "message": "자막 띄우기"
+  },
+  "startNotice": {
+    "message": "영상에 자막이 있으면 사용하고, 없으면 소리로 만듭니다. 필요하면 이 탭의 소리를 듣습니다. 소리는 기기 밖으로 나가지 않고 저장되지 않습니다."
+  },
+  "startModelNotice": {
+    "message": "소리로 만들 때 음성 모델($1)을 처음 한 번 내려받습니다."
+  },
+  "mediaSelectAuto": {
+    "message": "영상 소스 자동 선택"
   }
 }

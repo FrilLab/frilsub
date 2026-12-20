@@ -20,8 +20,7 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
         validRevision(message.revision) &&
         typeof message.documentId === "string" &&
         message.documentId.length <= 128 &&
-        (message.focused === undefined ||
-          typeof message.focused === "boolean") &&
+        isOptionalBoolean(message.focused) &&
         Array.isArray(message.players) &&
         Array.isArray(message.trackElements) &&
         Array.isArray(message.nativeTracks) &&
@@ -90,13 +89,14 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
     case "START_TAB_PRIMARY_ACTION":
       return (
         validRevision(message.revision) &&
-        (message.preferAudio === undefined ||
-          typeof message.preferAudio === "boolean")
+        isOptionalBoolean(message.preferAudio) &&
+        isOptionalBoolean(message.allowSttModelDownload)
       );
     case "START_TAB_LISTENING":
       return (
         validRevision(message.revision) &&
-        (message.streamId === undefined || validId(message.streamId))
+        (message.streamId === undefined || validId(message.streamId)) &&
+        isOptionalBoolean(message.allowSttModelDownload)
       );
     case "START_TAB_TRANSLATION":
       return validRevision(message.revision);
@@ -148,6 +148,10 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
     default:
       return false;
   }
+}
+
+function isOptionalBoolean(value: unknown): boolean {
+  return value === undefined || typeof value === "boolean";
 }
 
 function validId(value: unknown): value is string {
@@ -245,7 +249,7 @@ export function isPanelRuntimeMessage(
     case "PANEL_REQUEST_TRANSLATE":
       return (
         (message.resourceId === undefined || validId(message.resourceId)) &&
-        (message.resume === undefined || typeof message.resume === "boolean")
+        isOptionalBoolean(message.resume)
       );
     case "PANEL_SELECT_SOURCE":
       return (
@@ -254,6 +258,7 @@ export function isPanelRuntimeMessage(
       );
     case "PANEL_CONFIRM_SPEECH_MODEL":
     case "PANEL_OPEN_POPUP":
+    case "PANEL_EXPORT":
     case "PANEL_CANCEL_JOB":
     case "PANEL_CLOSED_BY_USER":
     case "PANEL_VIDEO_REPLACED":

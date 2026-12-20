@@ -14,9 +14,6 @@
   "emptyTitle": {
     "message": "字幕は検出されませんでした。"
   },
-  "emptyBody": {
-    "message": "字幕を有効にして動画を再生するか、ページを再読み込みしてください。"
-  },
   "permissionDenied": {
     "message": "サイトへのアクセスが許可されませんでした。"
   },
@@ -239,9 +236,6 @@
   "audioDecoderUnavailable": {
     "message": "このブラウザーではオフライン音声デコードを利用できません。"
   },
-  "generateSubtitles": {
-    "message": "字幕を生成"
-  },
   "sttUnavailable": {
     "message": "このデバイスで利用できるローカル STT エンジンがありません。"
   },
@@ -344,12 +338,6 @@
   "panelUntimedHint": {
     "message": "同期再生に必要なタイムスタンプがありません。"
   },
-  "mediaSelectPlaceholder": {
-    "message": "検出されたメディアソースを選択…"
-  },
-  "mediaSelectListen": {
-    "message": "該当なし：タブの音声を聞く"
-  },
   "panelHintDetectionOff": {
     "message": "字幕を検出するには FrilSub で検出をオンにしてください。"
   },
@@ -379,15 +367,6 @@
   },
   "retry": {
     "message": "再試行"
-  },
-  "listenStart": {
-    "message": "タブの音声を聞く"
-  },
-  "listenInstead": {
-    "message": "この動画の音声を直接読み取れません。代わりにタブの音声を聞くことができます。"
-  },
-  "listenResume": {
-    "message": "続きを聞く"
   },
   "listeningToTab": {
     "message": "聞き取り中"
@@ -449,9 +428,6 @@
   "generateFromAudio": {
     "message": "音声から字幕を作成"
   },
-  "candidatesUnchecked": {
-    "message": "上のファイルは字幕ではない場合があります。"
-  },
   "subtitleStatus_chapters": {
     "message": "チャプター"
   },
@@ -469,12 +445,6 @@
   },
   "help": {
     "message": "ヘルプ"
-  },
-  "candidatesHelp": {
-    "message": "まずファイルを確認し、字幕がなければ音声から作成します。"
-  },
-  "listenPrivacy": {
-    "message": "音声は端末内で処理し、保存しません。"
   },
   "listenHelp": {
     "message": "このプレーヤーはメディアファイルを提供していないため、動画の再生中に音声を聞いて字幕を作成します。再生した部分だけが数秒遅れて作成されます。動画に字幕がある場合は、プレーヤーで字幕をオフにしてからオンにする方が速く済みます。"
@@ -523,5 +493,17 @@
   },
   "panelOpenPopup": {
     "message": "FrilSub を開く"
+  },
+  "showSubtitles": {
+    "message": "字幕を表示"
+  },
+  "startNotice": {
+    "message": "動画に字幕があれば使い、なければ音声から作成します。必要な場合はこのタブの音声を聞き取ります。音声は端末の外に送信されず、保存もされません。"
+  },
+  "startModelNotice": {
+    "message": "音声から作成するとき、音声モデル($1)を初回のみダウンロードします。"
+  },
+  "mediaSelectAuto": {
+    "message": "ソースを自動で選択"
   }
 }

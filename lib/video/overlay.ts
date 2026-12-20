@@ -58,6 +58,7 @@ export interface FloatingPanelLabels {
   readonly chooseSource: string;
   readonly resume: string;
   readonly openPopup: string;
+  readonly download: string;
   readonly downloadSpeechModel: string;
 }
 
@@ -944,7 +945,12 @@ export function mountFloatingSubtitlePanel(
   resumeBtn.className = "icon-btn";
   resumeBtn.append(createSvg(["M5 4v16", "m10 4 10 8-10 8z"]));
 
-  actions.append(resumeBtn, translateBtn, closeBtn);
+  const downloadBtn = document.createElement("button");
+  downloadBtn.type = "button";
+  downloadBtn.className = "icon-btn";
+  downloadBtn.append(createSvg(["M12 3v12", "m7 10 5 5 5-5", "M5 21h14"]));
+
+  actions.append(resumeBtn, translateBtn, downloadBtn, closeBtn);
 
   const playerField = document.createElement("div");
   playerField.className = "player-control";
@@ -1868,6 +1874,15 @@ export function mountFloatingSubtitlePanel(
     resumeBtn.setAttribute("aria-label", labels.resume);
     resumeBtn.style.display = payload.canResume && !isBusy ? "" : "none";
     statusCancelBtn.textContent = labels.cancelJob;
+    downloadBtn.title = labels.download;
+    downloadBtn.setAttribute("aria-label", labels.download);
+    downloadBtn.style.display = (
+      payload.view === "translated"
+        ? payload.hasTranslatedTrack
+        : payload.hasOriginalTrack
+    )
+      ? ""
+      : "none";
 
     const sources = payload.sources ?? [];
     if (!sources.some(({ id }) => id === chosenMediaId)) chosenMediaId = "";
@@ -2065,6 +2080,37 @@ export function mountFloatingSubtitlePanel(
           ? "PANEL_CONFIRM_SPEECH_MODEL"
           : "PANEL_OPEN_POPUP",
     });
+  });
+  downloadBtn.addEventListener("click", (event) => {
+    if (!event.isTrusted) return;
+    void chrome.runtime
+      .sendMessage({ type: "PANEL_EXPORT" })
+      .then(
+        (
+          res:
+            | {
+                ok?: boolean;
+                error?: string;
+                file?: { content: string; mimeType: string; filename: string };
+              }
+            | undefined,
+        ) => {
+          if (!res?.file) {
+            inlineNotice = res?.error ?? null;
+            renderSubtitle();
+            return;
+          }
+          const url = URL.createObjectURL(
+            new Blob([res.file.content], { type: res.file.mimeType }),
+          );
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = res.file.filename;
+          link.click();
+          window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+        },
+      )
+      .catch(() => undefined);
   });
   statusCancelBtn.addEventListener("click", () =>
     request({ type: "PANEL_CANCEL_JOB" }),

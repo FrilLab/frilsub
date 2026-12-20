@@ -1,8 +1,6 @@
 import { computeRms, DEFAULT_CHUNKING_OPTIONS } from "../stt-poc/audio";
 
 const FRAME_MS = 100;
-/** Sound that lasts; a click or a breath does not begin a sentence. */
-const MIN_SOUND_FRAMES = 3;
 const MIN_SILENCE_MS = 1_000;
 const LEAD_IN_MS = 200;
 
@@ -22,21 +20,15 @@ export function findAudibleFrames(
 
 /**
  * The model often dates a sentence from the start of the silence before it.
- * Returns where the sound within the sentence's own time begins.
+ * Returns where the sound within the sentence's own time begins. A breath
+ * counts as sound: a cue may come early, but never after its first word.
  */
 export function audibleStartMs(
   audible: readonly boolean[],
   startMs: number,
   endMs: number,
 ): number {
-  const from = Math.floor(startMs / FRAME_MS);
-  const first = audible.findIndex(
-    (_, frame) =>
-      frame >= from &&
-      audible
-        .slice(frame, frame + MIN_SOUND_FRAMES)
-        .every((isAudible) => isAudible),
-  );
+  const first = audible.indexOf(true, Math.floor(startMs / FRAME_MS));
   const soundMs = first * FRAME_MS;
   return first >= 0 && soundMs < endMs && soundMs - startMs >= MIN_SILENCE_MS
     ? soundMs - LEAD_IN_MS

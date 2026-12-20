@@ -16,8 +16,8 @@ describe("cue start", () => {
   it("leaves out the silence a sentence is dated from", () => {
     expect(audibleStartMs(sound(8, 3), 0, 11_000)).toBe(7_800);
     expect(audibleStartMs(sound(0, 2, 3, 2), 2_000, 7_000)).toBe(4_800);
-    // A click on the way does not count.
-    expect(audibleStartMs(sound(5, 0.1, 3, 2), 0, 10_000)).toBe(7_900);
+    // Never past a sound, which may be the first word.
+    expect(audibleStartMs(sound(5, 0.1, 3, 2), 0, 10_000)).toBe(4_800);
   });
 
   it("keeps the model's time for short pauses and unheard text", () => {

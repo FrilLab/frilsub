@@ -41,7 +41,10 @@ import {
   saveSessionMemo,
 } from "../../lib/editor";
 import { supportsOffscreen } from "../../lib/runner/launcher";
-import type { GeneratedTranscriptRecord } from "../../lib/stt/history";
+import {
+  type GeneratedTranscriptRecord,
+  isBroadcastRecord,
+} from "../../lib/stt/history";
 import { formatDuration } from "../../lib/stt/job-progress";
 import {
   deleteWhisperModelCache,
@@ -1469,9 +1472,12 @@ export default function App() {
       }
       const listensAtOnce =
         audioAction.kind === "listen" &&
+        // The streams of a broadcast are first checked for encryption.
+        !selectedPlayer?.isLive &&
         (preferAudio ||
           resumes ||
-          (generatedRecords.length === 0 && !items.some(mayBeCaptions)));
+          (generatedRecords.every(isBroadcastRecord) &&
+            !items.some(mayBeCaptions)));
       const started = listensAtOnce
         ? "listen"
         : selectedAmbiguousResource
@@ -1846,14 +1852,21 @@ export default function App() {
       isTranslating ||
       (Boolean(partialRecord) && audioAction.kind === "generate"));
   const hasActiveSubtitle = Boolean(draft || loading || isGenerating);
+  /** A broadcast goes on, so the start button listens again. */
+  const heardBroadcast = !isGenerating && isBroadcastRecord(selectedRecord);
   /** The start button shows these subtitles and needs no sound. */
-  const hasChosen = Boolean(sourceTrack) && !partialRecord && !generationFailed;
+  const hasChosen =
+    Boolean(sourceTrack) &&
+    !partialRecord &&
+    !generationFailed &&
+    !heardBroadcast;
   const offersStart =
     (!hasActiveSubtitle ||
       Boolean(partialRecord) ||
       generationFailed ||
+      heardBroadcast ||
       !panelOpen) &&
-    // Protected and live video can still have captions.
+    // Protected video can still have captions.
     (audioAction.kind !== "unsupported" ||
       Boolean(draft) ||
       items.some(mayBeCaptions));
@@ -2267,13 +2280,7 @@ export default function App() {
             ) : audioAction.kind === "unsupported" ? (
               <section className="empty-state">
                 {!hasUsableSubtitles && <p>{message("emptyTitle")}</p>}
-                <p>
-                  {message(
-                    audioAction.reason === "drm"
-                      ? "mediaUnsupportedDrm"
-                      : "mediaUnsupportedLive",
-                  )}
-                </p>
+                <p>{message("mediaUnsupportedDrm")}</p>
               </section>
             ) : null}
             {generationFailed &&

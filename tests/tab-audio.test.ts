@@ -7,6 +7,7 @@ import {
   requestTabStreamId,
   tabAudioId,
 } from "../lib/audio/tab-audio";
+import { NO_END } from "../lib/audio/windowed-decoder";
 import { runProgressiveWindowedSubtitleJob } from "../lib/stt/progressive-pipeline";
 import { filterGeneratedTranscriptsForPlayer } from "../lib/video/media-capability";
 import type { PlaybackAnchor } from "../lib/video/playback-clock";
@@ -26,6 +27,7 @@ const player = (over: Partial<VideoPlayer> = {}): VideoPlayer => ({
 
 const anchor = (over: Partial<PlaybackAnchor> = {}): PlaybackAnchor => ({
   epoch: 0,
+  load: 0,
   at: Date.now(),
   timeMs: 0,
   rate: 1,
@@ -99,6 +101,8 @@ function stubTab(
     },
   );
   const otherVideo = vi.fn();
+  const endless = vi.fn();
+  const broadcastEnd = vi.fn();
   const open = (knownDurationMs?: number) =>
     openTabAudioSource({
       ...(knownDurationMs === undefined ? {} : { knownDurationMs }),
@@ -111,6 +115,8 @@ function stubTab(
       signal: new AbortController().signal,
       onState: () => undefined,
       onOtherVideo: otherVideo,
+      onEndless: endless,
+      onBroadcastEnd: broadcastEnd,
       getStreamId,
       reportPlayback,
     });
@@ -118,6 +124,8 @@ function stubTab(
     open,
     emit,
     otherVideo,
+    endless,
+    broadcastEnd,
     getStreamId,
     getUserMedia,
     track,
@@ -142,11 +150,14 @@ describe("listening to the selected tab", () => {
     }
   });
 
-  it("never offers live, protected or overlong video", () => {
+  it("listens to broadcasts, but never to protected video", () => {
     expect(canListenToPlayer(player())).toBe(true);
-    expect(canListenToPlayer(player({ isLive: true }))).toBe(false);
+    expect(canListenToPlayer(player({ isLive: true }))).toBe(true);
+    expect(canListenToPlayer(player({ duration: 5 * 3_600 }))).toBe(true);
     expect(canListenToPlayer(player({ drmProtected: true }))).toBe(false);
-    expect(canListenToPlayer(player({ duration: 5 * 3_600 }))).toBe(false);
+    expect(
+      canListenToPlayer(player({ isLive: true, drmProtected: true })),
+    ).toBe(false);
     expect(canListenToPlayer(null)).toBe(false);
   });
 
@@ -157,9 +168,12 @@ describe("listening to the selected tab", () => {
   });
 
   it.each([
-    ["live", anchor({ live: true, durationMs: null }), "audioUnsupportedLive"],
     ["protected", anchor({ drm: true }), "audioUnsupportedDrm"],
-    ["very long", anchor({ durationMs: 5 * 3_600_000 }), "audioTooLong"],
+    [
+      "protected live",
+      anchor({ drm: true, live: true, durationMs: null }),
+      "audioUnsupportedDrm",
+    ],
   ])(
     "refuses %s video before any sound is captured",
     async (_n, first, key) => {
@@ -214,6 +228,71 @@ describe("listening to the selected tab", () => {
     });
   });
 
+  describe("broadcasts", () => {
+    const live = (over: Partial<PlaybackAnchor> = {}) =>
+      anchor({ live: true, durationMs: null, timeMs: 30_000, ...over });
+
+    it.each([
+      ["without a length", live()],
+      [
+        "with the length of what can be rewound",
+        anchor({ durationMs: 5 * 3_600_000, timeMs: 5 * 3_600_000 }),
+      ],
+    ])("has no end %s, and is never found again", async (_name, first) => {
+      const one = await stubTab(first).open();
+      expect(one.source.meta.durationMs).toBe(NO_END);
+      expect(one.fingerprint).toContain("job");
+    });
+
+    it("goes on when the same media grows", async () => {
+      const tab = stubTab(anchor({ timeMs: 55_000 }));
+      const { source } = await tab.open();
+      tab.emit(anchor({ durationMs: 66_000, timeMs: 61_000 }));
+      tab.emit(anchor({ durationMs: 72_000, timeMs: 67_000 }));
+      expect(tab.endless).toHaveBeenCalledOnce();
+      expect(source.meta.durationMs).toBe(NO_END);
+      expect(tab.track.stop).not.toHaveBeenCalled();
+      expect(tab.otherVideo).not.toHaveBeenCalled();
+    });
+
+    it("waits for a broadcast that the page took away", async () => {
+      const tab = stubTab(anchor({ playing: false, durationMs: null }));
+      const { source } = await tab.open(NO_END);
+      tab.emit(anchor({ durationMs: 15_000 }));
+      tab.emit(live({ load: 1 }));
+      expect(source.meta.durationMs).toBe(NO_END);
+      expect(tab.track.stop).not.toHaveBeenCalled();
+    });
+
+    it("knows one shown with a length by its place near the end", async () => {
+      const gone = anchor({ playing: false, durationMs: null });
+      const back = { load: 1, durationMs: 70_000 };
+      const same = stubTab(gone);
+      await same.open(60_000);
+      same.emit(anchor({ ...back, timeMs: 0, playing: false }));
+      same.emit(anchor({ ...back, timeMs: 66_000 }));
+      expect(same.endless).toHaveBeenCalledOnce();
+      const long = 900_000;
+      const other = stubTab(gone);
+      await other.open(long - 10_000);
+      other.emit(anchor({ load: 1, durationMs: long }));
+      expect(other.otherVideo).toHaveBeenCalledOnce();
+      // A short advert, and then a video that is not much longer.
+      const advert = stubTab(gone);
+      await advert.open(20_000);
+      advert.emit(anchor({ load: 1, durationMs: 100_000 }));
+      expect(advert.otherVideo).toHaveBeenCalledOnce();
+      expect(advert.endless).not.toHaveBeenCalled();
+    });
+
+    it("stops when it turns out to be protected", async () => {
+      const tab = stubTab(live());
+      await tab.open();
+      tab.emit(live({ drm: true }));
+      expect(tab.track.stop).toHaveBeenCalled();
+    });
+  });
+
   it("captures only the chosen tab and stops everything on release", async () => {
     const tab = stubTab(anchor());
     const { source } = await tab.open();
@@ -235,7 +314,7 @@ describe("listening to the selected tab", () => {
   it("stops, and does not follow, when another video takes over", async () => {
     const clip = stubTab(anchor({ durationMs: 15_000 }));
     await clip.open();
-    clip.emit(anchor({ durationMs: 600_000 }));
+    clip.emit(anchor({ durationMs: 600_000, load: 1 }));
     expect(clip.track.stop).toHaveBeenCalled();
     expect(clip.reports.at(-1)).toBe(false);
     expect(clip.otherVideo).toHaveBeenCalledTimes(1);
@@ -244,7 +323,7 @@ describe("listening to the selected tab", () => {
     // A video that was long enough to be the real one keeps its subtitles.
     const video = stubTab(anchor({ durationMs: 120_000 }));
     await video.open();
-    video.emit(anchor({ durationMs: 600_000 }));
+    video.emit(anchor({ durationMs: 600_000, load: 1 }));
     expect(video.track.stop).toHaveBeenCalled();
     expect(video.otherVideo).not.toHaveBeenCalled();
   });

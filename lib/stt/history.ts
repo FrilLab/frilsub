@@ -1,6 +1,7 @@
 import type { ExtractedAudioSource } from "../../types/audio";
 import type { SubtitleTrack } from "../../types/subtitle";
 import { normalizeTranslationLanguageTag } from "../ai/languages";
+import { NO_END } from "../audio/windowed-decoder";
 import { isAutoSpeechLanguage, normalizeWhisperLanguage } from "./languages";
 
 export const MAX_GENERATED_PER_TAB = 10;
@@ -21,6 +22,7 @@ export interface GeneratedCacheIdentity {
   /** Non-reversible fingerprint of sampled PCM + media metadata (never raw audio or signed URL). */
   readonly audioFingerprint: string;
   readonly timelineOffsetMs: number;
+  /** `NO_END` for what was heard of a broadcast. */
   readonly durationMs: number;
   readonly engineId: string;
   readonly modelRevision: string;
@@ -263,6 +265,16 @@ export function findMatchingGeneratedCache(
     }
   }
   return null;
+}
+
+/**
+ * What was heard of a broadcast. There is nothing to finish or to find again,
+ * because the same part never plays twice.
+ */
+export function isBroadcastRecord(
+  record: Pick<GeneratedTranscriptRecord, "cacheIdentity"> | undefined,
+): boolean {
+  return record?.cacheIdentity?.durationMs === NO_END;
 }
 
 /**
@@ -579,7 +591,15 @@ export async function saveGeneratedTranscript(
       updatedAt: now,
       recognizedTrack: sanitized,
       ...(cacheIdentity ? { cacheIdentity } : {}),
-      ...(options.status ? { status: options.status } : {}),
+      ...(options.status
+        ? {
+            status: isBroadcastRecord({
+              ...(cacheIdentity ? { cacheIdentity } : {}),
+            })
+              ? "complete"
+              : options.status,
+          }
+        : {}),
       ...(completedRanges ? { completedRanges: [...completedRanges] } : {}),
       ...(options.failedChunkIndices
         ? { failedChunkIndices: [...options.failedChunkIndices] }

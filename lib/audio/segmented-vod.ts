@@ -1358,8 +1358,8 @@ const MAX_MATCHED_MANIFESTS = 8;
 
 export type ManifestMatch =
   | { readonly kind: "match"; readonly id: string }
-  /** A stream of this page is encrypted or live, and no other one fits. */
-  | { readonly kind: "unsupported"; readonly reason: "drm" | "live" }
+  /** A stream of this page is encrypted, and no other one fits. */
+  | { readonly kind: "unsupported"; readonly reason: "drm" }
   | { readonly kind: "none" };
 
 /**
@@ -1374,10 +1374,10 @@ export async function matchManifestToDuration(
     readonly url: string;
     readonly kind: AudioResourceKind;
   }[],
-  playerDurationMs: number,
+  /** Null for a broadcast, which is only checked for encryption. */
+  playerDurationMs: number | null,
   options: VodLoadOptions,
 ): Promise<ManifestMatch> {
-  const toleranceMs = 1_500 + playerDurationMs * 0.005;
   const loaded = await Promise.all(
     manifests.slice(-MAX_MATCHED_MANIFESTS).map(async (manifest) => {
       try {
@@ -1388,7 +1388,13 @@ export async function matchManifestToDuration(
         );
         const durationMs =
           media.kind === "file" ? media.durationMs : media.plan.totalDurationMs;
-        if (Math.abs(durationMs - playerDurationMs) > toleranceMs) return null;
+        if (
+          playerDurationMs === null ||
+          Math.abs(durationMs - playerDurationMs) >
+            1_500 + playerDurationMs * 0.005
+        ) {
+          return null;
+        }
         const children = new Set(
           (masterText ?? "")
             .split(/\r?\n/)
@@ -1404,7 +1410,6 @@ export async function matchManifestToDuration(
       } catch (error) {
         const reason = error instanceof Error ? error.message : "";
         return reason === "audioUnsupportedDrm" ||
-          reason === "audioUnsupportedLive" ||
           reason === "audioTrackChoiceNeeded"
           ? { manifest, reason }
           : null;
@@ -1436,10 +1441,7 @@ export async function matchManifestToDuration(
       ? { kind: "match", id: undecided.manifest.id }
       : { kind: "none" };
   }
-  // Players often show a live stream with a length, as if it were recorded.
-  return withReason("audioUnsupportedLive").length > 0
-    ? { kind: "unsupported", reason: "live" }
-    : { kind: "none" };
+  return { kind: "none" };
 }
 
 /**

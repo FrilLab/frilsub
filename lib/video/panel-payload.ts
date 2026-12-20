@@ -246,6 +246,11 @@ export function buildFloatingPanelPayload(
     Boolean(state.activeJob?.sourceId.startsWith("tab-audio:"));
 
   const consent = pendingConsent(state);
+  // Says why no more subtitles follow, and that a click goes on.
+  const endNotice = state.generationStatus.noticeKey;
+  const broadcastNotice = endNotice?.startsWith("listen")
+    ? endNotice
+    : undefined;
 
   return {
     origin: state.pageOrigin,
@@ -273,6 +278,7 @@ export function buildFloatingPanelPayload(
     primaryActionKind,
     canResume: options?.canResume ?? false,
     canOpenPopup: options?.canOpenPopup ?? false,
+    ...(broadcastNotice ? { listensAgain: true } : {}),
     sources: options?.sources ?? [],
     selectedSourceId: state.selectedSourceId,
     ...(consent ? { consent } : {}),
@@ -299,7 +305,9 @@ export function buildFloatingPanelPayload(
       ? { noticeMessage: i18n(state.activeJob.noticeKey, "") }
       : options?.waitsForVideo
         ? { noticeMessage: i18n("listenWaiting", "Play the video.") }
-        : {}),
+        : broadcastNotice
+          ? { noticeMessage: i18n(broadcastNotice, "") }
+          : {}),
     position,
     labels: buildFloatingPanelLabels(),
   };

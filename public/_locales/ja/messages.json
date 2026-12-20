@@ -315,7 +315,7 @@
     "message": "DRMで保護された動画音声にはアクセスできません。"
   },
   "mediaUnsupportedLive": {
-    "message": "ライブストリームは字幕生成に対応していません。"
+    "message": "ライブ配信です。「字幕を表示」を押すと音声から作成します。"
   },
   "generatingSubtitles": {
     "message": "字幕を生成中…"
@@ -505,5 +505,11 @@
   },
   "mediaSelectAuto": {
     "message": "ソースを自動で選択"
+  },
+  "listenReloaded": {
+    "message": "配信が再読み込みされました。FrilSubを開いて「字幕を表示」を押すと続きます。"
+  },
+  "listenLimit": {
+    "message": "2時間聞き取ったため停止しました。FrilSubを開いて「字幕を表示」を押すと続きます。"
   }
 }

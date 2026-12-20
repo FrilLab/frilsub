@@ -18,7 +18,7 @@ import {
   resolveTranslationRoute,
   type TranslationRoutePlan,
 } from "../ai/translation-route";
-import type { LiveAudioState } from "../audio/live-window-source";
+import type { BroadcastEnd, LiveAudioState } from "../audio/live-window-source";
 import { openPageBlobReader, type PageBlobPart } from "../audio/page-blob";
 import {
   openRecordedMediaSource,
@@ -27,6 +27,7 @@ import {
 import { loadSegmentedVodWindowedSource } from "../audio/segmented-vod";
 import { openTabAudioSource } from "../audio/tab-audio";
 import type { TimeRange, WindowedAudioSource } from "../audio/windowed-decoder";
+import { NO_END } from "../audio/windowed-decoder";
 import { diagnose } from "../diagnostics";
 import { webOrigin } from "../permissions";
 import { getDefaultLocalSttEngine } from "../stt/engine";
@@ -140,7 +141,7 @@ interface ActiveRunnerTask extends RunnerTaskView {
   /** Last valid report of the player this job belongs to. */
   playback?: PlaybackAnchor | undefined;
   /** Length of the job's media once known, to tell it from an advert. */
-  mediaMs?: number;
+  mediaMs?: number | undefined;
   readonly startMs: number;
   /** The viewer jumped; what is being read may not be needed next. */
   onJump?: (() => void) | undefined;
@@ -453,7 +454,12 @@ function activityText(
   if (activity !== "recognizing") return { key };
   return {
     key: heardMs === null ? key : "listeningToTab",
-    detail: `${formatDuration(heardMs ?? snap.completedAudioDurationMs)} / ${formatDuration(snap.totalDurationMs)}`,
+    detail: [
+      heardMs ?? snap.completedAudioDurationMs,
+      ...(snap.totalDurationMs === NO_END ? [] : [snap.totalDurationMs]),
+    ]
+      .map(formatDuration)
+      .join(" / "),
   };
 }
 
@@ -653,6 +659,7 @@ async function executeGenerationInsideTask(
     let fingerprint: string | null = null;
     let heardState: LiveAudioState = "waiting";
     let otherVideo = false;
+    let broadcastEnd: BroadcastEnd | undefined;
     // Listening starts its own reports, which its sound depends on.
     if (cmd.resource.kind !== "tab-audio") void reportPlayback(cmd, true);
     let coverEarlier: ((ranges: readonly TimeRange[]) => void) | undefined;
@@ -681,6 +688,13 @@ async function executeGenerationInsideTask(
           onOtherVideo: () => {
             otherVideo = true;
             endAttempt();
+          },
+          onEndless: () => {
+            task.mediaMs = undefined;
+            reportListening?.();
+          },
+          onBroadcastEnd: (reason) => {
+            broadcastEnd = reason;
           },
           getStreamId: () => host.getTabStreamId(cmd),
           reportPlayback: (active) => reportPlayback(cmd, active),
@@ -744,7 +758,10 @@ async function executeGenerationInsideTask(
       playheadMs: Math.round(playheadOf(task)),
     }));
     const { meta: sourceMeta, live } = windowedSource;
-    task.mediaMs = sourceMeta.durationMs + sourceMeta.timelineOffsetMs;
+    const isEndless = () => sourceMeta.durationMs === NO_END;
+    task.mediaMs = isEndless()
+      ? undefined
+      : sourceMeta.durationMs + sourceMeta.timelineOffsetMs;
     if (task.playback && !showsJobMedia(task, task.playback)) {
       task.playback = undefined;
     }
@@ -983,6 +1000,7 @@ async function executeGenerationInsideTask(
         playerId: cmd.playerId,
         status: "generating",
         ...currentProgress(),
+        ...(isEndless() ? { totalDurationMs: NO_END } : {}),
         ...(lastReportedTrStage
           ? { translationStage: lastReportedTrStage }
           : {}),
@@ -1255,6 +1273,12 @@ async function executeGenerationInsideTask(
       jobId: cmd.jobId,
       playerId: cmd.playerId,
       status: result.cancelled ? "cancelled" : "completed",
+      ...(broadcastEnd
+        ? {
+            noticeKey:
+              broadcastEnd === "limit" ? "listenLimit" : "listenReloaded",
+          }
+        : {}),
       filename: generatedFilename,
       detectedSourceLanguage: result.outputLanguage,
       recognizedTrack: result.track,

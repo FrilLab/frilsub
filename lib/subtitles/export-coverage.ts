@@ -1,4 +1,5 @@
 import type { SubtitleTrack } from "../../types/subtitle";
+import { NO_END } from "../audio/windowed-decoder";
 import { missingRanges } from "../stt/playback-schedule";
 
 type Ranges = readonly (readonly [number, number])[];
@@ -20,7 +21,9 @@ export function exportCoverage(params: {
   readonly ranges?: Ranges | undefined;
   readonly durationMs?: number | undefined;
 }): ExportCoverage {
-  const { original, translated, ranges, durationMs } = params;
+  const { original, translated, durationMs } = params;
+  // What was heard of a broadcast is all there is.
+  const ranges = durationMs === NO_END ? undefined : params.ranges;
   const gaps =
     ranges && durationMs ? missingRanges(durationMs, ranges) : undefined;
   const missingMs =
@@ -30,7 +33,7 @@ export function exportCoverage(params: {
       (ranges === undefined || (gaps !== undefined && missingMs === 0)) &&
       (translated === undefined || !hasUntranslated(original, translated)),
     readyMs: gaps && durationMs ? durationMs - missingMs : null,
-    totalMs: durationMs ?? null,
+    totalMs: durationMs || null,
   };
 }
 

@@ -6,11 +6,13 @@ import {
 } from "../video/playback-clock";
 import type { VideoPlayer } from "../video/players";
 import {
+  type BroadcastEnd,
   createLiveWindowSource,
+  isBroadcast,
   type LiveAudioState,
   type LiveWindowSource,
 } from "./live-window-source";
-import { MAX_WINDOWED_DURATION_MS } from "./windowed-decoder";
+import { NO_END } from "./windowed-decoder";
 
 export const TAB_AUDIO_PERMISSION: chrome.permissions.Permissions = {
   permissions: ["tabCapture"],
@@ -20,20 +22,17 @@ const FIRST_ANCHOR_TIMEOUT_MS = 5_000;
 const MAX_LOADING_MS = 5_000;
 /** An opening advert is short; a longer video that changes was the video. */
 const MAX_OPENING_ADVERT_MS = 60_000;
+/** What a broadcast can gain in length while its page hides it. */
+const MAX_GROWN_MS = 120_000;
 const END_CHECK_MS = 500;
 
 export const tabAudioId = (playerId: string) => `tab-audio:${playerId}`;
 
-/** Protected, live and overlong video is refused however its sound is read. */
+/** Protected video is refused however its sound is read. */
 export function canListenToPlayer(
   player: VideoPlayer | null | undefined,
 ): boolean {
-  return Boolean(
-    player &&
-      !player.drmProtected &&
-      !player.isLive &&
-      (player.duration ?? 0) * 1000 <= MAX_WINDOWED_DURATION_MS,
-  );
+  return Boolean(player && !player.drmProtected);
 }
 
 export function createTabAudioEntry(
@@ -128,7 +127,10 @@ export async function openTabAudioSource(params: {
   readonly pageOrigin?: string;
   /** Identifies the player's media, as another video can have its length. */
   readonly mediaKey: string;
-  /** Length seen earlier, for a page that empties its player for now. */
+  /**
+   * Length seen earlier, for a page that empties its player for now. `NO_END`
+   * for a broadcast.
+   */
   readonly knownDurationMs?: number;
   readonly signal: AbortSignal;
   readonly onState: (state: LiveAudioState) => void;
@@ -137,6 +139,9 @@ export async function openTabAudioSource(params: {
    * advert. Listening has stopped: that video needs its own start.
    */
   readonly onOtherVideo: () => void;
+  /** The video has no end after all, so its length says nothing any more. */
+  readonly onEndless: () => void;
+  readonly onBroadcastEnd: (reason: BroadcastEnd) => void;
   readonly getStreamId: () => Promise<string>;
   /** Has the page report the player's clock, or stop. False without a player. */
   readonly reportPlayback: (active: boolean) => Promise<boolean>;
@@ -190,11 +195,10 @@ export async function openTabAudioSource(params: {
     }
     const anchor = await first;
     if (anchor.drm) throw new Error("audioUnsupportedDrm");
-    if (anchor.live || anchor.durationMs === null) {
-      throw new Error("audioUnsupportedLive");
-    }
-    const durationMs = Math.round(anchor.durationMs);
-    if (durationMs > MAX_WINDOWED_DURATION_MS) throw new Error("audioTooLong");
+    const durationMs = isBroadcast(anchor)
+      ? NO_END
+      : Math.round(anchor.durationMs ?? NO_END);
+    let endless = durationMs === NO_END;
 
     const stream = await openTabStream(params.getStreamId);
     closers.push(() => {
@@ -228,26 +232,65 @@ export async function openTabAudioSource(params: {
         timelineOffsetMs: 0,
         durationMs,
       },
-      { signal, onState: params.onState, onRelease: release },
+      {
+        signal,
+        onState: params.onState,
+        onRelease: release,
+        onBroadcastEnd: params.onBroadcastEnd,
+      },
     );
 
+    let load = anchor.load;
+    const goOnWithoutEnd = (next: PlaybackAnchor) => {
+      endless = true;
+      source.becomeEndless(next);
+      source.setAnchor(next);
+      params.onEndless();
+    };
     onAnchor = (next) => {
+      if (endless) {
+        if (next.drm) {
+          source.finish();
+          if (source.live.coveredMs() === 0) params.onOtherVideo();
+          return;
+        }
+        source.setAnchor(next);
+        return;
+      }
       if (emptied) {
         // Nothing is heard until the page brings the chosen video back. While
         // it loads, its length can be unknown or look endless for a moment.
         if (next.live && next.playing) liveSince ??= next.at;
         const live = next.at - (liveSince ?? next.at) > MAX_LOADING_MS;
         if (next.durationMs === null && !next.drm && !live) return;
+        const grownMs = (next.durationMs ?? 0) - durationMs;
+        // Broadcasts get longer meanwhile and come back near their end. Another
+        // video starts at its beginning.
+        const grown = grownMs > 1_500 && grownMs <= MAX_GROWN_MS && !next.drm;
+        if (grown && !next.playing) return;
         emptied = false;
+        load = next.load;
         if (
-          next.live ||
-          next.drm ||
-          Math.abs((next.durationMs ?? 0) - durationMs) > 1_500
+          grown &&
+          next.timeMs >= durationMs / 2 &&
+          (next.durationMs ?? 0) - next.timeMs <= MAX_GROWN_MS
         ) {
+          goOnWithoutEnd(next);
+          return;
+        }
+        if (next.live || next.drm || Math.abs(grownMs) > 1_500) {
           source.finish();
           params.onOtherVideo();
           return;
         }
+      }
+      // The same media grows: a broadcast, shown with a length.
+      if (
+        next.load === load &&
+        (next.live || (next.durationMs ?? 0) > durationMs + 1_500)
+      ) {
+        goOnWithoutEnd(next);
+        return;
       }
       source.setAnchor(next);
       if ((next.durationMs ?? 0) <= durationMs + 1_500) return;
@@ -292,9 +335,12 @@ export async function openTabAudioSource(params: {
     return {
       source,
       // Page-bound: these records are cleared when the tab navigates.
-      fingerprint: [tabAudioId(playerId), params.mediaKey, durationMs].join(
-        ":",
-      ),
+      // A broadcast is never the same again, so its job names it as well.
+      fingerprint: [
+        tabAudioId(playerId),
+        params.mediaKey,
+        endless ? jobId : durationMs,
+      ].join(":"),
     };
   } catch (error) {
     release();

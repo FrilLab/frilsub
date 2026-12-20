@@ -16,7 +16,7 @@ export type PrimaryMediaStrategy =
   | "vod_dash_audio"
   | "ambiguous_audio"
   | "unsupported_drm"
-  | "unsupported_live"
+  | "live"
   | "unsupported_segmented"
   | "unresolved"
   | "no_media";
@@ -202,8 +202,8 @@ export function resolveTabMediaCapability(params: {
     primaryStrategy = "ambiguous_audio";
   } else if (mediaAvailability.kind === "unsupported_drm") {
     primaryStrategy = "unsupported_drm";
-  } else if (mediaAvailability.kind === "unsupported_live") {
-    primaryStrategy = "unsupported_live";
+  } else if (mediaAvailability.kind === "live") {
+    primaryStrategy = "live";
   } else if (mediaAvailability.kind === "unresolved") {
     primaryStrategy = "unresolved";
   } else if (mediaAvailability.kind === "unsupported_segmented") {

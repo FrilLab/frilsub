@@ -343,7 +343,7 @@ describe("video-to-audio association and segmented stream handling", () => {
             isLive: true,
           },
         }),
-      ).toEqual({ kind: "unsupported_live" });
+      ).toEqual({ kind: "live" });
 
       expect(
         assessTabMediaAvailability({

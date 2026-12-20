@@ -40,6 +40,7 @@ import {
   TAB_AUDIO_PERMISSION,
   tabAudioId,
 } from "../lib/audio/tab-audio";
+import { NO_END } from "../lib/audio/windowed-decoder";
 import { setTabAppearance } from "../lib/badge";
 import {
   createCaptureListener,
@@ -79,6 +80,7 @@ import {
   computeTrackContentRevision,
   findMatchingCachedTranslation,
   getTabGeneratedTranscripts,
+  isBroadcastRecord,
   removeGeneratedTranscript,
   saveGeneratedTranscript,
   saveGeneratedTranslation,
@@ -96,7 +98,9 @@ import {
 } from "../lib/subtitles/serializer";
 import {
   audioActionHistory,
+  isAcquisitionFailure,
   isFailureStage,
+  lastFailureStageOf,
   mayBeCaptions,
   panelHintForAudioAction,
   playerSourceKey,
@@ -193,6 +197,15 @@ const waitingStarts = new Map<
 /** Shorter than Chrome lets an idle service worker live. */
 const WAITING_START_MS = 25_000;
 
+/**
+ * Jobs of a click that also covers listening. If their file turns out to be
+ * unreadable after the popup has closed, the popup opens again to listen.
+ */
+const mayListenInstead = new Map<
+  number,
+  { readonly jobId: unknown; readonly allowSttModelDownload: boolean }
+>();
+
 function waitingStart(tabId: number, waitsFor: "video" | "popup") {
   const start = waitingStarts.get(tabId);
   return start?.waitsFor === waitsFor &&
@@ -258,17 +271,22 @@ async function showConsent(tabId: number): Promise<void> {
   if (!(await runner.showTab())) await openPopup(tabId);
 }
 
+async function isPopupOpen(windowId?: number): Promise<boolean> {
+  if (typeof chrome.runtime.getContexts !== "function") return false;
+  const open = await chrome.runtime.getContexts({
+    contextTypes: [chrome.runtime.ContextType.POPUP],
+    ...(windowId === undefined ? {} : { windowIds: [windowId] }),
+  });
+  return open.length > 0;
+}
+
 /** Opens the toolbar popup on this tab, where Chrome allows it. */
 async function openPopup(tabId: number): Promise<boolean> {
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
   if (!tab?.active || typeof chrome.action.openPopup !== "function") {
     return false;
   }
-  const open = await chrome.runtime.getContexts({
-    contextTypes: [chrome.runtime.ContextType.POPUP],
-    windowIds: [tab.windowId],
-  });
-  if (open.length > 0) return true;
+  if (await isPopupOpen(tab.windowId)) return true;
   return chrome.action.openPopup({ windowId: tab.windowId }).then(
     () => true,
     () => false,
@@ -313,6 +331,7 @@ async function cancelRunnerJob(
   if (tabId !== undefined) {
     panelStartedTabs.delete(tabId);
     waitingStarts.delete(tabId);
+    mayListenInstead.delete(tabId);
     const reply = (await chrome.runtime
       .sendMessage({
         type: "RUNNER_CANCEL_JOB",
@@ -324,6 +343,7 @@ async function cancelRunnerJob(
   }
   panelStartedTabs.clear();
   waitingStarts.clear();
+  mayListenInstead.clear();
   const data = await chrome.storage.session.get(null).catch(() => ({}));
   for (const key of Object.keys(data)) {
     if (/^panelState:\d+$/.test(key)) {
@@ -1105,13 +1125,11 @@ async function startListeningForTab(
     (candidate) => candidate.id === state.selectedPlayerId,
   );
   if (!player) return { ok: false, error: "playerNotFound" };
-  const { foundUnsupported } = audioActionHistory(state);
-  if (foundUnsupported || !canListenToPlayer(player)) {
-    const live = player.isLive || foundUnsupported === "live";
-    return {
-      ok: false,
-      error: live ? "mediaUnsupportedLive" : "mediaUnsupportedDrm",
-    };
+  if (
+    audioActionHistory(state).foundUnsupported ||
+    !canListenToPlayer(player)
+  ) {
+    return { ok: false, error: "mediaUnsupportedDrm" };
   }
   return startGenerationForTab(tabId, {
     resourceId: tabAudioId(player.id),
@@ -1285,7 +1303,11 @@ async function startGenerationForTab(
       playerId: job.playerId,
       frameId: player?.frameId ?? 0,
       mediaKey: player ? playerSourceKey(player) : "",
-      ...(player?.duration ? { playerDurationMs: player.duration * 1000 } : {}),
+      ...(player?.isLive
+        ? { playerDurationMs: NO_END }
+        : player?.duration
+          ? { playerDurationMs: player.duration * 1000 }
+          : {}),
       resource: item,
       ...(observedUrls.length > 0 ? { observedUrls } : {}),
       sourceLanguage: params.sourceLanguage,
@@ -1408,10 +1430,45 @@ async function continueWaitingStart(
     focusRunnerForConsent: true,
     allowSttModelDownload: start.allowSttModelDownload,
   });
-  if (!reply.needsListening) return;
-  // Only the popup can ask Chrome for the sound. It goes on by itself.
-  waitingStarts.set(tabId, { ...start, at: Date.now(), waitsFor: "popup" });
+  if (reply.needsListening) {
+    await listenInPopup(tabId, start.allowSttModelDownload);
+  } else {
+    mayListenInstead.set(tabId, { ...start, jobId: reply.jobId });
+  }
+}
+
+/** Only the popup can ask Chrome for the sound. It goes on by itself. */
+async function listenInPopup(
+  tabId: number,
+  allowSttModelDownload: boolean,
+): Promise<void> {
+  waitingStarts.set(tabId, {
+    at: Date.now(),
+    allowSttModelDownload,
+    waitsFor: "popup",
+  });
   if (!(await openPopup(tabId))) waitingStarts.delete(tabId);
+}
+
+/** Whether a failed job's click goes on with listening, now without a popup. */
+async function shouldListenInstead(
+  tabId: number,
+  jobId: string,
+  state: TabPanelState,
+): Promise<boolean> {
+  const { generationStatus } = state;
+  return (
+    mayListenInstead.get(tabId)?.jobId === jobId &&
+    generationStatus.state === "error" &&
+    isAcquisitionFailure(lastFailureStageOf(state)) &&
+    !audioActionHistory(state).foundUnsupported &&
+    canListenToPlayer(
+      state.players.find(({ id }) => id === state.activeJob?.playerId),
+    ) &&
+    (await chrome.permissions.contains(TAB_AUDIO_PERMISSION)) &&
+    // An open popup sees the failure and goes on by itself.
+    !(await isPopupOpen())
+  );
 }
 
 async function registerDiscoveredMediaForTab(
@@ -1943,11 +2000,10 @@ async function findSelectedPlayerSource(
     if (
       !player ||
       player.srcKind === "direct" ||
-      !player.duration ||
-      player.isLive ||
+      (!player.duration && !player.isLive) ||
       player.drmProtected ||
       (await getTabGeneratedTranscripts(tabId)).some(
-        (record) => record.status !== "partial",
+        (record) => record.status !== "partial" && !isBroadcastRecord(record),
       )
     ) {
       return null;
@@ -1973,7 +2029,7 @@ async function findSelectedPlayerSource(
   if (!target) return { kind: "skipped" };
   const { player, manifests } = target;
   if (target.knownFile) return { kind: "match", id: target.knownFile.id };
-  if (player.srcKind === "blob" && player.srcHash) {
+  if (player.srcKind === "blob" && player.srcHash && !player.isLive) {
     const part = await readPlayerBlob(
       tabId,
       { srcHash: player.srcHash, frameId: player.frameId ?? 0 },
@@ -1990,13 +2046,17 @@ async function findSelectedPlayerSource(
     }
   }
   if (manifests.length === 0) return { kind: "none" };
-  return matchManifestToDuration(manifests, (player.duration ?? 0) * 1000, {
-    authorizeUrl: hasHostAccess,
-    selection: {
-      language: target.language,
-      observedUrls: await observedMediaUrls(tabId, authOrigin, player),
+  return matchManifestToDuration(
+    manifests,
+    player.isLive ? null : (player.duration ?? 0) * 1000,
+    {
+      authorizeUrl: hasHostAccess,
+      selection: {
+        language: target.language,
+        observedUrls: await observedMediaUrls(tabId, authOrigin, player),
+      },
     },
-  });
+  );
 }
 
 /**
@@ -2429,7 +2489,9 @@ async function runPrimaryActionForTab(
 
     // A partial transcript resumes generation when its media is still reachable.
     const record = eligibleGenerated.find(
-      (entry) => entry.status !== "partial" || !resourceId,
+      (entry) =>
+        !isBroadcastRecord(entry) &&
+        (entry.status !== "partial" || !resourceId),
     );
     if (record) {
       const activeTrack = record.editedTrack ?? record.recognizedTrack;
@@ -2490,10 +2552,7 @@ async function runPrimaryActionForTab(
     }
 
     if (selectedPlayer && search.kind === "unsupported") {
-      const errorKey =
-        search.reason === "drm"
-          ? "mediaUnsupportedDrm"
-          : "mediaUnsupportedLive";
+      const errorKey = "mediaUnsupportedDrm";
       const failedStage = "acquisition" as const;
       await persistAndPushPanelState(tabId, {
         ...latestState,
@@ -2504,7 +2563,6 @@ async function runPrimaryActionForTab(
     if (
       options.waitForVideo &&
       !selectedPlayer?.drmProtected &&
-      !selectedPlayer?.isLive &&
       !(selectedPlayer && hasMedia(selectedPlayer))
     ) {
       waitForVideo(tabId, Boolean(options.allowSttModelDownload));
@@ -2542,23 +2600,14 @@ async function runPrimaryActionForTab(
       };
     }
     if (action.kind === "unsupported") {
-      return action.reason === "drm"
-        ? {
-            ok: false,
-            failedStage: "acquisition",
-            error: i18nMessage(
-              "mediaUnsupportedDrm",
-              "DRM-protected video audio cannot be accessed.",
-            ),
-          }
-        : {
-            ok: false,
-            failedStage: "acquisition",
-            error: i18nMessage(
-              "mediaUnsupportedLive",
-              "Live streams are not supported for subtitle generation.",
-            ),
-          };
+      return {
+        ok: false,
+        failedStage: "acquisition",
+        error: i18nMessage(
+          "mediaUnsupportedDrm",
+          "DRM-protected video audio cannot be accessed.",
+        ),
+      };
     }
     if (action.kind === "listen") {
       // Only the popup can start listening, after its button said so.
@@ -2878,7 +2927,10 @@ async function handleRunnerMessage(
           progress: { stage: "failed", percent: null },
         };
       } else {
-        nextGenStatus = { state: "idle" };
+        nextGenStatus = {
+          state: "idle",
+          ...(message.noticeKey ? { noticeKey: message.noticeKey } : {}),
+        };
       }
     }
 
@@ -3214,12 +3266,27 @@ async function handleRunnerMessage(
       activeJob: ended ? null : nextJob,
       generationStatus: nextGenStatus,
       translationStatus: nextTrStatus,
-      // What was heard belongs to the earlier video, not to this one.
-      ...(message.errorKey === "listenOtherVideo" ? NO_SUBTITLES : {}),
+      // What was heard belongs to the earlier video, not to this one. After a
+      // reload, the same times mean another part of the broadcast.
+      ...(message.errorKey === "listenOtherVideo" ||
+      message.noticeKey === "listenReloaded"
+        ? NO_SUBTITLES
+        : {}),
     };
 
     const res = await persistAndPushPanelState(message.tabId, nextState);
     if (askNow) await showConsent(message.tabId);
+    if (
+      message.status === "error" &&
+      (await shouldListenInstead(message.tabId, message.jobId, nextState))
+    ) {
+      const allowed = mayListenInstead.get(message.tabId);
+      mayListenInstead.delete(message.tabId);
+      await listenInPopup(
+        message.tabId,
+        allowed?.allowSttModelDownload === true,
+      );
+    }
     return { ok: res.ok };
   });
 }
@@ -3454,7 +3521,13 @@ async function handlePanelMessage(
         ...NO_SUBTITLES,
         activeJob: null,
         translationStatus: { state: "idle" },
-        generationStatus: { state: "idle" },
+        // Why listening to a broadcast ended still holds.
+        generationStatus: {
+          state: "idle",
+          ...(existing.generationStatus.noticeKey === "listenReloaded"
+            ? { noticeKey: "listenReloaded" }
+            : {}),
+        },
       };
       const res = await persistAndPushPanelState(tabId, next);
       const authOrigin = await authorizedOrigin(tabId);
@@ -4153,12 +4226,25 @@ async function handle(
       return { ok: false, error: "staleRevision" };
     }
     // The popup closes by then, so it opens again for a translation model.
-    return runPrimaryActionForTab(message.tabId, origin, message.revision, {
-      focusRunnerForConsent: true,
-      preferAudio: message.preferAudio === true,
-      allowSttModelDownload: message.allowSttModelDownload === true,
-      waitForVideo: true,
-    });
+    const allowSttModelDownload = message.allowSttModelDownload === true;
+    const reply = await runPrimaryActionForTab(
+      message.tabId,
+      origin,
+      message.revision,
+      {
+        focusRunnerForConsent: true,
+        preferAudio: message.preferAudio === true,
+        allowSttModelDownload,
+        waitForVideo: true,
+      },
+    );
+    if (reply.ok && reply.jobId) {
+      mayListenInstead.set(message.tabId, {
+        jobId: reply.jobId,
+        allowSttModelDownload,
+      });
+    }
+    return reply;
   }
 
   if (message.type === "START_TAB_TRANSLATION") {

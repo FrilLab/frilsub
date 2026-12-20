@@ -11,6 +11,9 @@ import { computeRms, DEFAULT_CHUNKING_OPTIONS } from "../stt-poc/audio";
  */
 export const MAX_WINDOWED_DURATION_MS = 2 * 60 * 60 * 1000;
 
+/** Stands for the length of media that goes on without a known end. */
+export const NO_END = 0;
+
 export interface WindowDescriptor {
   readonly index: number;
   readonly sourceStartMs: number;
@@ -35,6 +38,7 @@ export interface WindowedAudioSourceMeta {
   readonly kind: AudioResourceKind | "local-file";
   readonly pageOrigin?: string;
   readonly timelineOffsetMs: number;
+  /** `NO_END` for a broadcast. */
   readonly durationMs: number;
   readonly sampleRate: number;
   readonly byteLength: number;

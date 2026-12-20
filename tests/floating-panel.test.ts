@@ -98,7 +98,6 @@ describe("floating subtitle panel helpers and shared state", () => {
       targetLanguage: "ko",
       routeKind: "direct",
       status: "complete",
-      coveredThroughMs: 2000,
       failedIds: [],
       translatedTrack: trBuilt.track,
       updatedAt: 100,
@@ -312,6 +311,13 @@ describe("floating subtitle panel helpers and shared state", () => {
     expect(
       isStaleJobUpdate(base, { tabRevision: 4, jobId: "job-active" }),
     ).toBe(true);
+    // The service worker restarted and counts revisions anew
+    expect(
+      isStaleJobUpdate(
+        { ...base, revision: 0 },
+        { tabRevision: 5, jobId: "job-active" },
+      ),
+    ).toBe(false);
     // Superseded job ID
     expect(isStaleJobUpdate(base, { tabRevision: 5, jobId: "job-old" })).toBe(
       true,

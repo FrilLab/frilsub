@@ -56,7 +56,6 @@ export interface CachedTranslationPayload {
   readonly targetLanguage: string;
   readonly routeKind: "direct" | "pivot-en";
   readonly status: "complete" | "partial";
-  readonly coveredThroughMs: number;
   readonly failedIds: readonly string[];
   readonly translatedTrack: SubtitleTrack;
   readonly intermediateEnglishTrack?: SubtitleTrack;
@@ -88,7 +87,6 @@ export type ExtensionMessage =
       filename: string;
       cacheIdentity?: GeneratedCacheIdentityPayload;
       status?: "complete" | "partial";
-      coveredThroughMs?: number;
       completedRanges?: readonly (readonly [number, number])[];
       failedChunkIndices?: readonly number[];
     }
@@ -256,7 +254,6 @@ export interface CancelledGeneration {
   recognizedTrack: SubtitleTrack;
   filename: string;
   cacheIdentity?: GeneratedCacheIdentityPayload;
-  generatedThroughMs: number;
   completedRanges: readonly (readonly [number, number])[];
   failedChunkIndices: readonly number[];
   continuesId?: string;
@@ -334,8 +331,6 @@ export type RunnerRuntimeMessage =
       percent?: number | null;
       /** What the user must do for the job to go on; `null` clears it. */
       noticeKey?: string | null;
-      generatedThroughMs?: number;
-      translatedThroughMs?: number;
       completedDurationMs?: number;
       totalDurationMs?: number;
       completedUnits?: number;
@@ -366,10 +361,14 @@ export type RunnerRuntimeMessage =
         | "skipped_same_language";
       translationErrorKey?: string;
       cacheIdentity?: GeneratedCacheIdentityPayload;
+      /** Recognized or silent media time, without the timeline offset. */
       completedRanges?: readonly (readonly [number, number])[];
+      timelineOffsetMs?: number;
       failedChunkIndices?: readonly number[];
       continuesId?: string;
       isPartial?: boolean;
+      /** Store what is finished now, so that little is lost if the job ends. */
+      checkpoint?: boolean;
       pendingModelSizeBytes?: number;
       pendingRouteKind?: "direct" | "pivot-en";
       errorCode?: string;

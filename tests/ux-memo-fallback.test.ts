@@ -537,7 +537,6 @@ describe("meaningful player filtering and automatic audio fallback payload", () 
       createdAt: 30,
       updatedAt: 30,
       status: "complete" as const,
-      coveredThroughMs: 2000,
     };
 
     // Selecting captionless Video B must NOT pick Video A's track or generated transcript

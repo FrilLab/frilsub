@@ -1,6 +1,13 @@
 import type { LiveAudioState } from "../audio/live-window-source";
 import type { ProgressiveJobSnapshot } from "./progressive-pipeline";
 
+export function formatDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  const minutes = Math.floor(totalSec / 60);
+  const seconds = totalSec % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
 /** What a running subtitle job is doing right now. */
 export type JobActivity =
   | "waiting_audio"

@@ -86,6 +86,8 @@ export interface PanelGenerationStatus {
   readonly errorKey?: string;
   /** Where generation stopped, when it failed. */
   readonly failedStage?: FailureStage;
+  /** Something the user should know although the job itself went well. */
+  readonly noticeKey?: string;
   readonly progress?: StructuredProgress;
 }
 
@@ -161,8 +163,8 @@ export interface TabActiveJob {
   readonly status: ActiveJobStatus;
   readonly progressText?: string;
   readonly noticeKey?: string | null;
-  readonly generatedThroughMs?: number;
-  readonly translatedThroughMs?: number;
+  /** Recognized or silent media time, as the player counts it. */
+  readonly processedRanges?: readonly (readonly [number, number])[];
   readonly totalDurationMs?: number;
   readonly errorCode?: string;
   readonly errorKey?: string;
@@ -378,22 +380,36 @@ export function createGenerationStartingState(
     targetLanguage: string;
     job: TabActiveJob;
     withTranslation: boolean;
+    /** The shown subtitles are unfinished and this job goes on with them. */
+    resumes?: boolean;
   },
 ): TabPanelState {
+  const keepsTranslation =
+    params.resumes &&
+    params.withTranslation &&
+    existing.translatedTrack?.language === params.targetLanguage;
   return {
     ...existing,
     revision: params.revision,
-    selectedSourceKind: null,
-    selectedSourceId: null,
-    selectedFilename: null,
-    recognizedOriginalTrack: null,
-    editedOriginalTrack: null,
-    originalTrack: null,
-    translatedTrack: null,
-    translationRouteKind: null,
+    ...(params.resumes
+      ? {}
+      : {
+          selectedSourceKind: null,
+          selectedSourceId: null,
+          selectedFilename: null,
+          recognizedOriginalTrack: null,
+          editedOriginalTrack: null,
+          originalTrack: null,
+          detectedSourceLanguage: "",
+        }),
+    ...(keepsTranslation
+      ? {}
+      : {
+          translatedTrack: null,
+          translationRouteKind: null,
+          view: "original" as const,
+        }),
     translationFailedIds: [],
-    detectedSourceLanguage: "",
-    view: "original",
     sourceLanguage: params.sourceLanguage,
     targetLanguage: params.targetLanguage,
     activeJob: params.job,
@@ -430,6 +446,55 @@ export function sameLanguageState(existing: TabPanelState): TabPanelState {
 }
 
 /**
+ * Applies the user's changes to the same cues of a transcript that has grown.
+ * Null if there are none, or if they were made to the text as a whole.
+ */
+export function carryEdits(
+  recognized: SubtitleTrack | null,
+  edited: SubtitleTrack | null,
+  grown: SubtitleTrack,
+): SubtitleTrack | null {
+  if (
+    recognized?.timing !== "timed" ||
+    edited?.timing !== "timed" ||
+    grown.timing !== "timed"
+  ) {
+    return null;
+  }
+  const before = new Map(recognized.cues.map((cue) => [cue.id, cue]));
+  const changed = new Map(
+    edited.cues
+      .filter((cue) => {
+        const old = before.get(cue.id);
+        return (
+          old &&
+          (old.text !== cue.text ||
+            old.startMs !== cue.startMs ||
+            old.endMs !== cue.endMs)
+        );
+      })
+      .map((cue) => [cue.id, cue]),
+  );
+  let carried = false;
+  const cues = grown.cues.map((cue) => {
+    const edit = changed.get(cue.id);
+    if (!edit || before.get(cue.id)?.text !== cue.text) return cue;
+    carried = true;
+    const { text, startMs, endMs } = edit;
+    return { ...cue, text, startMs, endMs };
+  });
+  if (!carried) return null;
+  return {
+    ...grown,
+    cues,
+    plainText: cues
+      .map(({ text }) => text)
+      .filter(Boolean)
+      .join("\n"),
+  };
+}
+
+/**
  * Resolves original/translated track fields for an incoming runner job update.
  * When a generation snapshot replaces the active source track without providing
  * a translated track, clears any previous source's translation state.
@@ -438,10 +503,14 @@ export function resolveRunnerUpdateTracks(
   existing: TabPanelState,
   update: {
     recognizedTrack?: SubtitleTrack;
+    /** The user's version, when a stored transcript is shown again. */
+    editedTrack?: SubtitleTrack;
     translatedTrack?: SubtitleTrack | null;
     translationRouteKind?: "direct" | "pivot-en";
     translationFailedIds?: readonly string[];
     filename?: string;
+    /** The unfinished transcript that the update goes on with. */
+    continuesId?: string;
   },
 ): {
   recognizedTrack: SubtitleTrack | null;
@@ -457,7 +526,12 @@ export function resolveRunnerUpdateTracks(
   const recognizedTrack =
     update.recognizedTrack ?? existing.recognizedOriginalTrack;
   const editedTrack = update.recognizedTrack
-    ? null
+    ? (update.editedTrack ??
+      carryEdits(
+        existing.recognizedOriginalTrack,
+        existing.editedOriginalTrack,
+        update.recognizedTrack,
+      ))
     : existing.editedOriginalTrack;
   const effectiveOriginal = editedTrack ?? recognizedTrack;
 
@@ -472,7 +546,8 @@ export function resolveRunnerUpdateTracks(
   const sourceReplaced = Boolean(
     update.recognizedTrack &&
       existing.selectedSourceId !== null &&
-      update.recognizedTrack.id !== existing.selectedSourceId,
+      update.recognizedTrack.id !== existing.selectedSourceId &&
+      update.continuesId !== existing.selectedSourceId,
   );
 
   const translatedTrack =
@@ -541,7 +616,6 @@ export function computeTabPanelStateSignature(state: TabPanelState): string {
         targetLanguage: entry.targetLanguage,
         routeKind: entry.routeKind,
         status: entry.status,
-        coveredThroughMs: entry.coveredThroughMs,
         failedIds: entry.failedIds,
         translatedTrack: sanitizeTrackForSession(entry.translatedTrack),
       },
@@ -736,7 +810,6 @@ export function upsertCachedTabTranslation(
     targetLanguage: normTarget,
     routeKind: entry.routeKind,
     status: entry.status,
-    coveredThroughMs: entry.coveredThroughMs,
     failedIds: [...entry.failedIds],
     translatedTrack: sanitizedTrack,
     updatedAt: entry.updatedAt || Date.now(),
@@ -760,10 +833,12 @@ export function isStaleJobUpdate(
     readonly playerId?: string | null;
   },
 ): boolean {
-  if (update.tabRevision !== current.revision) return true;
   if (!current.activeJob || current.activeJob.jobId !== update.jobId) {
     return true;
   }
+  // Not `current.revision`: the service worker counts anew after a restart,
+  // which must not cut off a job that went on meanwhile.
+  if (update.tabRevision !== current.activeJob.tabRevision) return true;
   if (
     current.activeJob.status === "cancelled" ||
     current.activeJob.status === "completed" ||

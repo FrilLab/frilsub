@@ -104,6 +104,7 @@ function stubTab(
       tabId: 7,
       frameId: 0,
       playerId: "p1",
+      mediaKey: "media",
       jobId: "job",
       name: "site.test",
       signal: new AbortController().signal,

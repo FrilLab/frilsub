@@ -14,10 +14,15 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Show the stored speech model's size in the popup and let the user delete it.
 - Translate while generating, change the target language mid-job, and cancel and resume without losing finished cues.
 - Bundle third-party licence notices.
+- Export what is ready of unfinished subtitles, marked as partial, or finish the missing parts first and export then.
 
 ### Fixed
 
 - Read a video whose address looks like a part of a stream when it is the player's own address. Only listening was offered before.
+- Keep every letter and space typed into a cue. Saving an edit used to undo what was typed meanwhile.
+- Go on showing the progress of a job after Chrome restarted the background worker. Opening the popup then used to freeze it.
+- Keep edits when unfinished subtitles are resumed, and translate the edited text.
+- Never drop the subtitles in use to make room for others, and say so when subtitles cannot be kept.
 - Count sound as finished only once it was recognized. While listening, sound that was merely heard counted before.
 - Find the stream of a `blob:` player when the user asks for subtitles, from the popup as well as from the panel, instead of asking which file to use.
 - Go on when a frame of the page, such as an advert, never answers. "Generate subtitles" used to wait forever.
@@ -41,6 +46,8 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Stop listening when another video takes over, instead of starting again with that video.
 - Show the first subtitles of a longer video sooner, starting where the user is watching.
 - After a jump in the video, make subtitles for the new position next, also without the floating panel. Work that nobody waits for any more is stopped.
+- Store finished parts about every 10 seconds, so that little is lost if a job ends unexpectedly, and keep them on screen while a job resumes.
+- Show in the panel when subtitles for the current moment are still being made, and no earlier lines after a jump.
 - While listening, recognize what plays now first, and hold at most about half a minute of sound in memory instead of five minutes.
 - Translate next to recognition, the cues at the playhead first, so that a slow or missing translator no longer delays the original subtitles.
 - Recognize speech on several processor threads, about twice as fast on the tested Apple M2.

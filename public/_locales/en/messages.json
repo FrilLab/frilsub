@@ -499,5 +499,23 @@
   },
   "activityVerifying": {
     "message": "Checking model"
+  },
+  "exportPartial": {
+    "message": "Only finished parts are exported."
+  },
+  "exportFinishFirst": {
+    "message": "Finish the rest first"
+  },
+  "exportWaiting": {
+    "message": "$1 is exported when finished. Keep this window open."
+  },
+  "exportWaitingCancel": {
+    "message": "Do not export"
+  },
+  "exportUnfinished": {
+    "message": "Some parts could not be finished. You can export what is ready."
+  },
+  "subtitlesNotStored": {
+    "message": "Not enough memory to keep these subtitles. Export them before you go on."
   }
 }

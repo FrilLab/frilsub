@@ -499,5 +499,23 @@
   },
   "activityVerifying": {
     "message": "モデルを確認中"
+  },
+  "exportPartial": {
+    "message": "完成した部分だけをエクスポートします。"
+  },
+  "exportFinishFirst": {
+    "message": "先に残りを完成させる"
+  },
+  "exportWaiting": {
+    "message": "完成したら$1をエクスポートします。この画面を閉じないでください。"
+  },
+  "exportWaitingCancel": {
+    "message": "エクスポートをやめる"
+  },
+  "exportUnfinished": {
+    "message": "一部を完成できませんでした。完成した部分はエクスポートできます。"
+  },
+  "subtitlesNotStored": {
+    "message": "空き容量が足りず、この字幕を保持できませんでした。先にエクスポートしてください。"
   }
 }

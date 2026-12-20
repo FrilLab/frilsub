@@ -25,7 +25,7 @@ The project uses WXT's Manifest V3 structure, strict TypeScript, React, Tailwind
 3. **Acquire.** The selected player's source is looked up first; what was merely seen on the page is never fetched before this. Audio is read by byte range, by HLS/DASH segment, or through the page when the page holds the file, one window at a time, starting near the playhead. A file or stream that cannot be tied to the player with certainty is not used without the user's choice. See [LOCAL_STT_ENGINE.md](LOCAL_STT_ENGINE.md).
 4. **Transcribe.** Whisper Base runs locally in a worker. Each finished window adds cues to the tab's state.
 5. **Translate.** Chrome's built-in Translator handles cues as they arrive, directly or through English. A missing model asks for consent without stopping transcription; the download starts from a click in the popup, which opens by itself if the job was started in the panel. Changing the target language keeps the recognized text.
-6. **Keep.** Results stay in `chrome.storage.session`, bounded per tab, and are cleared on OFF, navigation or tab close. Raw audio is never stored.
+6. **Keep.** Finished parts are stored in `chrome.storage.session` while the job runs, bounded, and are cleared on OFF, navigation or tab close. Raw audio is never stored.
 
 Do not change this flow to upload subtitle text, original bytes, audio or derived content to a FrilSub service, analytics, an AI provider or another remote processor.
 

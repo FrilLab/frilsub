@@ -23,6 +23,7 @@ export function sanitizeAudioEntry(entry: AudioEntry): AudioResourceSummary {
     timelineOffsetMs: entry.timelineOffsetMs,
     detectedAt: entry.detectedAt,
     ...(entry.pageOrigin ? { pageOrigin: entry.pageOrigin } : {}),
+    ...(entry.frameId !== undefined ? { frameId: entry.frameId } : {}),
     ...(entry.unsupportedReason
       ? { unsupportedReason: entry.unsupportedReason }
       : {}),

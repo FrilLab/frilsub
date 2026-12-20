@@ -221,6 +221,9 @@
   "audioUnsupportedCodec": {
     "message": "Could not decode this audio format or codec."
   },
+  "mediaNotAudio": {
+    "message": "This file isn't audio or video, so subtitles can't be generated from it."
+  },
   "audioTooLarge": {
     "message": "This server does not allow partial downloads, so files over 50 MB cannot be processed."
   },
@@ -253,6 +256,9 @@
   },
   "sttLanguageRequired": {
     "message": "Could not detect speech language automatically. Select a source language manually and retry."
+  },
+  "audioTrackChoiceNeeded": {
+    "message": "This video has audio in several languages. Select the spoken language as the source language, then try again."
   },
   "translationRouteUnavailable": {
     "message": "No local translation route available for this pair."
@@ -341,6 +347,9 @@
   "mediaSelectPlaceholder": {
     "message": "Choose a detected media source…"
   },
+  "mediaSelectListen": {
+    "message": "None of these: listen to this tab"
+  },
   "panelHintDetectionOff": {
     "message": "Turn ON detection in FrilSub to find subtitles."
   },
@@ -373,6 +382,9 @@
   },
   "listenStart": {
     "message": "Listen to this tab"
+  },
+  "listenInstead": {
+    "message": "FrilSub can't read this video's audio directly. You can listen to the tab instead."
   },
   "listenResume": {
     "message": "Keep listening"

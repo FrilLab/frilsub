@@ -18,7 +18,11 @@ import {
   type TranslationRoutePlan,
 } from "../ai/translation-route";
 import type { LiveAudioState } from "../audio/live-window-source";
-import { openRecordedMediaSource } from "../audio/recorded-media";
+import { openPageBlobReader, type PageBlobPart } from "../audio/page-blob";
+import {
+  openRecordedMediaSource,
+  readRecordedMedia,
+} from "../audio/recorded-media";
 import { loadSegmentedVodWindowedSource } from "../audio/segmented-vod";
 import { openTabAudioSource } from "../audio/tab-audio";
 import {
@@ -63,6 +67,8 @@ type StartGenerationCommand = {
   playerId: string | null;
   frameId?: number;
   resource: AudioEntry;
+  /** What the page requested, to tell which of several tracks it plays. */
+  observedUrls?: readonly string[];
   sourceLanguage: string;
   targetLanguage: string;
   withTranslation: boolean;
@@ -168,6 +174,22 @@ async function authorizeUrl(url: string): Promise<boolean> {
     } satisfies RunnerRuntimeMessage)
     .catch(() => null)) as { ok?: boolean } | null;
   return reply?.ok === true;
+}
+
+/** Only the page can read its own file, and only the service worker asks it. */
+async function readPageBlob(
+  job: { readonly tabId: number; readonly jobId: string },
+  start: number,
+  end: number,
+): Promise<PageBlobPart | null> {
+  const reply = (await chrome.runtime.sendMessage({
+    type: "RUNNER_READ_PAGE_BLOB",
+    tabId: job.tabId,
+    jobId: job.jobId,
+    start,
+    end,
+  } satisfies RunnerRuntimeMessage)) as { part?: PageBlobPart | null } | null;
+  return reply?.part ?? null;
 }
 
 function formatDuration(ms: number): string {
@@ -293,6 +315,8 @@ function mapKnownErrorKey(error: unknown, fallback: string): string {
     "audioUnavailable",
     "audioUnsupportedStream",
     "audioUnsupportedCodec",
+    "audioTrackChoiceNeeded",
+    "mediaNotAudio",
     "audioTooLarge",
     "audioTooLong",
     "audioEmpty",
@@ -583,7 +607,24 @@ async function executeGenerationInsideTask(
           signal: controller.signal,
           authorizeUrl,
           playheadMs,
+          selection: {
+            language: cmd.sourceLanguage,
+            observedUrls: cmd.observedUrls ?? [],
+          },
         }),
+      );
+      windowedSource = opened.source;
+      fingerprint = opened.fingerprint;
+    } else if (cmd.resource.kind === "page-blob") {
+      const opened = await timed("open-media", async () =>
+        readRecordedMedia(
+          await openPageBlobReader(
+            (start, end) => readPageBlob(cmd, start, end),
+            controller.signal,
+          ),
+          baseAudioMeta,
+          { signal: controller.signal, playheadMs },
+        ),
       );
       windowedSource = opened.source;
       fingerprint = opened.fingerprint;

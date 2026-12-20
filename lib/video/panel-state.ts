@@ -203,6 +203,8 @@ export interface TabPanelState {
   readonly selectedPlayerId: string | null;
   /** True only after the user explicitly chooses a player. */
   readonly selectedPlayerManual?: boolean;
+  /** `playerSourceKey` of the media whose source a search did not settle. */
+  readonly unmatchedSource?: string;
   readonly players: readonly VideoPlayer[];
   readonly panelOpen: boolean;
   /** Monotonic counter incremented on explicit user close to block stale async reopens. */
@@ -576,6 +578,9 @@ export function computeTabPanelStateSignature(state: TabPanelState): string {
     targetLanguageManual: Boolean(state.targetLanguageManual),
     selectedPlayerId: state.selectedPlayerId,
     selectedPlayerManual: Boolean(state.selectedPlayerManual),
+    ...(state.unmatchedSource
+      ? { unmatchedSource: state.unmatchedSource }
+      : {}),
     players: state.players,
     panelOpen: state.panelOpen,
     panelClosedEpoch: state.panelClosedEpoch,

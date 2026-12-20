@@ -14,7 +14,15 @@ export type MediaAvailabilityState =
   | { readonly kind: "unsupported_drm" }
   | { readonly kind: "unsupported_live" }
   | { readonly kind: "unsupported_segmented" }
+  /** A `blob:` player nothing is known about: a file, or an unseen stream. */
+  | { readonly kind: "unresolved" }
   | { readonly kind: "no_media" };
+
+/** Less than this is a sound effect, not the speech of a video. */
+const MIN_CANDIDATE_BYTES = 64 * 1024;
+
+/** Files named alike, such as "seg-1.mp4" and so on, are parts of a stream. */
+const MIN_SERIES_PARTS = 4;
 
 /**
  * Safely assesses whether an authorized recorded audio/media resource can be
@@ -27,12 +35,14 @@ export type MediaAvailabilityState =
  *   different media resources.
  * - Never treats a single unverified audio resource as proof it belongs to the
  *   selected video (returns `ambiguous` so the user must explicitly choose).
- * - Never auto-associates arbitrary audio resources to an MSE `blob:` player,
+ * - Never auto-associates arbitrary audio resources to a `blob:` player,
  *   DRM-protected player, or live video player.
  */
 export function assessTabMediaAvailability(params: {
   readonly audioResources: readonly AudioResourceSummary[];
   readonly selectedPlayer?: VideoPlayer | null;
+  /** All players of the page, so that the media of another one is left out. */
+  readonly players?: readonly VideoPlayer[];
 }): MediaAvailabilityState {
   const { audioResources, selectedPlayer } = params;
 
@@ -61,17 +71,9 @@ export function assessTabMediaAvailability(params: {
       resource.unsupportedReason === "segmented_stream",
   );
 
-  // An MSE `blob:` URL does not identify which detected manifest powers the
-  // player. Require the user to choose among candidate VOD manifests.
-  if (selectedPlayer?.srcKind === "mse-blob") {
-    if (vodManifests.length > 0) {
-      return { kind: "ambiguous", candidates: vodManifests };
-    }
-    return { kind: "unsupported_segmented" };
-  }
-
-  // Exact full-URL identity match (`srcHash`) against the selected direct video player.
-  if (selectedPlayer?.srcKind === "direct" && selectedPlayer.srcHash) {
+  // Exact full-URL identity match (`srcHash`) against the selected player. For a
+  // `blob:` address such a resource exists only once the page has read its file.
+  if (selectedPlayer?.srcHash) {
     const exactMatches = accessible.filter(
       (resource) => resource.urlHash === selectedPlayer.srcHash,
     );
@@ -91,6 +93,35 @@ export function assessTabMediaAvailability(params: {
     if (segmentedExact) {
       return { kind: "unsupported_segmented" };
     }
+  }
+
+  // A `blob:` address does not say which detected media is behind it, so these
+  // stay candidates. Media that belongs to another player is not one of them.
+  if (selectedPlayer?.srcKind === "blob") {
+    const othersMedia = new Set(
+      (params.players ?? []).flatMap((player) =>
+        player.id !== selectedPlayer.id && player.srcHash
+          ? [player.srcHash]
+          : [],
+      ),
+    );
+    const seriesOf = (resource: AudioResourceSummary) =>
+      resource.name.replace(/\d+/g, "#");
+    const seriesSize = new Map<string, number>();
+    for (const resource of directAccessible) {
+      const series = seriesOf(resource);
+      seriesSize.set(series, (seriesSize.get(series) ?? 0) + 1);
+    }
+    const files = directAccessible.filter(
+      (resource) =>
+        !othersMedia.has(resource.urlHash ?? "") &&
+        (seriesSize.get(seriesOf(resource)) ?? 0) < MIN_SERIES_PARTS &&
+        (resource.contentLength ?? MIN_CANDIDATE_BYTES) >= MIN_CANDIDATE_BYTES,
+    );
+    if (vodManifests.length > 0 || files.length > 0) {
+      return { kind: "ambiguous", candidates: [...vodManifests, ...files] };
+    }
+    return { kind: hasSegmented ? "unsupported_segmented" : "unresolved" };
   }
 
   // Unmatched accessible audio resources require explicit user selection rather

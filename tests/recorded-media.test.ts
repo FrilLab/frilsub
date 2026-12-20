@@ -255,6 +255,11 @@ describe("media recovered from the page", () => {
       "https://v.example/low.m3u8": media(300),
       "https://v.example/ad.m3u8": media(30),
       "https://v.example/other.m3u8": media(300),
+      "https://v.example/live.m3u8": media(300).replace("#EXT-X-ENDLIST", ""),
+      "https://v.example/locked.m3u8": media(300).replace(
+        "#EXTINF",
+        '#EXT-X-KEY:METHOD=AES-128,URI="k"\n#EXTINF',
+      ),
     };
     const match = (...names: string[]) =>
       matchManifestToDuration(
@@ -271,8 +276,21 @@ describe("media recovered from the page", () => {
           ),
         },
       );
-    expect(await match("master", "low", "ad")).toBe("master");
-    expect(await match("ad")).toBeNull();
-    expect(await match("master", "other")).toBeNull();
+    expect(await match("master", "low", "ad")).toEqual({
+      kind: "match",
+      id: "master",
+    });
+    expect(await match("ad")).toEqual({ kind: "none" });
+    expect(await match("master", "other")).toEqual({ kind: "none" });
+    expect(await match("ad", "locked")).toEqual({
+      kind: "unsupported",
+      reason: "drm",
+    });
+    expect(await match("ad", "live")).toEqual({
+      kind: "unsupported",
+      reason: "live",
+    });
+    // An encrypted advert does not hide the readable video.
+    expect(await match("low", "locked")).toEqual({ kind: "match", id: "low" });
   });
 });

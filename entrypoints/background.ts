@@ -18,7 +18,15 @@ import {
   detectAudioResource,
   isReplayableAudio,
 } from "../lib/audio/detector";
-import { matchManifestToDuration } from "../lib/audio/segmented-vod";
+import {
+  createPageBlobEntry,
+  type PageBlobPart,
+  readBlobInDocument,
+} from "../lib/audio/page-blob";
+import {
+  type ManifestMatch,
+  matchManifestToDuration,
+} from "../lib/audio/segmented-vod";
 import {
   addAudioResource,
   clearTabAudioResources,
@@ -80,10 +88,11 @@ import { fetchSubtitle } from "../lib/subtitles/fetcher";
 import { parseSubtitleTrack } from "../lib/subtitles/parser";
 import { createDerivedTimedTrack } from "../lib/subtitles/serializer";
 import {
+  audioActionHistory,
   isFailureStage,
-  lastFailureStageOf,
   mayBeCaptions,
   panelHintForAudioAction,
+  playerSourceKey,
   resolveAudioAction,
   statusForParsedSubtitle,
 } from "../lib/video/audio-action";
@@ -128,6 +137,7 @@ import {
   filterMeaningfulVideoPlayers,
   findPageMedia,
   hasSameVerifiedMediaIdentity,
+  listMediaRequestsInDocument,
   selectPreferredVideoPlayer,
   type VideoPlayer,
 } from "../lib/video/players";
@@ -368,7 +378,7 @@ async function computePanelHintAndCapability(
   const action = resolveAudioAction({
     mediaAvailability: capability.mediaAvailability,
     selectedPlayer,
-    lastFailureStage: lastFailureStageOf(state),
+    ...audioActionHistory(state),
   });
   return panelHintForAudioAction(action, {
     hasOriginal: Boolean(effectiveOriginal),
@@ -692,6 +702,7 @@ const capture = createCaptureListener((details): undefined => {
         timelineOffsetMs: audioCandidate.timelineOffsetMs,
         detectedAt: Date.now(),
         pageOrigin: origin,
+        frameId: details.frameId,
         ...(audioCandidate.unsupportedReason
           ? { unsupportedReason: audioCandidate.unsupportedReason }
           : {}),
@@ -962,10 +973,12 @@ async function startListeningForTab(
     (candidate) => candidate.id === state.selectedPlayerId,
   );
   if (!player) return { ok: false, error: "playerNotFound" };
-  if (!canListenToPlayer(player)) {
+  const { foundUnsupported } = audioActionHistory(state);
+  if (foundUnsupported || !canListenToPlayer(player)) {
+    const live = player.isLive || foundUnsupported === "live";
     return {
       ok: false,
-      error: player.isLive ? "mediaUnsupportedLive" : "mediaUnsupportedDrm",
+      error: live ? "mediaUnsupportedLive" : "mediaUnsupportedDrm",
     };
   }
   return startGenerationForTab(tabId, {
@@ -1115,6 +1128,14 @@ async function startGenerationForTab(
   }
 
   const existingGenerated = await getTabGeneratedTranscripts(tabId);
+  const observedUrls =
+    item.kind === "hls-manifest" || item.kind === "dash-manifest"
+      ? await observedMediaUrls(
+          tabId,
+          origin,
+          existing.players.find((player) => player.id === job.playerId),
+        )
+      : [];
   const accepted = (await chrome.runtime
     .sendMessage({
       type: "RUNNER_START_GENERATION",
@@ -1126,6 +1147,7 @@ async function startGenerationForTab(
         existing.players.find((player) => player.id === job.playerId)
           ?.frameId ?? 0,
       resource: item,
+      ...(observedUrls.length > 0 ? { observedUrls } : {}),
       sourceLanguage: params.sourceLanguage,
       targetLanguage: params.targetLanguage,
       withTranslation: params.withTranslation,
@@ -1177,7 +1199,7 @@ async function registerDiscoveredMediaForTab(
     | "trackElements"
     | "nativeTracks"
     | "directVideoMedia"
-    | "resourceUrls"
+    | "resources"
   >,
 ): Promise<TabPanelState> {
   const players = filterMeaningfulVideoPlayers(discovered.players);
@@ -1203,6 +1225,9 @@ async function registerDiscoveredMediaForTab(
     existingPanel.selectedPlayerId !== null &&
     existingPanel.selectedPlayerId !== nextPlayerId &&
     !hasSameVerifiedMediaIdentity(previousSelectedPlayer, nextSelectedPlayer);
+  const sameElementNewMedia =
+    existingPanel.selectedPlayerId === nextPlayerId &&
+    previousSelectedPlayer?.srcHash !== nextSelectedPlayer?.srcHash;
   if (automaticMediaChanged) await cancelRunnerJob(tabId);
 
   const authOrigin = await authorizedOrigin(tabId);
@@ -1251,7 +1276,7 @@ async function registerDiscoveredMediaForTab(
     }
 
     // 2. Recover already-loaded subtitle URLs from PerformanceResourceTiming.
-    for (const resUrl of discovered.resourceUrls) {
+    for (const { url: resUrl } of discovered.resources) {
       if (registeredSubtitleUrls.has(resUrl)) continue;
       const candidate = detectSubtitle(resUrl, "");
       if (!candidate || !webOrigin(resUrl)) continue;
@@ -1319,34 +1344,32 @@ async function registerDiscoveredMediaForTab(
     }
 
     // 4. Recover media loaded before activation: each video's own source, and
-    //    HLS/DASH manifests requested by players that expose only a blob URL.
+    //    what the page requested: manifests, files, and signs of a stream.
     const recoveredMedia = [
       ...discovered.directVideoMedia.map((media) => ({
         url: media.url,
+        contentType: "",
         candidate: describeVideoElementMedia(media.url),
+        frameId: discovered.players.find(({ id }) => id === media.playerId)
+          ?.frameId,
       })),
-      ...discovered.resourceUrls.flatMap((url) => {
-        const candidate = detectAudioResource(url);
-        // A script may play a file through an element outside the document.
-        const playerless =
-          discovered.players.length === 0 &&
-          (candidate?.kind === "standalone" || candidate?.kind === "muxed");
-        return candidate?.kind === "hls-manifest" ||
-          candidate?.kind === "dash-manifest" ||
-          playerless
-          ? [{ url, candidate }]
-          : [];
-      }),
+      ...discovered.resources.map(({ url, contentType = "", frameId }) => ({
+        url,
+        contentType,
+        candidate: detectAudioResource(url, contentType),
+        frameId,
+      })),
     ];
-    for (const { url, candidate } of recoveredMedia) {
+    for (const { url, contentType, candidate, frameId } of recoveredMedia) {
       if (!candidate || !(await hasHostAccess(url))) continue;
       await addAudioResource(tabId, {
         ...candidate,
         id: crypto.randomUUID(),
         url,
-        contentType: "",
+        contentType,
         detectedAt: Date.now(),
         pageOrigin: authOrigin,
+        ...(frameId !== undefined ? { frameId } : {}),
       });
     }
 
@@ -1378,7 +1401,10 @@ async function registerDiscoveredMediaForTab(
           translationStatus: { state: "idle" as const },
           generationStatus: { state: "idle" as const },
         }
-      : {}),
+      : sameElementNewMedia && existingPanel.generationStatus.state === "error"
+        ? // What went wrong with the previous video says nothing about this one.
+          { generationStatus: { state: "idle" as const } }
+        : {}),
   };
   const saved = await persistAndPushPanelState(tabId, updatedPanel);
   return saved.panelState;
@@ -1503,21 +1529,74 @@ async function handlePanelPrimaryAction(
   });
 }
 
+async function readPlayerBlob(
+  tabId: number,
+  source: { readonly srcHash: string; readonly frameId: number },
+  frameOrigin: string,
+  start: number,
+  end: number,
+): Promise<PageBlobPart | null> {
+  const [injected] = await chrome.scripting
+    .executeScript({
+      target: { tabId, frameIds: [source.frameId] },
+      func: readBlobInDocument,
+      args: [frameOrigin, source.srcHash, start, end],
+    })
+    .catch(() => []);
+  return injected?.result ?? null;
+}
+
 /**
- * A `blob:` player does not name its stream. After the user asks for subtitles,
- * identify the one detected manifest whose length matches the selected video.
+ * Addresses requested by the player's document, oldest first. They tell which
+ * of a stream's audio tracks plays; nothing is fetched because of them.
  */
-async function matchSelectedPlayerManifest(
+async function observedMediaUrls(
+  tabId: number,
+  tabOrigin: string,
+  player: VideoPlayer | undefined,
+): Promise<string[]> {
+  const frameId = player?.frameId ?? 0;
+  const [entries, injected] = await Promise.all([
+    getTabAudioResources(tabId),
+    chrome.scripting
+      .executeScript({
+        target: { tabId, frameIds: [frameId] },
+        func: listMediaRequestsInDocument,
+        args: [player?.frameOrigin ?? tabOrigin],
+      })
+      .catch(() => []),
+  ]);
+  return [
+    ...entries
+      .filter((entry) => (entry.frameId ?? frameId) === frameId)
+      .map((entry) => entry.url),
+    ...(injected[0]?.result ?? []),
+  ];
+}
+
+type SourceSearch =
+  | ManifestMatch
+  /** Nothing was looked for: the player names its file, or none is needed. */
+  | { readonly kind: "skipped" };
+
+/**
+ * A `blob:` player does not name its source. After the user asks for subtitles,
+ * read the file behind it if the page holds one, or else identify the one
+ * stream of the player's own document whose length matches.
+ */
+async function findSelectedPlayerSource(
   tabId: number,
   authOrigin: string,
   revision: number,
-): Promise<string | null> {
+): Promise<SourceSearch> {
+  const isCurrent = () => revision === revisionFor(tabId);
   const target = await serial(async () => {
-    if (revision !== revisionFor(tabId)) return null;
+    if (!isCurrent()) return null;
     const panel = await getOrCreatePanelState(tabId, authOrigin);
     const player = panel.players.find((p) => p.id === panel.selectedPlayerId);
     if (
-      player?.srcKind !== "mse-blob" ||
+      !player ||
+      player.srcKind === "direct" ||
       !player.duration ||
       player.isLive ||
       player.drmProtected ||
@@ -1527,16 +1606,50 @@ async function matchSelectedPlayerManifest(
     ) {
       return null;
     }
-    const manifests = (await getTabAudioResources(tabId)).filter(
-      (entry) =>
-        entry.pageOrigin === authOrigin &&
-        (entry.kind === "hls-manifest" || entry.kind === "dash-manifest"),
+    const frameId = player.frameId ?? 0;
+    const entries = (await getTabAudioResources(tabId)).filter(
+      (entry) => entry.pageOrigin === authOrigin,
     );
-    return { manifests, durationMs: player.duration * 1000 };
+    return {
+      player,
+      language: panel.sourceLanguage,
+      knownFile: entries.find(
+        (entry) =>
+          entry.kind === "page-blob" && entry.urlHash === player.srcHash,
+      ),
+      manifests: entries.filter(
+        (entry) =>
+          (entry.frameId ?? frameId) === frameId &&
+          (entry.kind === "hls-manifest" || entry.kind === "dash-manifest"),
+      ),
+    };
   });
-  if (!target?.manifests.length) return null;
-  return matchManifestToDuration(target.manifests, target.durationMs, {
+  if (!target) return { kind: "skipped" };
+  const { player, manifests } = target;
+  if (target.knownFile) return { kind: "match", id: target.knownFile.id };
+  if (player.srcKind === "blob" && player.srcHash) {
+    const part = await readPlayerBlob(
+      tabId,
+      { srcHash: player.srcHash, frameId: player.frameId ?? 0 },
+      player.frameOrigin ?? authOrigin,
+      0,
+      1,
+    );
+    const entry = part && createPageBlobEntry(player, authOrigin, part.size);
+    if (entry) {
+      const added = await serial(
+        async () => isCurrent() && (await addAudioResource(tabId, entry)),
+      );
+      if (added) return { kind: "match", id: entry.id };
+    }
+  }
+  if (manifests.length === 0) return { kind: "none" };
+  return matchManifestToDuration(manifests, (player.duration ?? 0) * 1000, {
     authorizeUrl: hasHostAccess,
+    selection: {
+      language: target.language,
+      observedUrls: await observedMediaUrls(tabId, authOrigin, player),
+    },
   });
 }
 
@@ -1877,7 +1990,7 @@ async function runPrimaryActionForTab(
     }
   }
 
-  const matchedManifestId = await matchSelectedPlayerManifest(
+  const search = await findSelectedPlayerSource(
     tabId,
     authOrigin,
     requestRevision,
@@ -1949,7 +2062,9 @@ async function runPrimaryActionForTab(
       avail.kind === "accessible"
         ? avail.resource.id
         : avail.kind === "ambiguous"
-          ? avail.candidates.find((c) => c.id === matchedManifestId)?.id
+          ? search.kind === "match"
+            ? avail.candidates.find((c) => c.id === search.id)?.id
+            : undefined
           : undefined;
 
     // A partial transcript resumes generation when its media is still reachable.
@@ -2021,6 +2136,28 @@ async function runPrimaryActionForTab(
       }
     }
 
+    if (selectedPlayer && search.kind === "unsupported") {
+      const errorKey =
+        search.reason === "drm"
+          ? "mediaUnsupportedDrm"
+          : "mediaUnsupportedLive";
+      const failedStage = "acquisition" as const;
+      await persistAndPushPanelState(tabId, {
+        ...latestState,
+        generationStatus: { state: "error", errorKey, failedStage },
+      });
+      return { ok: false, failedStage, error: i18nMessage(errorKey, errorKey) };
+    }
+    // Remember the search, so that the choice or listening is offered next.
+    const unmatchedSource = selectedPlayer
+      ? playerSourceKey(selectedPlayer)
+      : undefined;
+    if (unmatchedSource && search.kind === "none") {
+      await persistAndPushPanelState(tabId, {
+        ...latestState,
+        unmatchedSource,
+      });
+    }
     if (avail.kind === "ambiguous") {
       return {
         ok: false,
@@ -2034,6 +2171,7 @@ async function runPrimaryActionForTab(
     const action = resolveAudioAction({
       mediaAvailability: avail,
       selectedPlayer,
+      unmatchedSource,
     });
     if (action.kind === "unsupported") {
       return action.reason === "drm"
@@ -2129,6 +2267,32 @@ async function handleRunnerMessage(
     return reply?.streamId
       ? { ok: true, streamId: reply.streamId }
       : { ok: false, error: reply?.error ?? "listenNeedsClick" };
+  }
+
+  if (message.type === "RUNNER_READ_PAGE_BLOB") {
+    const state = await getTabPanelState(message.tabId);
+    const job = state?.activeJob;
+    const item =
+      job?.jobId === message.jobId
+        ? await findAudioResource(message.tabId, job.sourceId ?? "")
+        : undefined;
+    if (
+      !state ||
+      item?.kind !== "page-blob" ||
+      !item.urlHash ||
+      (await authorizedOrigin(message.tabId)) !== state.pageOrigin ||
+      !(await hasHostAccess(item.url))
+    ) {
+      return { ok: false, error: "staleJob" };
+    }
+    const part = await readPlayerBlob(
+      message.tabId,
+      { srcHash: item.urlHash, frameId: item.frameId ?? 0 },
+      new URL(item.url).origin,
+      message.start,
+      message.end,
+    );
+    return { ok: part !== null, part };
   }
 
   if (message.type === "RUNNER_IDLE_CLOSE") {
@@ -3085,7 +3249,7 @@ async function handle(
         trackElements: message.trackElements,
         nativeTracks: message.nativeTracks,
         directVideoMedia: message.directVideoMedia,
-        resourceUrls: message.resourceUrls,
+        resources: message.resources,
       });
       return stateFor(message.tabId);
     });

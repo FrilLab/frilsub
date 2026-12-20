@@ -65,6 +65,7 @@ import {
   subtitleExportFilename,
 } from "../../lib/subtitles/serializer";
 import {
+  audioActionHistory,
   failureStageFor,
   isFailureStage,
   isUsableSubtitle,
@@ -144,6 +145,8 @@ const localizedError = (error: unknown) => {
       "audioUnavailable",
       "audioUnsupportedStream",
       "audioUnsupportedCodec",
+      "audioTrackChoiceNeeded",
+      "mediaNotAudio",
       "audioTooLarge",
       "audioTooLong",
       "audioEmpty",
@@ -226,6 +229,9 @@ function sortSubtitlesByLanguagePreference(
     return a.detectedAt - b.detectedAt;
   });
 }
+
+/** Choice in the audio source list that is not a file. */
+const LISTEN_CHOICE = "listen";
 
 export default function App() {
   const [tabId, setTabId] = useState<number | null>(null);
@@ -354,7 +360,7 @@ export default function App() {
   const audioAction = resolveAudioAction({
     mediaAvailability,
     selectedPlayer,
-    lastFailureStage: failedStage,
+    ...audioActionHistory(panelState),
   });
   // Captions FrilSub has read (or the player holds) are preferred; audio stays
   // one compact click away.
@@ -644,7 +650,7 @@ export default function App() {
             trackElements: discovered.trackElements,
             nativeTracks: discovered.nativeTracks,
             directVideoMedia: discovered.directVideoMedia,
-            resourceUrls: discovered.resourceUrls,
+            resources: discovered.resources,
           })
           .catch(() => null)) as Reply<DetectionState> | null;
         if (registered?.ok) {
@@ -988,7 +994,7 @@ export default function App() {
             trackElements: discovered.trackElements,
             nativeTracks: discovered.nativeTracks,
             directVideoMedia: discovered.directVideoMedia,
-            resourceUrls: discovered.resourceUrls,
+            resources: discovered.resources,
           })
           .catch(() => null)) as Reply<DetectionState> | null;
         if (reg?.ok) {
@@ -1038,7 +1044,7 @@ export default function App() {
         resolveAudioAction({
           mediaAvailability: latestCap.mediaAvailability,
           selectedPlayer: chosen,
-          lastFailureStage: lastFailureStageOf(mountState),
+          ...audioActionHistory(mountState),
         }),
         {
           hasOriginal: Boolean(
@@ -1326,12 +1332,12 @@ export default function App() {
         failedStage?: string;
       };
       if (res.ok && res.panelState) setPanelState(res.panelState);
-      else if (
-        !res.ok &&
-        res.error &&
-        !res.needsSource &&
-        !res.needsListening
-      ) {
+      else if (!res.ok && (res.needsSource || res.needsListening)) {
+        // The next step appears in place of this button; say why it changed.
+        toast.info(
+          message(res.needsSource ? "mediaSelectSource" : "listenInstead"),
+        );
+      } else if (!res.ok && res.error) {
         const text = message(res.error) || res.error;
         toast.error(
           describeFailure(
@@ -1835,6 +1841,11 @@ export default function App() {
       ? (audioAction.candidates.find((c) => c.id === selectedMediaId) ?? null)
       : null;
 
+  const listenChosen =
+    audioAction.kind === "select" &&
+    audioAction.canListen &&
+    selectedMediaId === LISTEN_CHOICE;
+
   const changeSourceLanguage = (lang: string) =>
     void handleChangeLanguages(lang, targetLanguage, false);
   const changeTargetLanguage = (lang: string) =>
@@ -2032,10 +2043,22 @@ export default function App() {
             ) : audioAction.kind === "select" ? (
               <AudioActionRow
                 icon="generate"
-                action={message("generateSubtitles")}
-                disabled={!selectedAmbiguousResource}
+                {...(listenChosen
+                  ? {
+                      note: message("listenPrivacy"),
+                      help: message("listenHelp"),
+                    }
+                  : {})}
+                action={message(
+                  listenChosen ? "listenStart" : "generateSubtitles",
+                )}
+                disabled={
+                  primaryPending ||
+                  (!listenChosen && !selectedAmbiguousResource)
+                }
                 onAction={() => {
-                  if (selectedAmbiguousResource) {
+                  if (listenChosen) void handleStartListening();
+                  else if (selectedAmbiguousResource) {
                     void handleStartGeneration(selectedAmbiguousResource);
                   }
                 }}
@@ -2053,6 +2076,11 @@ export default function App() {
                       {cand.name}
                     </option>
                   ))}
+                  {audioAction.canListen && (
+                    <option value={LISTEN_CHOICE}>
+                      {message("mediaSelectListen")}
+                    </option>
+                  )}
                 </select>
               </AudioActionRow>
             ) : audioAction.kind === "listen" ? (
@@ -2083,23 +2111,28 @@ export default function App() {
                 <p>{message("emptyBody")}</p>
               </section>
             ) : null}
-            {generationFailed && !isGenerating && !needsSttConsent && (
-              <p className="failure-note" role="alert">
-                <CircleAlert size={13} aria-hidden="true" />
-                <span>
-                  {describeFailure(
-                    localizedError(
-                      new Error(
-                        jobErrorMessageKey(
-                          panelState?.generationStatus.errorKey ?? "sttFailed",
+            {generationFailed &&
+              !isGenerating &&
+              !needsSttConsent &&
+              // That notice already gives the reason.
+              audioAction.kind !== "unsupported" && (
+                <p className="failure-note" role="alert">
+                  <CircleAlert size={13} aria-hidden="true" />
+                  <span>
+                    {describeFailure(
+                      localizedError(
+                        new Error(
+                          jobErrorMessageKey(
+                            panelState?.generationStatus.errorKey ??
+                              "sttFailed",
+                          ),
                         ),
                       ),
-                    ),
-                    failedStage,
-                  )}
-                </span>
-              </p>
-            )}
+                      failedStage,
+                    )}
+                  </span>
+                </p>
+              )}
           </section>
         </>
       )}

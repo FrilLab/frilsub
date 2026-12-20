@@ -1,5 +1,7 @@
 import { webOrigin } from "../permissions";
 import { MAX_AUDIO_INPUT_BYTES } from "../stt-poc/audio";
+import { mimeType } from "../subtitles/formats";
+import { hasMp4ProtectionBoxes, isKnownNonMediaText } from "./media-payload";
 
 export const RANGE_REQUEST_TIMEOUT_MS = 30_000;
 const HEAD_BYTES = 256 * 1024;
@@ -40,6 +42,12 @@ export function parseContentRange(
   return Number.isSafeInteger(total) && start <= end && end < total
     ? { start, end, total }
     : null;
+}
+
+/** Refuses content that is not media, or is encrypted, from its first bytes. */
+export function assertReadableMedia(head: Uint8Array): void {
+  if (isKnownNonMediaText(head)) throw new Error("mediaNotAudio");
+  if (hasMp4ProtectionBoxes(head)) throw new Error("audioUnsupportedDrm");
 }
 
 async function readBody(
@@ -119,6 +127,7 @@ export async function openAuthorizedByteReader(
         response.headers.get("last-modified") ??
         "";
 
+      const mime = mimeType(response.headers.get("content-type") ?? "");
       if (response.status === 206) {
         const range = parseContentRange(response.headers.get("content-range"));
         if (!range || range.start !== start || range.end >= end) {
@@ -131,6 +140,10 @@ export async function openAuthorizedByteReader(
       }
       if (response.status !== 200) {
         return await reject(`http${response.status}`);
+      }
+      // An error page or an image, sent in place of the media.
+      if (/^(?:text\/html|application\/json|image\/.+)$/.test(mime)) {
+        return await reject("mediaNotAudio");
       }
       // Range ignored: only a small file may be buffered whole.
       const declared = Number(response.headers.get("content-length") ?? 0);
@@ -178,6 +191,7 @@ export async function openAuthorizedByteReader(
   };
 
   const first = await request(0, HEAD_BYTES);
+  assertReadableMedia(first.bytes);
   let head: Uint8Array | null = first.bytes;
   const ranged = first.status === 206 && first.bytes.byteLength < first.total;
 

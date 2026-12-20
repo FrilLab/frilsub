@@ -8,6 +8,8 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 - Generate subtitles on the device from recorded MP4, WebM, HLS and DASH video, read in parts instead of as whole files.
 - Generate subtitles for `<audio>` players, players inside open Shadow DOM, and MOV, MKV, OGV, MKA and M4B files.
+- Read the audio of videos that a page loads as one file in memory, of DASH audio stored as one file, and of media addresses without a file extension.
+- Choose the audio track the player uses, or the language the user selected, when a stream has several.
 - Listen to the tab, after a separate start and optional permission, when a recorded video shares no captions, file or supported stream.
 - Show the stored speech model's size in the popup and let the user delete it.
 - Translate while generating, change the target language mid-job, and cancel and resume without losing finished cues.
@@ -15,6 +17,11 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ### Fixed
 
+- Find the stream of a `blob:` player when the user asks for subtitles, from the popup as well as from the panel, instead of asking which file to use.
+- Go on when a frame of the page, such as an advert, never answers. "Generate subtitles" used to wait forever.
+- Refuse live and encrypted streams completely. Listening was still offered after the refusal.
+- Read HLS playlists whose header changes or that have missing parts, and DASH manifests with signed addresses or a time offset.
+- Refuse web pages and data that a server sends in place of media.
 - End a listening job when a looping video was heard in full, or when the page never reports the end, instead of running forever.
 - Always show the last translated cue, and report cues as failed when the translator stops answering.
 - Keep background generation at full speed when the popup is closed.

@@ -42,6 +42,14 @@ describe("bundled licence notices", () => {
     }
   });
 
+  it("credits code adapted from FrilLens Plus", () => {
+    const notices = readFileSync("public/THIRD_PARTY_NOTICES.txt", "utf8");
+    const source = readFileSync("lib/audio/media-payload.ts", "utf8");
+    const commit = /[0-9a-f]{40,}/.exec(source)?.[0] ?? "missing";
+    expect(notices).toContain(commit);
+    expect(notices).toContain("Copyright (c) 2026 mors119\n\nPermission is");
+  });
+
   it("says where to get the exact MPL-2.0 source of mediabunny", () => {
     const notices = readFileSync("public/THIRD_PARTY_NOTICES.txt", "utf8");
     const { version } = JSON.parse(

@@ -38,7 +38,7 @@ describe("shared media capability resolution layer", () => {
       width: 640,
       height: 360,
       paused: false,
-      srcKind: "mse-blob" as const,
+      srcKind: "blob" as const,
       frameId: 2,
       frameOrigin: "https://player.example.com",
     };

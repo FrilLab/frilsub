@@ -337,18 +337,31 @@ describe("listening to a playing tab", () => {
       expect(await spans()).toHaveLength(1);
     });
 
-    it("goes on after a reload that continues, ends when it starts over", () => {
-      const { source, play, states, ends } = makeSource(NO_END);
+    it("ends when the player loads a broadcast again, also at the same place", async () => {
+      const { source, play, spans, states, ends } = makeSource(NO_END);
       source.setAnchor(live({ timeMs: 100_000 }));
       play(0, 5_000);
-      const gone = { live: false, playing: false, away: true };
-      source.setAnchor(live({ at: 5_000, ...gone }));
+      source.setAnchor(
+        live({ at: 5_000, live: false, playing: false, away: true }),
+      );
       source.finishIfOver(30_000);
-      source.setAnchor(live({ at: 30_000, timeMs: 128_000, load: 1 }));
-      expect(states.at(-1)).toBe("listening");
-      source.setAnchor(live({ at: 40_000, timeMs: 12_000, load: 2 }));
+      expect(states.at(-1)).toBe("waiting");
+      play(29_500, 30_100);
+      source.setAnchor(live({ at: 30_000, timeMs: 125_000, load: 1 }));
       expect(states.at(-1)).toBe("ended");
       expect(ends).toEqual(["reloaded"]);
+      expect((await spans()).at(-1)?.[1]).toBe(105_000);
+    });
+
+    it("never hears an advert, not even one at the same place", async () => {
+      const { source, play, spans } = makeSource(NO_END);
+      source.setAnchor(live());
+      source.setAnchor(
+        live({ at: 500, live: false, durationMs: 15_000, load: 1 }),
+      );
+      play(0, 10_000);
+      source.finish();
+      expect(await spans()).toEqual([[0, 500]]);
     });
 
     it("sits through an advert, also before it begins", async () => {
@@ -362,15 +375,25 @@ describe("listening to a playing tab", () => {
       expect(await spans()).toEqual([[900_000, 905_000]]);
     });
 
-    it("stops at what the session can store", async () => {
-      const { source, play, states, ends } = makeSource(NO_END);
-      source.cover([[0, MAX_WINDOWED_DURATION_MS - 1_000]]);
-      const at = MAX_WINDOWED_DURATION_MS;
-      source.setAnchor(live({ timeMs: at }));
-      play(0, 10_000);
-      source.live.settle((await source.live.next()) ?? -1, true);
-      expect(ends).toEqual(["limit"]);
-      expect(states.at(-1)).toBe("ended");
-    });
+    it.each([
+      [0.5, 2],
+      [1, 2],
+      [2, 1],
+    ])(
+      "at speed %d, stops after %d hours of sound, recognized or not",
+      (rate, hours) => {
+        const { source, ends } = makeSource(NO_END);
+        source.setAnchor(live({ rate }));
+        const second = new Float32Array(RATE).fill(0.2);
+        const limit = hours * 3_600;
+        for (let at = 0; at < limit - 1; at += 1) {
+          source.pushBlock(second, at * 1_000);
+        }
+        expect(ends).toEqual([]);
+        source.pushBlock(second, (limit - 1) * 1_000);
+        source.pushBlock(second, limit * 1_000);
+        expect(ends).toEqual(["limit"]);
+      },
+    );
   });
 });

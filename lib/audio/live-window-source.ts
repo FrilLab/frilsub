@@ -54,8 +54,6 @@ const LOST_PLAYER_MS = 10_000;
 const AWAY_PLAYER_MS = 30_000;
 /** Longest advert to sit through before assuming another video took over. */
 const MAX_OTHER_MEDIA_MS = 5 * 60_000;
-/** A broadcast that was loaded again goes on about where it would be now. */
-const SAME_BROADCAST_MS = 60_000;
 /** Players of broadcasts change their speed this little to stay in step. */
 const SAME_RATE = 0.06;
 
@@ -150,8 +148,10 @@ export function createLiveWindowSource(
   const isEndless = () => durationMs === NO_END;
   /** The loading of the player that is heard. Tells a broadcast, not its length. */
   let load: number | null | undefined = null;
-  /** Where the broadcast last played. */
-  let lastPlayed: PlaybackAnchor | null = null;
+  /** The chosen broadcast has played. */
+  let played = false;
+  /** Sound heard, recognized or not. Faster playback counts as media time. */
+  let heardMs = 0;
   const windows: WindowDescriptor[] = [];
   const decoded = new Map<number, DecodedAudioWindow>();
   /** Media time that was recognized, not merely heard. */
@@ -260,30 +260,17 @@ export function createLiveWindowSource(
         Math.abs(anchor.durationMs - durationMs) <= SAME_MEDIA_TOLERANCE_MS;
 
   /**
-   * Keeps to the chosen broadcast when the player loads something. The same one
-   * goes on at about the same place. One that starts over cannot be followed:
-   * its times would fall on subtitles that are already there.
+   * Whether the player loaded another broadcast, or the chosen one again. The
+   * two cannot be told apart, not even by their clocks, so neither is followed.
+   * Before anything was heard, the first broadcast is the chosen one.
    */
-  const followBroadcast = (anchor: PlaybackAnchor) => {
-    if (anchor.load !== load || load === null) {
-      if (lastPlayed === null) {
-        if (isBroadcast(anchor)) load = anchor.load;
-      } else if (hasMedia(anchor) && anchor.playing) {
-        const expectedMs =
-          lastPlayed.timeMs + (anchor.at - lastPlayed.at) * lastPlayed.rate;
-        if (
-          Math.abs(anchor.timeMs - expectedMs) <= SAME_BROADCAST_MS &&
-          anchor.timeMs >= lastPlayed.timeMs - 1_000
-        ) {
-          load = anchor.load;
-        } else if (isBroadcast(anchor)) {
-          source.finish();
-          options.onBroadcastEnd?.("reloaded");
-          return;
-        }
-      }
+  const isReplaced = (anchor: PlaybackAnchor): boolean => {
+    if (isBroadcast(anchor) && anchor.load !== load) {
+      if (played) return true;
+      load = anchor.load;
     }
-    if (anchor.playing && isThisMedia(anchor)) lastPlayed = anchor;
+    played ||= anchor.playing && isThisMedia(anchor);
+    return false;
   };
 
   /** Pending sound, most useful first: what plays now, then earlier places. */
@@ -335,6 +322,9 @@ export function createLiveWindowSource(
           : null;
       if (anchor?.playing && startMs !== null && isThisMedia(anchor)) {
         replaying = isHeard(startMs);
+        if (anchor.volume > 0) {
+          heardMs += toMs(block.samples.length) * Math.max(1, anchor.rate);
+        }
       }
       if (
         !anchor ||
@@ -439,15 +429,6 @@ export function createLiveWindowSource(
         if (!range) return;
         inRecognition.delete(index);
         if (recognized) covered = mergeRanges([...covered, range]);
-        // The transcript must stay within what the session can store.
-        if (
-          isEndless() &&
-          !finished &&
-          source.live.coveredMs() >= MAX_WINDOWED_DURATION_MS
-        ) {
-          source.finish();
-          options.onBroadcastEnd?.("limit");
-        }
         const tookMs = performance.now() - handedOutAt;
         minPieceMs = Math.min(
           MAX_MIN_PIECE_MS,
@@ -490,16 +471,21 @@ export function createLiveWindowSource(
     becomeEndless(anchor) {
       durationMs = NO_END;
       load = anchor.load;
+      played = true;
     },
     setAnchor(anchor) {
       if (finished) return;
-      if (isEndless()) followBroadcast(anchor);
-      if (finished) return;
+      const replaced = isEndless() && isReplaced(anchor);
       otherMediaSince = isThisMedia(anchor)
         ? null
         : (otherMediaSince ?? anchor.at);
       anchors.push(anchor);
       if (anchors.length > 500) anchors = anchors.slice(-250);
+      if (replaced) {
+        source.finish();
+        options.onBroadcastEnd?.("reloaded");
+        return;
+      }
       const next =
         anchor.volume === 0
           ? "muted"
@@ -515,6 +501,11 @@ export function createLiveWindowSource(
       if (finished) return;
       blocks.push({ samples, at });
       drain(at - SETTLE_MS);
+      if (isEndless() && heardMs >= MAX_WINDOWED_DURATION_MS) {
+        source.finish();
+        options.onBroadcastEnd?.("limit");
+        return;
+      }
       // A looping video never ends; once all of it was heard, the job does,
       // even if language detection is still waiting for more sound.
       if (replaying && !run && source.heardToEnd()) source.finish();

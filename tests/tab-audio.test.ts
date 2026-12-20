@@ -277,6 +277,12 @@ describe("listening to the selected tab", () => {
       await other.open(long - 10_000);
       other.emit(anchor({ load: 1, durationMs: long }));
       expect(other.otherVideo).toHaveBeenCalledOnce();
+      // A short advert, and then a video that is not much longer.
+      const advert = stubTab(gone);
+      await advert.open(20_000);
+      advert.emit(anchor({ load: 1, durationMs: 100_000 }));
+      expect(advert.otherVideo).toHaveBeenCalledOnce();
+      expect(advert.endless).not.toHaveBeenCalled();
     });
 
     it("stops when it turns out to be protected", async () => {

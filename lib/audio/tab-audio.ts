@@ -264,12 +264,17 @@ export async function openTabAudioSource(params: {
         const live = next.at - (liveSince ?? next.at) > MAX_LOADING_MS;
         if (next.durationMs === null && !next.drm && !live) return;
         const grownMs = (next.durationMs ?? 0) - durationMs;
-        // Broadcasts get longer meanwhile and come back near their end.
+        // Broadcasts get longer meanwhile and come back near their end. Another
+        // video starts at its beginning.
         const grown = grownMs > 1_500 && grownMs <= MAX_GROWN_MS && !next.drm;
         if (grown && !next.playing) return;
         emptied = false;
         load = next.load;
-        if (grown && (next.durationMs ?? 0) - next.timeMs <= MAX_GROWN_MS) {
+        if (
+          grown &&
+          next.timeMs >= durationMs / 2 &&
+          (next.durationMs ?? 0) - next.timeMs <= MAX_GROWN_MS
+        ) {
           goOnWithoutEnd(next);
           return;
         }

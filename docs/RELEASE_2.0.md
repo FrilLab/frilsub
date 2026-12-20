@@ -15,7 +15,7 @@
 ### Known limits
 
 - Videos that share no audio file, such as YouTube without captions, only get subtitles by listening to the tab. FrilSub checks for a readable source first, after you press "Generate subtitles", and then offers to listen. That runs at playback speed, subtitles appear several seconds late the first time, and only played parts get them. The video's sound must be on.
-- DRM and encrypted HLS/DASH are not supported, neither directly nor by listening. Live broadcasts only get subtitles by listening, for up to 2 hours of sound at a time, and listening ends when the page starts the broadcast over. DASH videos made of several periods, often because of inserted adverts, cannot be read directly. Longer videos than 2 hours cannot be read directly, only heard like a broadcast.
+- DRM and encrypted HLS/DASH are not supported, neither directly nor by listening. Live broadcasts only get subtitles by listening, for up to 2 hours of sound at a time, and listening ends when the page loads the broadcast again. DASH videos made of several periods, often because of inserted adverts, cannot be read directly. Longer videos than 2 hours cannot be read directly, only heard like a broadcast.
 - The first use downloads a 76 MB speech model, after confirmation. Chrome may also download a translation model, after confirmation.
 - If captions were already on before FrilSub was turned on, some sites need them turned off and on again.
 - Translation needs a Chrome version and device that support the built-in Translator. Everything in 1.0.2 works without it.

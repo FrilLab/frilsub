@@ -64,6 +64,8 @@ export interface VodSegmentItem {
   readonly init?: VodInitSegment;
   /** The server has nothing here; the player skips it as well. */
   readonly gap?: boolean;
+  /** Sound at the start of the segment that comes before the recording's zero. */
+  readonly leadMs?: number;
 }
 
 export interface VodSegmentPlan {
@@ -752,7 +754,7 @@ function dashPlanFor(
       )[0];
       if (timelineBlock) {
         const sNodes = extractXmlTagBlocks(timelineBlock, "S");
-        let curTicks = offsetTicks;
+        let curTicks = 0;
         let segNum = startNumber;
         let invalidTimeline = false;
         let exceededSegmentLimit = false;
@@ -810,11 +812,11 @@ function dashPlanFor(
 
           for (let r = 0; r <= repeatCount; r += 1) {
             // Media time may begin anywhere; the player shows it from zero.
-            const startMs = Math.max(
-              0,
+            const rawStartMs =
               period.startMs +
-                Math.round(((curTicks - offsetTicks) / timescale) * 1000),
-            );
+              Math.round(((curTicks - offsetTicks) / timescale) * 1000);
+            const startMs = Math.max(0, rawStartMs);
+            const leadMs = startMs - rawStartMs;
             const endTicks =
               boundaryTicks === null
                 ? curTicks + dTicks
@@ -835,18 +837,20 @@ function dashPlanFor(
               }),
               effectiveBase,
             );
-            if (segUrl) {
+            const endMs = rawStartMs + durMs;
+            if (segUrl && endMs > 0) {
               segments.push({
                 index: segments.length,
                 url: segUrl,
                 startMs,
-                endMs: startMs + durMs,
-                durationMs: durMs,
+                endMs,
+                durationMs: endMs - startMs,
+                ...(leadMs > 0 ? { leadMs } : {}),
               });
             }
             curTicks += dTicks;
             segNum += 1;
-            totalDurationMs = Math.max(totalDurationMs, startMs + durMs);
+            totalDurationMs = Math.max(totalDurationMs, endMs);
           }
           if (invalidTimeline || exceededSegmentLimit) break;
         }
@@ -1229,17 +1233,19 @@ export function createSegmentedVodWindowedSource(
       const media = new Uint8Array((init?.byteLength ?? 0) + bytes.byteLength);
       if (init) media.set(init, 0);
       media.set(bytes, init?.byteLength ?? 0);
+      const leadMs = seg.leadMs ?? 0;
       const pcm = await decodeSegment(
         media,
-        seg.durationMs,
+        seg.durationMs + leadMs,
         targetRate,
         options.signal,
       );
+      const heard = pcm.subarray(Math.round((leadMs / 1000) * targetRate));
       // Place by playlist time so one short segment cannot shift later cues.
       const at = Math.round(
         ((seg.startMs - sourceStartMs) / 1000) * targetRate,
       );
-      joined.set(pcm.subarray(0, Math.max(0, joined.length - at)), at);
+      joined.set(heard.subarray(0, Math.max(0, joined.length - at)), at);
       pcm.fill(0);
       media.fill(0);
       bytes.fill(0);

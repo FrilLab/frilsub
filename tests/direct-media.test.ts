@@ -258,6 +258,42 @@ describe("DASH audio", () => {
     });
   });
 
+  it("counts from zero when the timeline names no start", async () => {
+    const result = plan(
+      mpd(
+        '<AdaptationSet contentType="audio"><Representation id="a"/><SegmentTemplate presentationTimeOffset="6" media="$Time$.m4s"><SegmentTimeline><S d="4" r="3"/></SegmentTimeline></SegmentTemplate></AdaptationSet>',
+      ),
+    );
+    if (typeof result === "string" || !("segments" in result)) {
+      throw new Error("not a plan");
+    }
+    expect(result.totalDurationMs).toBe(10_000);
+    expect(
+      result.segments.map(({ url, startMs, endMs, leadMs }) => [
+        url.replace(BASE, ""),
+        startMs,
+        endMs,
+        leadMs,
+      ]),
+    ).toEqual([
+      ["4.m4s", 0, 2000, 2000],
+      ["8.m4s", 2000, 6000, undefined],
+      ["12.m4s", 6000, 10_000, undefined],
+    ]);
+    // What lies before zero is cut off, so the rest keeps its place.
+    const source = createSegmentedVodWindowedSource(result, meta, {
+      authorizeUrl: allow,
+      fetchImpl: (async () => new Response("media")) as typeof fetch,
+      decodeSegment: async (_bytes, durationMs) =>
+        Float32Array.from({ length: durationMs * 16 }, (_, i) =>
+          i < 32_000 ? 0.1 : 0.2,
+        ),
+    });
+    const { samples } = await source.decodeWindow(0);
+    expect(samples[0]).toBeCloseTo(0.2);
+    expect(samples[2 * 16_000]).toBeCloseTo(0.1);
+  });
+
   it("reads byte ranges of a segment list", () => {
     expect(
       plan(

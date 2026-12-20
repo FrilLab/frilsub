@@ -10,7 +10,9 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Generate subtitles for `<audio>` players, players inside open Shadow DOM, and MOV, MKV, OGV, MKA and M4B files.
 - Read the audio of videos that a page loads as one file in memory, of DASH audio stored as one file, and of media addresses without a file extension.
 - Choose the audio track the player uses, or the language the user selected, when a stream has several.
-- Listen to the tab, after a separate start and optional permission, when a recorded video shares no captions, file or supported stream.
+- Start everything with one button, "Show subtitles": the video's captions, or else its media file, or else the sound of the tab, then the translation.
+- Download the shown subtitles from the floating panel.
+- Listen to the tab, with an optional permission, when a recorded video shares no captions, file or supported stream.
 - Show the stored speech model's size in the popup and let the user delete it.
 - Translate while generating, change the target language mid-job, and cancel and resume without losing finished cues.
 - Bundle third-party licence notices.
@@ -19,6 +21,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ### Fixed
 
+- Show captions that are already in the viewer's language as they are, without an error.
 - Find the player of a page that takes its video away while it is not in focus. Opening the popup is enough for that, so such a video was never found.
 - Go on listening when such a page hides its video for up to 30 seconds, as while the popup is open, and keep the panel's subtitles.
 - Close the popup when the floating panel takes over, so that the page gets its focus back.

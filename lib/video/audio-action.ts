@@ -164,7 +164,7 @@ export type AudioAction =
       /** None of them has to be right, so listening stays possible. */
       readonly canListen: boolean;
     }
-  /** Hear the tab, after its own consent and start button. */
+  /** Hear the tab, after a click on a button that says so. */
   | { readonly kind: "listen" }
   | { readonly kind: "unsupported"; readonly reason: "drm" | "live" }
   | { readonly kind: "none" };
@@ -261,7 +261,7 @@ export function resolveAudioAction(params: {
 /**
  * What the panel says when it has no subtitles, and whether its button may
  * look for them. The panel cannot start listening (that needs the popup's
- * consent), so it points there. Unchecked files still let it look for captions.
+ * click), so it points there. Unchecked files still let it look for captions.
  */
 export function panelHintForAudioAction(
   action: AudioAction,

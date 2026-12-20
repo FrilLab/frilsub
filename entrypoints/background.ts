@@ -86,6 +86,8 @@ import {
 } from "../lib/stt/history";
 import { isAutoSpeechLanguage } from "../lib/stt/languages";
 import { detectSubtitle } from "../lib/subtitles/detector";
+import { exportCoverage } from "../lib/subtitles/export-coverage";
+import { buildExportFile } from "../lib/subtitles/export-file";
 import { fetchSubtitle } from "../lib/subtitles/fetcher";
 import { parseSubtitleTrack } from "../lib/subtitles/parser";
 import {
@@ -176,6 +178,29 @@ const runner = createRunnerLauncher();
 /** Tabs whose job was started from the floating panel, which cannot ask. */
 const panelStartedTabs = new Set<number>();
 
+/**
+ * Clicks on "Show subtitles" that wait for a video its page has taken away:
+ * first for the video, then for the popup, if the tab has to be heard.
+ */
+const waitingStarts = new Map<
+  number,
+  {
+    readonly at: number;
+    readonly allowSttModelDownload: boolean;
+    readonly waitsFor: "video" | "popup";
+  }
+>();
+/** Shorter than Chrome lets an idle service worker live. */
+const WAITING_START_MS = 25_000;
+
+function waitingStart(tabId: number, waitsFor: "video" | "popup") {
+  const start = waitingStarts.get(tabId);
+  return start?.waitsFor === waitsFor &&
+    Date.now() - start.at < WAITING_START_MS
+    ? start
+    : undefined;
+}
+
 /** Chrome forgets an unused stream ID after about ten seconds. */
 const STREAM_ID_LIFETIME_MS = 8_000;
 /** A tab's sound as granted by the click on "listen", to be used once. */
@@ -239,6 +264,11 @@ async function openPopup(tabId: number): Promise<boolean> {
   if (!tab?.active || typeof chrome.action.openPopup !== "function") {
     return false;
   }
+  const open = await chrome.runtime.getContexts({
+    contextTypes: [chrome.runtime.ContextType.POPUP],
+    windowIds: [tab.windowId],
+  });
+  if (open.length > 0) return true;
   return chrome.action.openPopup({ windowId: tab.windowId }).then(
     () => true,
     () => false,
@@ -282,6 +312,7 @@ async function cancelRunnerJob(
 ): Promise<CancelledGeneration | null> {
   if (tabId !== undefined) {
     panelStartedTabs.delete(tabId);
+    waitingStarts.delete(tabId);
     const reply = (await chrome.runtime
       .sendMessage({
         type: "RUNNER_CANCEL_JOB",
@@ -292,6 +323,7 @@ async function cancelRunnerJob(
     return reply?.partial ?? null;
   }
   panelStartedTabs.clear();
+  waitingStarts.clear();
   const data = await chrome.storage.session.get(null).catch(() => ({}));
   for (const key of Object.keys(data)) {
     if (/^panelState:\d+$/.test(key)) {
@@ -378,6 +410,7 @@ async function computePanelHintAndCapability(
   readonly canGenerateAudio: boolean;
   readonly canResume: boolean;
   readonly canOpenPopup: boolean;
+  readonly waitsForVideo?: boolean;
   readonly sources: readonly PanelSource[];
 }> {
   const origin = await authorizedOrigin(tabId);
@@ -435,6 +468,7 @@ async function computePanelHintAndCapability(
           id === state.selectedSourceId && status === "partial",
       ),
     canOpenPopup,
+    waitsForVideo: waitingStart(tabId, "video") !== undefined,
     sources: [
       ...filterSubtitlesForPlayer(subtitles, selectedPlayer)
         .filter(mayBeCaptions)
@@ -677,6 +711,7 @@ async function stateFor(tabId: number) {
     audioResources,
     generatedTranscripts,
     panelState,
+    continuesListening: waitingStart(tabId, "popup") !== undefined,
   };
 }
 
@@ -1085,7 +1120,7 @@ async function startListeningForTab(
     targetLanguage: state.targetLanguage,
     withTranslation: true,
     allowSttModelDownload: Boolean(options.allowSttModelDownload),
-    focusRunnerForConsent: false,
+    focusRunnerForConsent: true,
     playerId: player.id,
   });
 }
@@ -1328,6 +1363,7 @@ async function rememberReturnedVideo(tabId: number): Promise<void> {
             await registerDiscoveredMediaForTab(tabId, origin, found);
           }
         });
+        await continueWaitingStart(tabId, origin, revision);
         return;
       }
       await new Promise((resolve) =>
@@ -1337,6 +1373,45 @@ async function rememberReturnedVideo(tabId: number): Promise<void> {
   } finally {
     tabsCheckedForReturn.delete(tabId);
   }
+}
+
+/** Keeps the user's click until the page shows its video, for a short time. */
+function waitForVideo(tabId: number, allowSttModelDownload: boolean): void {
+  const start = {
+    at: Date.now(),
+    allowSttModelDownload,
+    waitsFor: "video",
+  } as const;
+  waitingStarts.set(tabId, start);
+  watchForReturningVideo(tabId);
+  setTimeout(() => {
+    void serial(async () => {
+      if (waitingStarts.get(tabId) !== start) return;
+      waitingStarts.delete(tabId);
+      const state = await getTabPanelState(tabId);
+      // Takes back the note that it waits.
+      if (state) await persistAndPushPanelState(tabId, state);
+    }).catch(() => undefined);
+  }, WAITING_START_MS);
+}
+
+/** Goes on with the user's click now that the page shows its video again. */
+async function continueWaitingStart(
+  tabId: number,
+  origin: string,
+  revision: number,
+): Promise<void> {
+  const start = waitingStart(tabId, "video");
+  if (!start) return;
+  waitingStarts.delete(tabId);
+  const reply = await runPrimaryActionForTab(tabId, origin, revision, {
+    focusRunnerForConsent: true,
+    allowSttModelDownload: start.allowSttModelDownload,
+  });
+  if (!reply.needsListening) return;
+  // Only the popup can ask Chrome for the sound. It goes on by itself.
+  waitingStarts.set(tabId, { ...start, at: Date.now(), waitsFor: "popup" });
+  if (!(await openPopup(tabId))) waitingStarts.delete(tabId);
 }
 
 async function registerDiscoveredMediaForTab(
@@ -1712,6 +1787,41 @@ function localizedFailure(error: unknown) {
   return { ok: false, error: i18nMessage(key, key) };
 }
 
+/** What the panel shows, as SRT, or as text when it has no times. */
+async function exportFileForTab(tabId: number, state: TabPanelState) {
+  const original =
+    state.editedOriginalTrack ??
+    state.originalTrack ??
+    state.recognizedOriginalTrack;
+  const translated =
+    state.view === "translated" ? state.translatedTrack : undefined;
+  if (!original || translated === null) return null;
+  const generated = state.selectedSourceKind === "generated";
+  const record = generated
+    ? (await getTabGeneratedTranscripts(tabId)).find(
+        ({ id }) => id === state.selectedSourceId,
+      )
+    : undefined;
+  const file = {
+    original,
+    ...(translated ? { translated } : {}),
+    sourceName: state.selectedFilename ?? "subtitle",
+    targetLanguage: state.targetLanguage,
+    generated,
+    edited: state.editedOriginalTrack !== null,
+    partial:
+      (generated && record?.status !== "complete") ||
+      !exportCoverage({
+        original,
+        ...(translated ? { translated } : {}),
+      }).complete,
+  } as const;
+  return (
+    buildExportFile({ ...file, format: "srt" }) ??
+    buildExportFile({ ...file, format: "txt" })
+  );
+}
+
 /** Shows the subtitles the user chose in the panel. */
 async function selectSourceFromPanel(
   tabId: number,
@@ -1894,6 +2004,22 @@ async function findSelectedPlayerSource(
  * floating panel: existing captions first, then a cached generated transcript,
  * then local generation from the selected video's authorized audio.
  */
+/** Translates subtitles found for the viewer, if they need it. */
+async function translateFoundSubtitles(
+  tabId: number,
+  options: { readonly focusRunnerForConsent: boolean },
+): Promise<Record<string, unknown>> {
+  const reply = await startTranslationForTab(tabId, {
+    allowTranslationDownload: false,
+    focusRunnerForConsent: options.focusRunnerForConsent,
+  });
+  if (reply.ok || typeof reply.error !== "string") return reply;
+  // Already in the viewer's language: they are shown as they are.
+  return reply.error === "translationRouteSameLanguage"
+    ? { ok: true, panelState: reply.panelState }
+    : { ...reply, error: i18nMessage(reply.error, reply.error) };
+}
+
 async function runPrimaryActionForTab(
   tabId: number,
   authOrigin: string,
@@ -1901,6 +2027,9 @@ async function runPrimaryActionForTab(
   options: {
     readonly focusRunnerForConsent: boolean;
     readonly preferAudio?: boolean;
+    readonly allowSttModelDownload?: boolean;
+    /** Go on later if the page shows its video only while it is in focus. */
+    readonly waitForVideo?: boolean;
   },
 ): Promise<Record<string, unknown>> {
   // Refresh page media discovery outside the global serial queue so
@@ -2017,17 +2146,10 @@ async function runPrimaryActionForTab(
         detectedSourceLanguage: detectedLang,
         targetLanguage: resolvedTarget,
       });
-      const trRes = await startTranslationForTab(tabId, {
-        allowTranslationDownload: false,
-        focusRunnerForConsent: options.focusRunnerForConsent,
-      });
-      if (!trRes.ok && typeof trRes.error === "string") {
-        return {
-          done: true as const,
-          reply: { ...trRes, error: i18nMessage(trRes.error, trRes.error) },
-        };
-      }
-      return { done: true as const, reply: trRes };
+      return {
+        done: true as const,
+        reply: await translateFoundSubtitles(tabId, options),
+      };
     }
 
     const urlCandidates = sorted.filter(
@@ -2186,17 +2308,10 @@ async function runPrimaryActionForTab(
           detectedSourceLanguage: detectedLang,
           targetLanguage: resolvedTarget,
         });
-        const trRes = await startTranslationForTab(tabId, {
-          allowTranslationDownload: false,
-          focusRunnerForConsent: options.focusRunnerForConsent,
-        });
-        if (!trRes.ok && typeof trRes.error === "string") {
-          return {
-            status: "done" as const,
-            reply: { ...trRes, error: i18nMessage(trRes.error, trRes.error) },
-          };
-        }
-        return { status: "done" as const, reply: trRes };
+        return {
+          status: "done" as const,
+          reply: await translateFoundSubtitles(tabId, options),
+        };
       });
 
       if (applied.status === "stale") {
@@ -2348,14 +2463,7 @@ async function runPrimaryActionForTab(
         detectedSourceLanguage: detectedLang,
         targetLanguage: resolvedTarget,
       });
-      const trRes = await startTranslationForTab(tabId, {
-        allowTranslationDownload: false,
-        focusRunnerForConsent: options.focusRunnerForConsent,
-      });
-      if (!trRes.ok && typeof trRes.error === "string") {
-        return { ...trRes, error: i18nMessage(trRes.error, trRes.error) };
-      }
-      return trRes;
+      return translateFoundSubtitles(tabId, options);
     }
 
     if (resourceId) {
@@ -2365,7 +2473,7 @@ async function runPrimaryActionForTab(
           sourceLanguage: latestState.sourceLanguage,
           targetLanguage: latestState.targetLanguage,
           withTranslation: true,
-          allowSttModelDownload: false,
+          allowSttModelDownload: Boolean(options.allowSttModelDownload),
           allowTranslationDownload: false,
           focusRunnerForConsent: options.focusRunnerForConsent,
           priorityStartMs: selectedPlayer?.currentTimeMs,
@@ -2393,6 +2501,19 @@ async function runPrimaryActionForTab(
       });
       return { ok: false, failedStage, error: i18nMessage(errorKey, errorKey) };
     }
+    if (
+      options.waitForVideo &&
+      !selectedPlayer?.drmProtected &&
+      !selectedPlayer?.isLive &&
+      !(selectedPlayer && hasMedia(selectedPlayer))
+    ) {
+      waitForVideo(tabId, Boolean(options.allowSttModelDownload));
+      const res = await persistAndPushPanelState(tabId, {
+        ...latestState,
+        generationStatus: { state: "idle" },
+      });
+      return { ok: true, panelState: res.panelState };
+    }
     // Remember the search, so that the choice or listening is offered next.
     const unmatchedSource = selectedPlayer
       ? playerSourceKey(selectedPlayer)
@@ -2403,21 +2524,23 @@ async function runPrimaryActionForTab(
         unmatchedSource,
       });
     }
+    const action = resolveAudioAction({
+      mediaAvailability: avail,
+      selectedPlayer,
+      unmatchedSource,
+    });
     if (avail.kind === "ambiguous") {
       return {
         ok: false,
         needsSource: true,
+        // Hearing the tab is certain to be the right sound.
+        needsListening: action.kind === "select" && action.canListen,
         error: i18nMessage(
           "mediaSelectSource",
           "Select media source to generate subtitles.",
         ),
       };
     }
-    const action = resolveAudioAction({
-      mediaAvailability: avail,
-      selectedPlayer,
-      unmatchedSource,
-    });
     if (action.kind === "unsupported") {
       return action.reason === "drm"
         ? {
@@ -2438,7 +2561,7 @@ async function runPrimaryActionForTab(
           };
     }
     if (action.kind === "listen") {
-      // Listening needs its own consent and start from the popup.
+      // Only the popup can start listening, after its button said so.
       return {
         ok: false,
         needsListening: true,
@@ -2460,6 +2583,19 @@ async function runPrimaryActionForTab(
       ),
     };
   });
+}
+
+/** Only an open popup can ask Chrome for the sound of its tab. */
+async function streamIdFromPopup(
+  tabId: number,
+): Promise<{ streamId?: string; error?: string } | null> {
+  const reply = await chrome.runtime
+    .sendMessage({
+      type: "POPUP_GET_STREAM_ID",
+      tabId,
+    } satisfies PopupStreamIdRequest)
+    .catch(() => null);
+  return reply ?? null;
 }
 
 async function handleRunnerMessage(
@@ -2512,12 +2648,13 @@ async function handleRunnerMessage(
       return { ok: true, streamId: clicked.streamId };
     }
     // The click was too long ago, as after a model download: ask the popup.
-    const reply = (await chrome.runtime
-      .sendMessage({
-        type: "POPUP_GET_STREAM_ID",
-        tabId: message.tabId,
-      } satisfies PopupStreamIdRequest)
-      .catch(() => null)) as { streamId?: string; error?: string } | null;
+    let reply = await streamIdFromPopup(message.tabId);
+    if (!reply && (await openPopup(message.tabId))) {
+      for (let attempt = 0; !reply && attempt < 20; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        reply = await streamIdFromPopup(message.tabId);
+      }
+    }
     return reply?.streamId
       ? { ok: true, streamId: reply.streamId }
       : { ok: false, error: reply?.error ?? "listenNeedsClick" };
@@ -3273,6 +3410,16 @@ async function handlePanelMessage(
     );
   }
 
+  if (message.type === "PANEL_EXPORT") {
+    const { existing } = await serial(() =>
+      authorizePanelSender(tabId, senderOrigin, senderFrameId),
+    );
+    const file = await exportFileForTab(tabId, existing);
+    return file
+      ? { ok: true, file }
+      : { ok: false, error: i18nMessage("timingUnavailable", "") };
+  }
+
   if (message.type === "PANEL_OPEN_POPUP") {
     await serial(() =>
       authorizePanelSender(tabId, senderOrigin, senderFrameId),
@@ -3350,6 +3497,7 @@ async function handlePanelMessage(
         panelOpen: false,
         panelClosedEpoch: existing.panelClosedEpoch + 1,
       };
+      waitingStarts.delete(tabId);
       const saved = await saveTabPanelState(tabId, next);
       return { ok: saved.ok, panelState: saved.state };
     }
@@ -3986,7 +4134,11 @@ async function handle(
             at: Date.now(),
           }
         : null;
-      return startListeningForTab(message.tabId);
+      const allowSttModelDownload =
+        Boolean(message.allowSttModelDownload) ||
+        waitingStart(message.tabId, "popup")?.allowSttModelDownload === true;
+      waitingStarts.delete(message.tabId);
+      return startListeningForTab(message.tabId, { allowSttModelDownload });
     });
   }
 
@@ -4000,10 +4152,12 @@ async function handle(
     if (message.revision !== revisionFor(message.tabId)) {
       return { ok: false, error: "staleRevision" };
     }
-    // Consent stays in the popup, where the click supplies user activation.
+    // The popup closes by then, so it opens again for a translation model.
     return runPrimaryActionForTab(message.tabId, origin, message.revision, {
-      focusRunnerForConsent: false,
+      focusRunnerForConsent: true,
       preferAudio: message.preferAudio === true,
+      allowSttModelDownload: message.allowSttModelDownload === true,
+      waitForVideo: true,
     });
   }
 

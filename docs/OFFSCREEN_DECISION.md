@@ -33,7 +33,7 @@ The plan was to ask for it in the service worker. Chrome refuses that together w
 | Service worker | yes | no, "Error starting tab capture" |
 | Popup | yes | yes |
 
-The ID works only in the process that asked for it. The service worker is never in the isolated process, also after a restart. Without isolation, recognition was about 2.7 times slower, so the popup asks Chrome inside the click on "Listen to this tab". The service worker still checks the permission, the tab and the job before it passes the ID on, once. As a result, the background cannot start a capture while the popup is closed.
+The ID works only in the process that asked for it. The service worker is never in the isolated process, also after a restart. Without isolation, recognition was about 2.7 times slower, so the popup asks Chrome after the click on "Show subtitles". The service worker still checks the permission, the tab and the job before it passes the ID on, once. As a result, the background cannot start a capture while the popup is closed.
 
 ## Isolation and old Chrome
 

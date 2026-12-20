@@ -14,9 +14,6 @@
   "emptyTitle": {
     "message": "No subtitles detected."
   },
-  "emptyBody": {
-    "message": "Play a video with subtitles enabled, or reload the page."
-  },
   "permissionDenied": {
     "message": "Site access was not granted."
   },
@@ -239,9 +236,6 @@
   "audioDecoderUnavailable": {
     "message": "Offline audio decoding is unavailable in this browser."
   },
-  "generateSubtitles": {
-    "message": "Generate subtitles"
-  },
   "sttUnavailable": {
     "message": "No local transcription engine is available on this device."
   },
@@ -344,12 +338,6 @@
   "panelUntimedHint": {
     "message": "Timestamps are unavailable for synchronized playback."
   },
-  "mediaSelectPlaceholder": {
-    "message": "Choose a detected media source…"
-  },
-  "mediaSelectListen": {
-    "message": "None of these: listen to this tab"
-  },
   "panelHintDetectionOff": {
     "message": "Turn ON detection in FrilSub to find subtitles."
   },
@@ -379,15 +367,6 @@
   },
   "retry": {
     "message": "Retry"
-  },
-  "listenStart": {
-    "message": "Listen to this tab"
-  },
-  "listenInstead": {
-    "message": "FrilSub can't read this video's audio directly. You can listen to the tab instead."
-  },
-  "listenResume": {
-    "message": "Keep listening"
   },
   "listeningToTab": {
     "message": "Listening"
@@ -449,9 +428,6 @@
   "generateFromAudio": {
     "message": "Make subtitles from audio"
   },
-  "candidatesUnchecked": {
-    "message": "These files may not be captions."
-  },
   "subtitleStatus_chapters": {
     "message": "Chapters"
   },
@@ -469,12 +445,6 @@
   },
   "help": {
     "message": "Help"
-  },
-  "candidatesHelp": {
-    "message": "FrilSub checks the files first. If none has captions, it uses the audio."
-  },
-  "listenPrivacy": {
-    "message": "Sound stays on this device and is not saved."
   },
   "listenHelp": {
     "message": "This player does not share its media file, so FrilSub listens while the video plays. Only the parts you play get subtitles, a few seconds behind. If the video has captions, turning them off and on in the player is faster."
@@ -523,5 +493,17 @@
   },
   "panelOpenPopup": {
     "message": "Open FrilSub"
+  },
+  "showSubtitles": {
+    "message": "Show subtitles"
+  },
+  "startNotice": {
+    "message": "Uses the video's captions, or makes subtitles from its sound, listening to this tab if needed. Sound stays on this device and is not saved."
+  },
+  "startModelNotice": {
+    "message": "Making subtitles from sound downloads the speech model once ($1)."
+  },
+  "mediaSelectAuto": {
+    "message": "Find the source automatically"
   }
 }

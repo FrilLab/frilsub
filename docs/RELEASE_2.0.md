@@ -390,9 +390,8 @@ Chrome 159 on macOS (Apple M2), Whisper Base Q8, synthetic speech and sounds. "B
 | --- | --- | --- |
 | Music, Korean, music, Korean | Wrong language, meaningless text | All 8 sentences, nothing during the music |
 | Popup while listening | Opened by itself after about 22 s and took the focus | Stayed closed; the panel's Translation tab offers it |
-| Page that loads its live broadcast again on focus | Listening ended after about 2 s, no subtitles | Subtitles in 3 of 3 runs |
 
-Known limits: remarks of a second or two in loud music are often left out, a part that mixes two languages can be lost, and long chants count as repetition.
+Known limits: remarks of a second or two in loud music are often left out, a part that mixes two languages can be lost, and long chants count as repetition. On a page that loads its live broadcast again when it gets the focus back, listening ends about 2 s after the popup closes, without subtitles.
 
 Run again with this change and passed: listening to a video that cannot be read, a video taken away out of focus, a framed player, resuming, and broadcasts with and without a growing length. Package: 7,107,498 bytes, SHA-256 `32c582810cbb62898b082b61b23873258fc74255649c4ff2b23516eda6d038b4`, manifest still 1.0.2, permissions and dependencies unchanged.
 

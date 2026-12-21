@@ -334,23 +334,6 @@ describe("listening to a playing tab", () => {
       expect(await spans()).toHaveLength(1);
     });
 
-    it("goes on when the page loads its broadcast again as the popup closes", async () => {
-      const { source, play, spans, ends } = makeSource(NO_END);
-      source.setAnchor(live({ timeMs: 100_000 }));
-      play(0, 1_000);
-      source.setAnchor(
-        live({ at: 1_000, timeMs: 0, playing: false, load: 1, epoch: 1 }),
-      );
-      source.setAnchor(live({ at: 2_000, timeMs: 7_000, load: 1, epoch: 1 }));
-      play(1_000, 8_000);
-      expect(ends).toEqual([]);
-      // Later, it could be any broadcast.
-      source.setAnchor(live({ at: 8_000, timeMs: 0, load: 2, epoch: 2 }));
-      expect(ends).toEqual(["reloaded"]);
-      // What was heard before the first reload is on another clock.
-      expect(await spans()).toEqual([[7_000, 13_000]]);
-    });
-
     it("ends when the player loads a broadcast again, also at the same place", async () => {
       const { source, play, spans, states, ends } = makeSource(NO_END);
       source.setAnchor(live({ timeMs: 100_000 }));

@@ -51,10 +51,7 @@ export interface LocalSttLanguageCandidate {
 }
 
 export type LocalSttLanguageDetectionStatus =
-  | "detected"
-  | "uncertain"
-  | "unknown"
-  | "unsupported";
+  "detected" | "uncertain" | "unknown" | "unsupported";
 
 export interface LocalSttLanguageDetectInput {
   readonly samples: Float32Array;

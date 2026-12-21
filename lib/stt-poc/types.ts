@@ -14,10 +14,7 @@ export type CapabilityState =
   | "failure";
 
 export type RawChromeAvailability =
-  | "unavailable"
-  | "downloadable"
-  | "downloading"
-  | "available";
+  "unavailable" | "downloadable" | "downloading" | "available";
 
 export type RuntimeContextKind = "document" | "worker" | "unknown";
 
@@ -27,9 +24,7 @@ export type RuntimeContextKind = "document" | "worker" | "unknown";
  * exact engine/acoustic timestamps.
  */
 export type TimestampPrecision =
-  | "exact-engine"
-  | "approximate-chunk-interval"
-  | "unverified-model-estimate";
+  "exact-engine" | "approximate-chunk-interval" | "unverified-model-estimate";
 
 export type PromptInputModality = "text" | "audio" | "image";
 

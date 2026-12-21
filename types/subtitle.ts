@@ -25,11 +25,7 @@ export type SubtitleFormat =
  * unverified.
  */
 export type SubtitleCandidateStatus =
-  | "valid"
-  | "chapters"
-  | "metadata"
-  | "empty"
-  | "inaccessible";
+  "valid" | "chapters" | "metadata" | "empty" | "inaccessible";
 
 export interface SubtitleEntry {
   id: string;
@@ -480,16 +476,10 @@ export type SubtitlePreviewContent = Omit<SubtitleContent, "text"> & {
 };
 
 export type SubtitleTrackOrigin =
-  | "detected"
-  | "manual"
-  | "translated"
-  | "generated";
+  "detected" | "manual" | "translated" | "generated";
 
 export type SubtitleTimingProvenance =
-  | "source"
-  | "accurate"
-  | "approximate"
-  | "unavailable";
+  "source" | "accurate" | "approximate" | "unavailable";
 
 export type SubtitleTimingBasis = "media-time" | "local-file-time";
 

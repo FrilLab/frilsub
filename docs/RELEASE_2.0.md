@@ -390,10 +390,11 @@ Chrome 159 on macOS (Apple M2), Whisper Base Q8, synthetic speech and sounds. "B
 | --- | --- | --- |
 | Music, Korean, music, Korean | Wrong language, meaningless text | All 8 sentences, nothing during the music |
 | Popup while listening | Opened by itself after about 22 s and took the focus | Stayed closed; the panel's Translation tab offers it |
+| Page that loads its live broadcast again on focus | Listening ended after about 2 s, no subtitles | Subtitles in 3 of 3 runs |
 
-Known limits: remarks of a second or two in loud music are often left out, a part that mixes two languages can be lost, and long chants count as repetition. On a page that loads its live broadcast again when it gets the focus back, listening ends about 2 s after the popup closes, without subtitles.
+Known limits: remarks of a second or two in loud music are often left out, a part that mixes two languages can be lost, and long chants count as repetition.
 
-Run again with this change and passed: listening to a video that cannot be read, a video taken away out of focus, a framed player, resuming, and broadcasts with and without a growing length. The translation of remarks in another language came last: after it, only the unreadable video, music and speech in turns, and the broadcast with a growing length were run again, and the remarks themselves only in unit tests. Package: 7,107,617 bytes, SHA-256 `8a81145c07f3494c184d4adf38f19eff2e0e907beca8f5d3e69b83757f8728cc`, manifest still 1.0.2, permissions and dependencies unchanged.
+Run again with this change and passed: listening to a video that cannot be read, a video taken away out of focus, a framed player, resuming, and broadcasts with and without a growing length. The translation of remarks in another language came last: after it, only the unreadable video, music and speech in turns, and the broadcast with a growing length were run again, and the remarks themselves only in unit tests. With the approved reload exception back, the reloading page and the two other kinds of broadcast were run again too. Package: 7,107,661 bytes, SHA-256 `9cc51a097a8aac3e951b68aaa5e11f803e427e3362e84b91f64c3d9bd793b428`, manifest still 1.0.2, permissions and dependencies unchanged.
 
 Not tested: real sites, other computers and systems, and sound other than the kinds above.
 
@@ -413,5 +414,9 @@ Approved on 2026-12-19:
 6. The `offscreen` permission, with the background tab kept for Chrome 102–115 ([OFFSCREEN_DECISION.md](OFFSCREEN_DECISION.md)).
 7. `cross_origin_embedder_policy: require-corp` and `cross_origin_opener_policy: same-origin`, for recognition on up to four threads.
 8. Updates that carry the whole track. Change this only if measurements show a bottleneck.
+
+Approved on 2026-12-22:
+
+9. Going on listening when the same player loads its broadcast again within 5 seconds of the click, as some pages do when the popup closes. FrilSub cannot tell it from another broadcast loaded in that time. Sound heard before it is thrown away.
 
 Still open: the `offscreen` and page-memory texts for the store and privacy policy above, the version bump, tag, GitHub Release and store submission. None of them may happen without a further approval.

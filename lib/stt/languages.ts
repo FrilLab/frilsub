@@ -115,8 +115,7 @@ export type WhisperSupportedLanguage =
   (typeof WHISPER_MODEL_LANGUAGES)[number][0];
 
 export type WhisperLanguageSelection =
-  | typeof WHISPER_AUTO_LANGUAGE
-  | WhisperSupportedLanguage;
+  typeof WHISPER_AUTO_LANGUAGE | WhisperSupportedLanguage;
 
 export const WHISPER_SUPPORTED_LANGUAGES: readonly WhisperSupportedLanguage[] =
   WHISPER_MODEL_LANGUAGES.map(([code]) => code);

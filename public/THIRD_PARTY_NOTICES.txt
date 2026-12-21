@@ -16,14 +16,14 @@ package above them.
 - react-dom 19.3.1 (MIT)
   Source: https://github.com/facebook/react
   - scheduler 0.28.0 (MIT), same project and licence
-- lucide-react 1.89.0 (ISC)
+- lucide-react 1.94.0 (ISC)
   Source: https://github.com/lucide-icons/lucide
 - sonner 2.0.8 (MIT)
   Source: https://github.com/emilkowalski/sonner
-- @radix-ui/react-slot 1.5.3 (MIT)
+- @radix-ui/react-slot 1.5.4 (MIT)
   Source: https://github.com/radix-ui/primitives
   - @radix-ui/react-compose-refs 1.1.7 (MIT), same project and licence
-  - @radix-ui/utils 0.0.5 (MIT), same project and licence
+  - @radix-ui/utils 0.0.6 (MIT), same project and licence
 - class-variance-authority 0.7.1 (Apache-2.0)
   Source: https://github.com/joe-bell/cva
 - clsx 2.1.1 (MIT)

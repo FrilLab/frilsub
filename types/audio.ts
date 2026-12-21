@@ -93,7 +93,4 @@ export interface ExtractedAudioSource {
 }
 
 export type AudioExtractionStage =
-  | "fetching"
-  | "decode"
-  | "resample"
-  | "segment";
+  "fetching" | "decode" | "resample" | "segment";

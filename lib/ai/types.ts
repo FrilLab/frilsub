@@ -1,8 +1,5 @@
 export type ChromeAIAvailability =
-  | "unavailable"
-  | "downloadable"
-  | "downloading"
-  | "available";
+  "unavailable" | "downloadable" | "downloading" | "available";
 
 export interface ChromeDownloadProgressEvent {
   loaded: number;

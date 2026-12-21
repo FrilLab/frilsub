@@ -181,6 +181,7 @@ class WorkerRpcClient {
           reject(error);
         },
       });
+      if (options?.interrupt?.aborted) onInterrupt();
       const message = { ...payload, id } as WhisperWorkerRequest;
       this.worker.postMessage(message, options?.transfer);
     });

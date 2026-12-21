@@ -3176,8 +3176,17 @@ async function handleRunnerMessage(
       message.status === "needs_stt_consent" &&
       existing.panelOpen &&
       !isListening(existing);
+    // The popup takes the focus, and many pages then stop their video. While
+    // that is what FrilSub hears, the panel offers the translation model.
+    const offeredInPanel =
+      message.status !== "needs_stt_consent" &&
+      existing.panelOpen &&
+      isListening(existing);
     const askNow =
-      needsConsent && !askedInPanel && panelStartedTabs.delete(message.tabId);
+      needsConsent &&
+      !askedInPanel &&
+      !offeredInPanel &&
+      panelStartedTabs.delete(message.tabId);
 
     let nextCached = existing.cachedTranslations;
 

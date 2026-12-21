@@ -374,6 +374,30 @@ Lint, types, tests and packaging pass. Package: 7,096,308 bytes, SHA-256 `9121c8
 
 Not tested in a browser: session storage that is really full (unit tests only), Chrome's own permission prompts, and other computers and systems. Only the 19-second YouTube video above was tried, and not again with this change.
 
+### Hearing properly, 2026-12-21
+
+Chrome 159 on macOS (Apple M2), Whisper Base Q8, synthetic speech and sounds. "Before" is `main` at `3638895`. The first list feeds sound to the real recognizer; the second uses the whole extension with the toolbar popup.
+
+| Sound | Before | Now |
+| --- | --- | --- |
+| 14 s of music, then Korean | Taken for Shona, 178.9% of the characters wrong | Korean, 6.9% wrong |
+| Music, applause, noise, bangs, no speech | Invented sentences | No subtitles |
+| Speech at -50, -56 and -62 dB | "No speech" | Recognized |
+| Clear Korean speech | 4.4% of the characters wrong | 3.6–4.1% wrong |
+| English recordings, 309 words | 12.0% of the words wrong | 5.5% wrong; too few words to claim more than "not worse" |
+
+| In the browser | Before | Now |
+| --- | --- | --- |
+| Music, Korean, music, Korean | Wrong language, meaningless text | All 8 sentences, nothing during the music |
+| Popup while listening | Opened by itself after about 22 s and took the focus | Stayed closed; the panel's Translation tab offers it |
+| Page that loads its live broadcast again on focus | Listening ended after about 2 s, no subtitles | Subtitles in 3 of 3 runs |
+
+Known limits: remarks of a second or two in loud music are often left out, a part that mixes two languages can be lost, and long chants count as repetition.
+
+Run again with this change and passed: listening to a video that cannot be read, a video taken away out of focus, a framed player, resuming, and broadcasts with and without a growing length. Package: 7,107,498 bytes, SHA-256 `32c582810cbb62898b082b61b23873258fc74255649c4ff2b23516eda6d038b4`, manifest still 1.0.2, permissions and dependencies unchanged.
+
+Not tested: real sites, other computers and systems, and sound other than the kinds above.
+
 ## Maintainer decisions
 
 Approved on 2026-12-18:

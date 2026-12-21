@@ -42,6 +42,12 @@ import { timed } from "../timing";
 import { audibleStartMs, findAudibleFrames } from "./cue-start";
 import { getDefaultLocalSttEngine } from "./engine";
 import {
+  CLEAR_LANGUAGE_PROBABILITY,
+  deservesSecondTry,
+  isBelievable,
+  otherLanguageHeard,
+} from "./hearing";
+import {
   isAutoSpeechLanguage,
   normalizeWhisperLanguage,
   WHISPER_AUTO_LANGUAGE,
@@ -223,6 +229,7 @@ interface NormalizedSegment {
   readonly startMs: number | null;
   readonly endMs: number | null;
   readonly text: string;
+  readonly language: string;
   readonly timingProvenance: Exclude<SubtitleTimingProvenance, "source">;
 }
 
@@ -231,6 +238,8 @@ interface FinalizedUnit {
   readonly startMs: number | null;
   readonly endMs: number | null;
   readonly text: string;
+  /** Spoken here, which can differ from the language of most of the video. */
+  readonly language: string;
   readonly timingProvenance: Exclude<SubtitleTimingProvenance, "source">;
   readonly chunkIndex: number;
 }
@@ -254,8 +263,16 @@ export function createStableCueId(
     : base;
 }
 
+/** Silence put before a window that is heard a second time. */
+const SECOND_TRY_LEAD_MS = 500;
+
 /** Speech for the first guess at the language; more follows if it is unsure. */
 const FIRST_PROBE_SECONDS = 10;
+/**
+ * Another language must go on for this long to become that of the subtitles.
+ * Shorter remarks are written down in their own language all the same.
+ */
+const LANGUAGE_CHANGE_MS = 15_000;
 /** Cues translated between two progress reports. */
 const TRANSLATION_BATCH_SIZE = 6;
 /** Stops a job whose media has become unreachable, keeping finished cues. */
@@ -504,10 +521,13 @@ export async function runProgressiveSubtitleJob(
   const session = prepared.session;
 
   let outputLanguage = manualLanguage ?? "";
+  /** An opening jingle or silence says nothing; the first clear words do. */
+  let languageKnown = !autoMode;
   let languageDetection: LocalSttLanguageDetectionResult | undefined;
   let routeTranslator: ReusableRouteTranslator | null = null;
   let routeKind: "direct" | "pivot-en" | undefined;
-  let translationEnabled = options.mode === "generate-and-translate";
+  let translationWanted = options.mode === "generate-and-translate";
+  let translationEnabled = translationWanted;
   let translationStage: ProgressiveTranslationStage = translationEnabled
     ? "preparing"
     : "idle";
@@ -547,6 +567,7 @@ export async function runProgressiveSubtitleJob(
         startMs: cue.startMs,
         endMs: cue.endMs,
         text: cue.text,
+        language: outputLanguage,
         timingProvenance: "accurate",
         chunkIndex: -1,
       });
@@ -830,7 +851,7 @@ export async function runProgressiveSubtitleJob(
       completedTranslatedCues: translatedById.size,
       failedTranslationCueIds: [...failedTranslationCueIds],
       timingProvenance: built.provenance,
-      ...(outputLanguage ? { outputLanguage } : {}),
+      ...(outputLanguage && languageKnown ? { outputLanguage } : {}),
       ...(languageDetection ? { languageDetection } : {}),
       ...(routeKind ? { routeKind } : {}),
       translationStage,
@@ -873,18 +894,19 @@ export async function runProgressiveSubtitleJob(
       }
       if (translationStalled) break;
       if (translatedById.has(unit.id)) continue;
+      const text = options.editedTexts?.get(unit.id) ?? unit.text;
       try {
-        const res = await timed("translate-cue", () =>
-          withStallLimit(
-            options.translationTimeoutMs ?? TRANSLATION_TIMEOUT_MS,
-            signal,
-            (cueSignal) =>
-              translator.translateText(
-                options.editedTexts?.get(unit.id) ?? unit.text,
-                cueSignal,
-              ),
-          ),
-        );
+        const res: { text: string; intermediateEnglish?: string } =
+          normalizedTarget &&
+          areSameTranslationLanguage(unit.language, normalizedTarget)
+            ? { text }
+            : await timed("translate-cue", () =>
+                withStallLimit(
+                  options.translationTimeoutMs ?? TRANSLATION_TIMEOUT_MS,
+                  signal,
+                  (cueSignal) => translator.translateText(text, cueSignal),
+                ),
+              );
         if (epoch !== translationEpoch) return;
         translationTimeouts = 0;
         translatedById.set(unit.id, res.text);
@@ -1102,6 +1124,7 @@ export async function runProgressiveSubtitleJob(
       translationTimeouts = 0;
       translationStalled = false;
       targetChosenByUser = true;
+      translationWanted = targetLanguage !== null;
       if (targetLanguage === null) {
         translationEnabled = false;
         translationStage = "skipped_same_language";
@@ -1131,6 +1154,64 @@ export async function runProgressiveSubtitleJob(
     },
   });
 
+  /**
+   * Recognition does not wait for the translator, and a translator that cannot
+   * start must not cost the user the original cues.
+   */
+  const startTranslation = (keepTarget: boolean) => {
+    translationPrepared = true;
+    const firstEpoch = translationEpoch;
+    pendingPreparation = timed("translator-init", async () => {
+      if (
+        translationEnabled &&
+        options.resolveTargetLanguage &&
+        !targetChosenByUser &&
+        !keepTarget
+      ) {
+        const resolved = await options.resolveTargetLanguage(outputLanguage);
+        // The user chose another language meanwhile.
+        if (firstEpoch !== translationEpoch) return;
+        normalizedTarget =
+          normalizeTranslationLanguageTag(resolved) ?? resolved;
+      }
+      await prepareTranslation(options.allowTranslationDownload);
+    })
+      .catch(() => {
+        if (firstEpoch !== translationEpoch) return;
+        translationEnabled = false;
+        translationStage = "failed";
+      })
+      .then(() => {
+        if (firstEpoch === translationEpoch) emitSnapshot("processing");
+      });
+  };
+
+  /** From here on, the subtitles as a whole are in this language. */
+  const adoptLanguage = (
+    language: string,
+    detection: LocalSttLanguageDetectionResult | undefined,
+  ) => {
+    outputLanguage = language;
+    languageKnown = true;
+    if (detection) {
+      languageDetection = detection;
+      options.onLanguageDetected?.(detection);
+    }
+    if (translationPrepared) {
+      translationEpoch += 1;
+      routeTranslator?.destroy();
+      routeTranslator = null;
+      routeKind = undefined;
+      pendingTranslationPlan = undefined;
+      translationErrorCode = undefined;
+      translationTimeouts = 0;
+      translationStalled = false;
+      translationEnabled = translationWanted;
+      if (translationEnabled) translationStage = "preparing";
+    }
+    startTranslation(translatedById.size > 0);
+  };
+
   let lastFinalizedSegment: NormalizedSegment | null = null;
 
   const commitSegments = (segments: readonly NormalizedSegment[]) => {
@@ -1159,6 +1240,7 @@ export async function runProgressiveSubtitleJob(
         startMs: seg.startMs,
         endMs: seg.endMs,
         text: dedupedText,
+        language: seg.language,
         timingProvenance: seg.timingProvenance,
         chunkIndex: seg.chunkIndex,
       };
@@ -1240,18 +1322,14 @@ export async function runProgressiveSubtitleJob(
           options.signal ? { signal: options.signal } : undefined,
         );
         // A few seconds usually tell the language; hear more if unsure.
-        for (
-          let retry = 0;
-          retry < (live ? 3 : 1) &&
-          (!languageDetection.language || languageDetection.mixedOrUncertain);
-          retry += 1
-        ) {
+        if ((languageDetection.probability ?? 0) < CLEAR_LANGUAGE_PROBABILITY) {
           const longer = await source.readProbeSamples(30, playheadMs());
-          if (longer.length <= probe.length) break;
-          languageDetection = await session.detectLanguage(
-            { samples: longer, sampleRate: probeSampleRate },
-            options.signal ? { signal: options.signal } : undefined,
-          );
+          if (longer.length > probe.length) {
+            languageDetection = await session.detectLanguage(
+              { samples: longer, sampleRate: probeSampleRate },
+              options.signal ? { signal: options.signal } : undefined,
+            );
+          }
           longer.fill(0);
         }
       } catch (error) {
@@ -1279,8 +1357,17 @@ export async function runProgressiveSubtitleJob(
         probe.fill(0);
       }
 
-      options.onLanguageDetected?.(languageDetection);
-      if (!languageDetection.language) {
+      // Without a clear answer, recognition starts with the likeliest language
+      // and corrects it as soon as somebody speaks.
+      const likeliest =
+        languageDetection.language ?? languageDetection.candidates[0]?.language;
+      languageKnown =
+        languageDetection.status === "detected" &&
+        (languageDetection.probability ?? 0) >= CLEAR_LANGUAGE_PROBABILITY;
+      if (!likeliest || languageKnown) {
+        options.onLanguageDetected?.(languageDetection);
+      }
+      if (!likeliest) {
         return {
           ok: false,
           status: "language_required",
@@ -1291,35 +1378,10 @@ export async function runProgressiveSubtitleJob(
           elapsedMs: Math.max(0, now() - startTime),
         };
       }
-      outputLanguage = languageDetection.language;
+      outputLanguage = likeliest;
     }
 
-    // Recognition does not wait for the translator, and a translator that
-    // cannot start must not cost the user the original cues.
-    translationPrepared = true;
-    const firstEpoch = translationEpoch;
-    pendingPreparation = timed("translator-init", async () => {
-      if (
-        translationEnabled &&
-        options.resolveTargetLanguage &&
-        !targetChosenByUser
-      ) {
-        const resolved = await options.resolveTargetLanguage(outputLanguage);
-        // The user chose another language meanwhile.
-        if (firstEpoch !== translationEpoch) return;
-        normalizedTarget =
-          normalizeTranslationLanguageTag(resolved) ?? resolved;
-      }
-      await prepareTranslation(options.allowTranslationDownload);
-    })
-      .catch(() => {
-        if (firstEpoch !== translationEpoch) return;
-        translationEnabled = false;
-        translationStage = "failed";
-      })
-      .then(() => {
-        if (firstEpoch === translationEpoch) emitSnapshot("processing");
-      });
+    if (languageKnown) startTranslation(false);
 
     emitSnapshot("processing");
 
@@ -1339,6 +1401,9 @@ export async function runProgressiveSubtitleJob(
     };
 
     let previous: DecodedAudioWindow | null = null;
+    /** Follows the speaker from window to window. */
+    let spokenLanguage = outputLanguage;
+    let otherLanguageMs = 0;
     let consecutiveReadFailures = 0;
     while (true) {
       const requestedAt = now();
@@ -1431,24 +1496,93 @@ export async function runProgressiveSubtitleJob(
       const audible = findAudibleFrames(chunkSamples, chunkSampleRate);
       currentChunk = new AbortController();
       try {
-        const output = await session.transcribeChunk(
-          {
-            chunkIndex: i,
-            samples: chunkSamples,
-            sampleRate: chunkSampleRate,
-            sourceStartMs: chunkAbsStartMs,
-            sourceEndMs: chunkAbsEndMs,
-            durationMs: chunkDurationMs,
-            language: outputLanguage,
-          },
-          {
-            ...(options.signal ? { signal: options.signal } : {}),
-            interrupt: currentChunk.signal,
-          },
+        const interrupt = currentChunk.signal;
+        const recognize = (language: string, samples = chunkSamples) =>
+          session.transcribeChunk(
+            {
+              chunkIndex: i,
+              samples,
+              sampleRate: chunkSampleRate,
+              sourceStartMs: chunkAbsStartMs,
+              sourceEndMs: chunkAbsEndMs,
+              durationMs:
+                chunkDurationMs +
+                ((samples.length - chunkSamples.length) / chunkSampleRate) *
+                  1000,
+              language,
+            },
+            {
+              ...(options.signal ? { signal: options.signal } : {}),
+              interrupt,
+            },
+          );
+        let output = await recognize(spokenLanguage);
+        const other = autoMode
+          ? otherLanguageHeard(output.heard, spokenLanguage)
+          : null;
+        if (other) {
+          spokenLanguage = other;
+          output = await recognize(other);
+        }
+        const again = deservesSecondTry(output.heard, spokenLanguage);
+        if (again) {
+          const lead = Math.round(
+            (SECOND_TRY_LEAD_MS / 1000) * chunkSampleRate,
+          );
+          const moved = new Float32Array(lead + chunkSamples.length);
+          moved.set(chunkSamples, lead);
+          const second = await recognize(spokenLanguage, moved);
+          moved.fill(0);
+          const shift = (ms: number | null) =>
+            ms === null ? null : Math.max(0, ms - SECOND_TRY_LEAD_MS);
+          if (isBelievable(second.heard, spokenLanguage, languageKnown)) {
+            output = {
+              ...second,
+              segments: second.segments.map((segment) => ({
+                ...segment,
+                startOffsetMs: shift(segment.startOffsetMs),
+                endOffsetMs: shift(segment.endOffsetMs),
+              })),
+            };
+          }
+        }
+        const believable = isBelievable(
+          output.heard,
+          spokenLanguage,
+          languageKnown,
         );
+        diagnose("window-heard", () => ({
+          index: i,
+          language: spokenLanguage,
+          corrected: other !== null,
+          again,
+          believable,
+          noSpeech: output.heard?.noSpeech,
+          confidence: output.heard?.confidence,
+          looped: output.heard?.looped,
+        }));
+        if (believable && output.segments.length > 0) {
+          otherLanguageMs =
+            spokenLanguage === outputLanguage
+              ? 0
+              : otherLanguageMs + chunkDurationMs;
+          // Remarks in the target language need no translator of their own.
+          const translatedAlready =
+            translatedById.size > 0 &&
+            normalizedTarget !== undefined &&
+            areSameTranslationLanguage(spokenLanguage, normalizedTarget);
+          if (
+            !languageKnown ||
+            (otherLanguageMs > 0 && finalizedUnits.length === 0) ||
+            (otherLanguageMs >= LANGUAGE_CHANGE_MS && !translatedAlready)
+          ) {
+            adoptLanguage(spokenLanguage, output.heard?.language);
+            otherLanguageMs = 0;
+          }
+        }
 
         const chunkSegments: NormalizedSegment[] = [];
-        for (const segment of output.segments) {
+        for (const segment of believable ? output.segments : []) {
           const text = segment.text.replace(/\r\n?/g, "\n").trim();
           if (!text) continue;
 
@@ -1493,6 +1627,7 @@ export async function runProgressiveSubtitleJob(
             startMs: validRange ? startMs : null,
             endMs: validRange ? endMs : null,
             text,
+            language: spokenLanguage,
             timingProvenance: validRange
               ? output.timingProvenance
               : "unavailable",
@@ -1502,7 +1637,7 @@ export async function runProgressiveSubtitleJob(
         // Flush previous chunk's held boundary segments now that this chunk is ready.
         const combinedToProcess = [
           ...heldBoundary,
-          ...foldZeroLengthSegments(chunkSegments, outputLanguage),
+          ...foldZeroLengthSegments(chunkSegments, spokenLanguage),
         ];
         heldBoundary = [];
 
@@ -1590,6 +1725,7 @@ export async function runProgressiveSubtitleJob(
           startMs: seg.startMs,
           endMs: seg.endMs,
           text: seg.text,
+          language: seg.language,
           timingProvenance: seg.timingProvenance,
           chunkIndex: seg.chunkIndex,
         });

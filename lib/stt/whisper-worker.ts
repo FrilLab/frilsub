@@ -8,10 +8,12 @@ import {
 } from "@huggingface/transformers";
 import type {
   LocalSttChunkOutput,
+  LocalSttHearing,
   LocalSttLanguageCandidate,
   LocalSttLanguageDetectionResult,
   LocalSttSegmentOutput,
 } from "../../types/stt";
+import { DecodingWatch, withoutLoop } from "./decoding-watch";
 import {
   createLocalOnlyModelFetch,
   normalizeWhisperLanguage,
@@ -381,10 +383,103 @@ interface WhisperRuntimeModelLike {
   readonly generation_config?: {
     readonly decoder_start_token_id?: number;
     readonly lang_to_id?: Record<string, number>;
+    readonly eos_token_id?: number | readonly number[];
+    readonly no_timestamps_token_id?: number;
   } | null;
   forward?: (inputs: Record<string, unknown>) => Promise<{
     readonly logits?: DisposableTensorLike;
   }>;
+}
+
+/**
+ * Listens in on the first step of a transcription. Its first position is the
+ * same question as language detection, so the answer costs nothing extra.
+ */
+function overhearFirstStep(
+  model: WhisperRuntimeModelLike | undefined,
+  hear: (logits: Float32Array) => void,
+): () => void {
+  if (typeof model?.forward !== "function") return () => undefined;
+  const forward = model.forward;
+  const restore = () => {
+    model.forward = forward;
+  };
+  model.forward = async (inputs) => {
+    restore();
+    const out = await forward.call(model, inputs);
+    const vocabulary = out.logits?.dims?.at(-1);
+    if (vocabulary && out.logits?.data instanceof Float32Array) {
+      hear(out.logits.data.slice(0, vocabulary));
+    }
+    return out;
+  };
+  return restore;
+}
+
+/** `<|nospeech|>` comes right before `<|notimestamps|>` in the vocabulary. */
+function noSpeechProbability(
+  logits: Float32Array,
+  noTimestampsToken: number,
+): number {
+  let max = Number.NEGATIVE_INFINITY;
+  for (const value of logits) if (value > max) max = value;
+  let sum = 0;
+  for (const value of logits) sum += Math.exp(value - max);
+  return Math.exp((logits[noTimestampsToken - 1] ?? max) - max) / sum;
+}
+
+async function transcribe(
+  id: number,
+  samples: Float32Array,
+  durationMs: number,
+  language: WhisperSupportedLanguage,
+): Promise<LocalSttChunkOutput> {
+  if (!activePipeline) throw new Error("Whisper pipeline is not initialized.");
+  const model = activePipeline.model as unknown as WhisperRuntimeModelLike;
+  const config = model.generation_config;
+  const noTimestamps = config?.no_timestamps_token_id;
+  const end = [config?.eos_token_id].flat()[0];
+  const processors = new LogitsProcessorList();
+  processors.push(new StopOnRequest(id));
+  const watch =
+    end !== undefined && noTimestamps !== undefined
+      ? new DecodingWatch(end, noTimestamps + 1)
+      : null;
+  if (watch) processors.push(watch);
+  let first: Omit<LocalSttHearing, "confidence" | "looped"> | undefined;
+  const restore = overhearFirstStep(model, (logits) => {
+    if (noTimestamps === undefined || !config?.lang_to_id) return;
+    first = {
+      noSpeech: noSpeechProbability(logits, noTimestamps),
+      language: classifyWhisperLanguageLogits(logits, config.lang_to_id),
+    };
+  });
+  try {
+    const raw = (await activePipeline(samples, {
+      language: WHISPER_LANGUAGE_NAMES[language],
+      task: "transcribe",
+      return_timestamps: true,
+      chunk_length_s: 30,
+      stride_length_s: 5,
+      logits_processor: processors,
+    } as Parameters<AutomaticSpeechRecognitionPipeline>[1])) as RawWhisperResult;
+    const output = normalizeWhisperOutput(raw, durationMs);
+    return first && watch
+      ? {
+          ...output,
+          segments: watch.looped
+            ? withoutLoop(output.segments)
+            : output.segments,
+          heard: {
+            ...first,
+            confidence: watch.confidence,
+            looped: watch.looped,
+          },
+        }
+      : output;
+  } finally {
+    restore();
+  }
 }
 
 async function detectLanguageFromAudio(
@@ -566,21 +661,13 @@ if (
           return;
         }
         if (req.type === "transcribe") {
-          if (!activePipeline) {
-            throw new Error("Whisper pipeline is not initialized.");
-          }
-          const processors = new LogitsProcessorList();
-          processors.push(new StopOnRequest(req.id));
           try {
-            const raw = (await activePipeline(req.samples, {
-              language: WHISPER_LANGUAGE_NAMES[req.language],
-              task: "transcribe",
-              return_timestamps: true,
-              chunk_length_s: 30,
-              stride_length_s: 5,
-              logits_processor: processors,
-            } as Parameters<AutomaticSpeechRecognitionPipeline>[1])) as RawWhisperResult;
-            const output = normalizeWhisperOutput(raw, req.durationMs);
+            const output = await transcribe(
+              req.id,
+              req.samples,
+              req.durationMs,
+              req.language,
+            );
             const reply: WhisperWorkerResponse = {
               id: req.id,
               ok: true,

@@ -43,6 +43,18 @@ export interface LocalSttSegmentOutput {
 export interface LocalSttChunkOutput {
   readonly timingProvenance: Exclude<SubtitleTimingProvenance, "source">;
   readonly segments: readonly LocalSttSegmentOutput[];
+  /** What the engine made of the sound itself, if it can tell. */
+  readonly heard?: LocalSttHearing;
+}
+
+export interface LocalSttHearing {
+  /** Probability that nobody speaks. */
+  readonly noSpeech: number;
+  /** Mean log probability of the recognized words; 0 is certain. */
+  readonly confidence: number;
+  /** The engine got stuck repeating itself. */
+  readonly looped: boolean;
+  readonly language: LocalSttLanguageDetectionResult;
 }
 
 export interface LocalSttLanguageCandidate {

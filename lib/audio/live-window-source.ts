@@ -40,7 +40,11 @@ const MIN_LEFTOVER_MS = 400;
 /** Blocks wait this long so a pause or seek reported late still applies. */
 const SETTLE_MS = 250;
 const JUMP_MS = 350;
-const SILENCE_RMS = 0.004;
+/**
+ * About -64 dB: nothing at all. Quiet recordings and players that turn down the
+ * sound themselves are well below normal speech; noise is told apart later.
+ */
+const SILENCE_RMS = 0.0006;
 const QUIET_FRAME_MS = 200;
 /** Another length this different means an advert or another video is showing. */
 const SAME_MEDIA_TOLERANCE_MS = 1_500;
@@ -54,6 +58,11 @@ const LOST_PLAYER_MS = 10_000;
 const AWAY_PLAYER_MS = 30_000;
 /** Longest advert to sit through before assuming another video took over. */
 const MAX_OTHER_MEDIA_MS = 5 * 60_000;
+/**
+ * The popup closes right after the start, and a page that let go of its
+ * broadcast when it lost the focus then loads it again.
+ */
+const START_RELOAD_MS = 5_000;
 /** Players of broadcasts change their speed this little to stay in step. */
 const SAME_RATE = 0.06;
 
@@ -150,6 +159,7 @@ export function createLiveWindowSource(
   let load: number | null | undefined = null;
   /** The chosen broadcast has played. */
   let played = false;
+  let startedAt: number | null = null;
   /** Sound heard, recognized or not. Faster playback counts as media time. */
   let heardMs = 0;
   const windows: WindowDescriptor[] = [];
@@ -259,14 +269,27 @@ export function createLiveWindowSource(
       : anchor.durationMs !== null &&
         Math.abs(anchor.durationMs - durationMs) <= SAME_MEDIA_TOLERANCE_MS;
 
+  /** Its times mean nothing on the clock of the broadcast loaded now. */
+  const forgetHeard = () => {
+    drain(Number.POSITIVE_INFINITY);
+    for (const item of pending()) item.samples.fill(0);
+    closed = [];
+    run = null;
+    covered = [];
+  };
+
   /**
    * Whether the player loaded another broadcast, or the chosen one again. The
    * two cannot be told apart, not even by their clocks, so neither is followed.
-   * Before anything was heard, the first broadcast is the chosen one.
+   * Before anything was heard, the first broadcast is the chosen one, and so is
+   * the one that is there once the start has settled.
    */
   const isReplaced = (anchor: PlaybackAnchor): boolean => {
     if (isBroadcast(anchor) && anchor.load !== load) {
-      if (played) return true;
+      if (played) {
+        if (anchor.at - (startedAt ?? anchor.at) > START_RELOAD_MS) return true;
+        forgetHeard();
+      }
       load = anchor.load;
     }
     played ||= anchor.playing && isThisMedia(anchor);
@@ -475,6 +498,7 @@ export function createLiveWindowSource(
     },
     setAnchor(anchor) {
       if (finished) return;
+      startedAt ??= anchor.at;
       const replaced = isEndless() && isReplaced(anchor);
       otherMediaSince = isThisMedia(anchor)
         ? null

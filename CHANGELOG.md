@@ -22,6 +22,12 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ### Fixed
 
+- Write nothing where nobody speaks. On music, applause and noise the speech model invents sentences, such as a request to subscribe, and FrilSub showed them as subtitles.
+- Follow the language that is spoken. It was fixed by the first seconds, so opening music or an advert could turn the rest of the video into gibberish. Remarks in another language are translated from that language, if Chrome already has the translation model.
+- Stop the speech model when it repeats itself. Such a loop took up to 17 seconds, and the speech after it came too late or was lost.
+- Hear very quiet videos while listening, instead of reporting that there is no speech.
+- Leave the popup closed while listening. It opened by itself to ask for the translation model and took the page's focus, which stops some videos. The panel says so instead.
+- Go on when a page loads its live broadcast again as the popup closes. Listening ended after two seconds without subtitles.
 - Show captions that are already in the viewer's language as they are, without an error.
 - Find the player of a page that takes its video away while it is not in focus. Opening the popup is enough for that, so such a video was never found.
 - Go on listening when such a page hides its video for up to 30 seconds, as while the popup is open, and keep the panel's subtitles.

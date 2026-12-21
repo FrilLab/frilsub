@@ -882,9 +882,54 @@ export async function runProgressiveSubtitleJob(
   let translationTimeouts = 0;
   /** The translator stopped answering; the remaining cues count as failed. */
   let translationStalled = false;
+  /**
+   * For cues in another language than most of the video. Null where Chrome has
+   * no translator, or none without a download the user was not asked about.
+   */
+  const otherTranslators = new Map<
+    string,
+    Promise<ReusableRouteTranslator | null>
+  >();
+  const dropOtherTranslators = () => {
+    for (const other of otherTranslators.values()) {
+      void other.then((translator) => translator?.destroy());
+    }
+    otherTranslators.clear();
+  };
+  const translatorFrom = (
+    language: string,
+    main: ReusableRouteTranslator,
+  ): Promise<ReusableRouteTranslator | null> | ReusableRouteTranslator => {
+    if (!language || areSameTranslationLanguage(language, outputLanguage)) {
+      return main;
+    }
+    const known = otherTranslators.get(language);
+    if (known) return known;
+    const prepared = withStallLimit(
+      TRANSLATOR_STALL_MS,
+      options.signal,
+      async (signal) => {
+        const plan = await resolveTranslationRoute(
+          { sourceLanguage: language, targetLanguage: main.targetLanguage },
+          options.scope,
+        );
+        const result = await prepareRouteTranslator(plan, {
+          signal,
+          ...(options.scope ? { scope: options.scope } : {}),
+          allowDownload: false,
+        });
+        if (!result.ok) return null;
+        // Nobody waits for a translator that arrives after the limit.
+        if (signal.aborted) result.translator.destroy();
+        return result.translator;
+      },
+    ).catch(() => null);
+    otherTranslators.set(language, prepared);
+    return prepared;
+  };
   const translateUnitBatch = async (batch: readonly FinalizedUnit[]) => {
-    const translator = routeTranslator;
-    if (!translator || batch.length === 0) return;
+    const main = routeTranslator;
+    if (!main || batch.length === 0) return;
     const epoch = translationEpoch;
     const signal = options.signal ?? new AbortController().signal;
     for (const unit of batch) {
@@ -896,9 +941,18 @@ export async function runProgressiveSubtitleJob(
       if (translatedById.has(unit.id)) continue;
       const text = options.editedTexts?.get(unit.id) ?? unit.text;
       try {
+        const alreadyInTarget =
+          normalizedTarget !== undefined &&
+          areSameTranslationLanguage(unit.language, normalizedTarget);
+        const translator = alreadyInTarget
+          ? null
+          : await translatorFrom(unit.language, main);
+        if (epoch !== translationEpoch) return;
+        if (!alreadyInTarget && !translator) {
+          throw new Error("no translator for this language");
+        }
         const res: { text: string; intermediateEnglish?: string } =
-          normalizedTarget &&
-          areSameTranslationLanguage(unit.language, normalizedTarget)
+          translator === null
             ? { text }
             : await timed("translate-cue", () =>
                 withStallLimit(
@@ -1104,6 +1158,7 @@ export async function runProgressiveSubtitleJob(
     },
     setTranslationTarget(targetLanguage, allowDownload) {
       translationEpoch += 1;
+      dropOtherTranslators();
       routeTranslator?.destroy();
       routeTranslator = null;
       routeKind = undefined;
@@ -1199,6 +1254,8 @@ export async function runProgressiveSubtitleJob(
     }
     if (translationPrepared) {
       translationEpoch += 1;
+      dropOtherTranslators();
+      failedTranslationCueIds.length = 0;
       routeTranslator?.destroy();
       routeTranslator = null;
       routeKind = undefined;
@@ -1768,6 +1825,7 @@ export async function runProgressiveSubtitleJob(
     source.releaseAll();
     await Promise.all([safeDestroyStt(session), feedReleased]);
     (routeTranslator as ReusableRouteTranslator | null)?.destroy();
+    dropOtherTranslators();
   }
 
   const elapsedMs = Math.max(0, now() - startTime);

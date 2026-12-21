@@ -53,7 +53,12 @@ const hearing = (piece: Piece, language: string): LocalSttHearing =>
 
 async function run(
   pieces: readonly Piece[],
-  options: { target?: string; resolve?: (source: string) => string } = {},
+  options: {
+    target?: string;
+    resolve?: (source: string) => string;
+    /** Languages whose translator would have to be downloaded first. */
+    missing?: readonly string[];
+  } = {},
 ) {
   const windows = pieces.map((_, index) => ({
     index,
@@ -132,11 +137,17 @@ async function run(
   const scope: ChromeAIGlobalScope = {
     document: {},
     Translator: {
-      availability: async () => "available",
+      availability: async ({ sourceLanguage }) =>
+        options.missing?.includes(sourceLanguage)
+          ? "downloadable"
+          : "available",
       create: async ({ sourceLanguage, targetLanguage }) => {
         pairs.push(`${sourceLanguage}>${targetLanguage}`);
         return {
-          translate: async (text: string) => `[${targetLanguage}] ${text}`,
+          translate: async (text: string) => {
+            if (!text.startsWith(sourceLanguage)) throw Error("wrong pair");
+            return `[${targetLanguage}] ${text}`;
+          },
           destroy: () => undefined,
         };
       },
@@ -213,6 +224,25 @@ describe("following the spoken language", () => {
     expect(pairs).toEqual(["ko>en"]);
   });
 
+  it("translates a remark from the language it is in", async () => {
+    const { result, translated, pairs } = await run(["en", "ja", "en"], {
+      target: "ko",
+    });
+    expect(translated).toEqual(["[ko] en 0", "[ko] ja 1", "[ko] en 2"]);
+    expect(result.ok && result.translationStage).toBe("completed");
+    expect(pairs).toEqual(["en>ko", "ja>ko"]);
+  });
+
+  it("downloads nothing for a remark, and leaves it untranslated", async () => {
+    const { result, translated, pairs } = await run(["en", "ja", "en"], {
+      target: "ko",
+      missing: ["ja"],
+    });
+    expect(translated.filter(Boolean)).toEqual(["[ko] en 0", "[ko] en 2"]);
+    expect(result.ok && result.failedTranslationCueIds).toHaveLength(1);
+    expect(pairs).toEqual(["en>ko"]);
+  });
+
   it("changes over when the video goes on in another language", async () => {
     const { result, texts, translated, pairs } = await run(
       ["en", "ja", "ja", "ja", "ja"],
@@ -222,7 +252,8 @@ describe("following the spoken language", () => {
     expect(translated.at(0)).toBe("[ko] en 0");
     expect(translated.at(-1)).toBe("[ko] ja 4");
     expect(result.ok && result.outputLanguage).toBe("ja");
-    expect(pairs).toEqual(["en>ko", "ja>ko"]);
+    // Remarks have their own translator until the video changes over.
+    expect([...new Set(pairs)]).toEqual(["en>ko", "ja>ko"]);
   });
 
   it("starts translating when the foreign part comes after all", async () => {

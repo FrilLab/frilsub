@@ -393,7 +393,7 @@ Chrome 159 on macOS (Apple M2), Whisper Base Q8, synthetic speech and sounds. "B
 
 Known limits: remarks of a second or two in loud music are often left out, a part that mixes two languages can be lost, and long chants count as repetition. On a page that loads its live broadcast again when it gets the focus back, listening ends about 2 s after the popup closes, without subtitles.
 
-Run again with this change and passed: listening to a video that cannot be read, a video taken away out of focus, a framed player, resuming, and broadcasts with and without a growing length. Package: 7,107,498 bytes, SHA-256 `32c582810cbb62898b082b61b23873258fc74255649c4ff2b23516eda6d038b4`, manifest still 1.0.2, permissions and dependencies unchanged.
+Run again with this change and passed: listening to a video that cannot be read, a video taken away out of focus, a framed player, resuming, and broadcasts with and without a growing length. The translation of remarks in another language came last: after it, only the unreadable video, music and speech in turns, and the broadcast with a growing length were run again, and the remarks themselves only in unit tests. Package: 7,107,617 bytes, SHA-256 `8a81145c07f3494c184d4adf38f19eff2e0e907beca8f5d3e69b83757f8728cc`, manifest still 1.0.2, permissions and dependencies unchanged.
 
 Not tested: real sites, other computers and systems, and sound other than the kinds above.
 

@@ -447,11 +447,37 @@ export function discoverPageMediaInDocument(
         const extracted: DiscoveredNativeCue[] = [];
         let totalChars = 0;
         const limit = Math.min(cueList.length, 5_000);
+        // Strip cue formatting tags via multi-pass scanning (no single-pass
+        // HTML tag regex) so nested sequences cannot survive while plain `<`
+        // characters stay intact.
+        const stripCueTags = (input: string): string => {
+          let out = input;
+          for (let pass = 0; pass < 8; pass += 1) {
+            let next = "";
+            let changed = false;
+            let i = 0;
+            while (i < out.length) {
+              if (out[i] === "<") {
+                const close = out.indexOf(">", i + 1);
+                const nested = out.indexOf("<", i + 1);
+                if (close > i + 1 && (nested === -1 || close < nested)) {
+                  i = close + 1;
+                  changed = true;
+                  continue;
+                }
+              }
+              next += out[i];
+              i += 1;
+            }
+            out = next;
+            if (!changed) break;
+          }
+          return out;
+        };
         for (let cIdx = 0; cIdx < limit; cIdx += 1) {
           const cue = cueList[cIdx] as TextTrackCue & { text?: string };
           if (!cue || typeof cue.text !== "string") continue;
-          const clean = cue.text
-            .replace(/<[^>]+>/g, "")
+          const clean = stripCueTags(cue.text)
             .split("\n")
             .reduce<string[]>((acc, line) => {
               const hadMarker = /^[ \t]*>{2,}/.test(line);

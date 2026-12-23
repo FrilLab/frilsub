@@ -271,6 +271,15 @@ export type ExtensionMessage =
       preferAudio?: boolean;
       /** The button named the size of the speech model. */
       allowSttModelDownload?: boolean;
+      /** True when user activation in the popup already prepared/authorized translation download. */
+      allowTranslationDownload?: boolean;
+    }
+  | {
+      type: "RECOVER_TAB_RELOAD";
+      tabId: number;
+      revision: number;
+      /** True when initiated by the user's explicit contextual reload click. */
+      manual?: boolean;
     }
   | {
       type: "START_TAB_TRANSLATION";

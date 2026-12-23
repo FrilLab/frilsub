@@ -6,7 +6,6 @@ import {
 } from "../lib/activation";
 import {
   areSameTranslationLanguage,
-  getSessionTargetLanguage,
   getTranslationPreferences,
   normalizeTranslationLanguageTag,
   resolveDefaultTargetLanguage,
@@ -164,9 +163,17 @@ import {
   findPageMedia,
   hasSameVerifiedMediaIdentity,
   listMediaRequestsInDocument,
+  seekVideoPlayer,
   selectPreferredVideoPlayer,
   type VideoPlayer,
 } from "../lib/video/players";
+import {
+  checkPageSafeForAutoReloadInDocument,
+  clearTabReloadRecovery,
+  evaluateReloadRecoveryEligibility,
+  getTabReloadRecovery,
+  saveTabReloadRecovery,
+} from "../lib/video/reload-recovery";
 import type { AudioEntry } from "../types/audio";
 import type {
   CachedTranslationPayload,
@@ -665,12 +672,17 @@ async function getOrCreatePanelState(
   if (existing && existing.pageOrigin === origin) {
     return existing;
   }
-  return createEmptyTabPanelState(
+  const prefs = await getTranslationPreferences();
+  const base = createEmptyTabPanelState(
     tabId,
     revisionFor(tabId),
     origin,
-    await getSessionTargetLanguage(),
+    prefs.fixedTarget || prefs.globalTarget,
   );
+  return {
+    ...base,
+    sourceLanguage: prefs.autoDetectSource ? "" : prefs.defaultSourceLanguage,
+  };
 }
 
 async function resetCapture(clearActivation = true, clearAllGenerated = true) {
@@ -692,10 +704,14 @@ async function resetCapture(clearActivation = true, clearAllGenerated = true) {
   const panelKeys = Object.keys(data).filter((key) =>
     /^panelState:\d+$/.test(key),
   );
+  const reloadKeys = Object.keys(data).filter((key) =>
+    /^reloadRecovery:\d+$/.test(key),
+  );
   await chrome.storage.session.remove([
     ...subtitleKeys,
     ...audioKeys,
     ...panelKeys,
+    ...reloadKeys,
     ...(clearAllGenerated ? generatedKeys : []),
     "captureScope",
     ...(clearActivation ? [ACTIVATION_KEY] : []),
@@ -789,6 +805,9 @@ async function stateFor(tabId: number) {
     existingPanelState && existingPanelState.pageOrigin === (origin ?? "")
       ? existingPanelState
       : null;
+  const reloadRec = await getTabReloadRecovery(tabId);
+  const reloadRecoveryAttempts =
+    reloadRec && reloadRec.origin === (origin ?? "") ? reloadRec.attempts : 0;
   await setTabAppearance(tabId, active, subtitles.length);
   return {
     ok: true,
@@ -803,6 +822,7 @@ async function stateFor(tabId: number) {
     generatedTranscripts,
     panelState,
     continuesListening: waitingStart(tabId, "popup") !== undefined,
+    reloadRecoveryAttempts,
   };
 }
 
@@ -2308,10 +2328,13 @@ async function findSelectedPlayerSource(
 /** Translates subtitles found for the viewer, if they need it. */
 async function translateFoundSubtitles(
   tabId: number,
-  options: { readonly focusRunnerForConsent: boolean },
+  options: {
+    readonly focusRunnerForConsent: boolean;
+    readonly allowTranslationDownload?: boolean;
+  },
 ): Promise<Record<string, unknown>> {
   const reply = await startTranslationForTab(tabId, {
-    allowTranslationDownload: false,
+    allowTranslationDownload: Boolean(options.allowTranslationDownload),
     focusRunnerForConsent: options.focusRunnerForConsent,
   });
   if (reply.ok || typeof reply.error !== "string") return reply;
@@ -2329,6 +2352,7 @@ async function runPrimaryActionForTab(
     readonly focusRunnerForConsent: boolean;
     readonly preferAudio?: boolean;
     readonly allowSttModelDownload?: boolean;
+    readonly allowTranslationDownload?: boolean;
     /** Go on later if the page shows its video only while it is in focus. */
     readonly waitForVideo?: boolean;
   },
@@ -2477,6 +2501,7 @@ async function runPrimaryActionForTab(
         explicitTargetLanguage: latestState.targetLanguageManual
           ? latestState.targetLanguage
           : null,
+        fixedTargetLanguage: prefs.fixedTarget,
         resolvedSourceLanguage: effectiveSrc,
         preferencesBySource: prefs.bySource,
         globalPreferredTarget: prefs.globalTarget,
@@ -2668,6 +2693,7 @@ async function runPrimaryActionForTab(
             explicitTargetLanguage: latestState.targetLanguageManual
               ? latestState.targetLanguage
               : null,
+            fixedTargetLanguage: prefs.fixedTarget,
             resolvedSourceLanguage: effectiveSrc,
             preferencesBySource: prefs.bySource,
             globalPreferredTarget: prefs.globalTarget,
@@ -2882,6 +2908,7 @@ async function runPrimaryActionForTab(
         explicitTargetLanguage: latestState.targetLanguageManual
           ? latestState.targetLanguage
           : null,
+        fixedTargetLanguage: prefs.fixedTarget,
         resolvedSourceLanguage: effectiveSrc,
         preferencesBySource: prefs.bySource,
         globalPreferredTarget: prefs.globalTarget,
@@ -2909,7 +2936,7 @@ async function runPrimaryActionForTab(
           targetLanguage: latestState.targetLanguage,
           withTranslation: true,
           allowSttModelDownload: Boolean(options.allowSttModelDownload),
-          allowTranslationDownload: false,
+          allowTranslationDownload: Boolean(options.allowTranslationDownload),
           focusRunnerForConsent: options.focusRunnerForConsent,
           priorityStartMs: selectedPlayer?.currentTimeMs,
           playerId: selectedPlayer?.id ?? latestState.selectedPlayerId,
@@ -3152,6 +3179,7 @@ async function handleRunnerMessage(
       const targetLanguage = existing.targetLanguageManual
         ? existing.targetLanguage
         : resolveDefaultTargetLanguage({
+            fixedTargetLanguage: prefs.fixedTarget,
             resolvedSourceLanguage: effectiveSource,
             preferencesBySource: prefs.bySource,
             globalPreferredTarget: prefs.globalTarget,
@@ -3616,6 +3644,7 @@ async function handleRunnerMessage(
     ) {
       const prefs = await getTranslationPreferences();
       resolvedNextTarget = resolveDefaultTargetLanguage({
+        fixedTargetLanguage: prefs.fixedTarget,
         resolvedSourceLanguage: resolveSourceLanguage({
           explicitSourceLanguage: existing.sourceLanguage,
           detectedSourceLanguage: message.detectedSourceLanguage,
@@ -3673,9 +3702,87 @@ async function handleRunnerMessage(
   });
 }
 
+/**
+ * After a bounded recovery reload completes on the intended tab & origin,
+ * waits briefly for media readiness and safely restores playback position
+ * without restarting tab audio capture or altering user preferences.
+ */
+async function completeReloadRecoveryAfterLoad(
+  tabId: number,
+  origin: string,
+  resumeTimeMs: number | null,
+): Promise<void> {
+  const revision = revisionFor(tabId);
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    if (revision !== revisionFor(tabId)) return;
+    if ((await authorizedOrigin(tabId)) !== origin) return;
+    const discovered = await findPageMedia(tabId, origin).catch(() => null);
+    if (discovered) {
+      const updated = await serial(async () => {
+        if (revision !== revisionFor(tabId)) return null;
+        if ((await authorizedOrigin(tabId)) !== origin) return null;
+        return registerDiscoveredMediaForTab(tabId, origin, discovered);
+      });
+      const players = filterMeaningfulVideoPlayers(updated?.players ?? []);
+      const preferred = selectPreferredVideoPlayer(players);
+      if (preferred && (preferred.duration !== null || preferred.isLive)) {
+        if (
+          resumeTimeMs !== null &&
+          resumeTimeMs > 2_000 &&
+          !preferred.isLive &&
+          preferred.duration !== null &&
+          resumeTimeMs < preferred.duration * 1000 - 1_000
+        ) {
+          await seekVideoPlayer(
+            tabId,
+            origin,
+            preferred.id,
+            Math.round(resumeTimeMs),
+            preferred.frameId ?? 0,
+            preferred.frameOrigin,
+          ).catch(() => false);
+        }
+        return;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
 export default defineBackground(() => {
-  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (runner.isOwnTab(tabId)) return;
+    if (changeInfo.status === "complete") {
+      const currentOrigin = webOrigin(tab.url);
+      if (currentOrigin) {
+        void serial(async () => {
+          const rec = await getTabReloadRecovery(tabId);
+          if (
+            !rec?.pendingRestore ||
+            rec.pendingRestore.origin !== currentOrigin
+          ) {
+            return null;
+          }
+          const { resumeTimeMs } = rec.pendingRestore;
+          await saveTabReloadRecovery(tabId, {
+            origin: rec.origin,
+            attempts: rec.attempts,
+          });
+          return resumeTimeMs;
+        })
+          .then((resumeTimeMs) => {
+            if (resumeTimeMs !== null && resumeTimeMs !== undefined) {
+              return completeReloadRecoveryAfterLoad(
+                tabId,
+                currentOrigin,
+                resumeTimeMs,
+              );
+            }
+          })
+          .catch(() => undefined);
+      }
+      return;
+    }
     if (changeInfo.status !== "loading" && !changeInfo.url) return;
     invalidate(tabId);
     panelInPlayerFrame.delete(tabId);
@@ -3687,6 +3794,15 @@ export default defineBackground(() => {
       await clearTabGeneratedTranscripts(tabId);
       await clearTabPanelState(tabId);
       await cancelPendingForTab(tabId);
+      const nextOrigin = webOrigin(changeInfo.url ?? tab.url);
+      const existingRecovery = await getTabReloadRecovery(tabId);
+      if (
+        existingRecovery &&
+        nextOrigin &&
+        existingRecovery.origin !== nextOrigin
+      ) {
+        await clearTabReloadRecovery(tabId);
+      }
       await stateFor(tabId);
     }).catch(() => undefined);
   });
@@ -3732,6 +3848,7 @@ export default defineBackground(() => {
       await clearTabAudioResources(tabId);
       await clearTabGeneratedTranscripts(tabId);
       await clearTabPanelState(tabId);
+      await clearTabReloadRecovery(tabId);
       await cancelPendingForTab(tabId);
       tabRevisions.delete(tabId);
     }).catch(() => undefined);
@@ -4101,6 +4218,7 @@ async function handlePanelMessage(
         await saveSourceTargetPreference(effectiveSource, nextTarget);
       } else if (sourceChanged && !nextTargetManual) {
         nextTarget = resolveDefaultTargetLanguage({
+          fixedTargetLanguage: prefs.fixedTarget,
           resolvedSourceLanguage: effectiveSource,
           preferencesBySource: prefs.bySource,
           globalPreferredTarget: prefs.globalTarget,
@@ -4256,6 +4374,7 @@ async function handle(
           !sourceSwitched && existing.targetLanguageManual
             ? existing.targetLanguage
             : null,
+        fixedTargetLanguage: prefs.fixedTarget,
         resolvedSourceLanguage: effectiveSrc,
         preferencesBySource: prefs.bySource,
         globalPreferredTarget: prefs.globalTarget,
@@ -4440,6 +4559,7 @@ async function handle(
         await saveSourceTargetPreference(effectiveSrc, nextTarget);
       } else if (sourceChanged && !nextTargetManual) {
         nextTarget = resolveDefaultTargetLanguage({
+          fixedTargetLanguage: prefs.fixedTarget,
           resolvedSourceLanguage: effectiveSrc,
           preferencesBySource: prefs.bySource,
           globalPreferredTarget: prefs.globalTarget,
@@ -4673,6 +4793,7 @@ async function handle(
     }
     // The popup closes by then, so it opens again for a translation model.
     const allowSttModelDownload = message.allowSttModelDownload === true;
+    const allowTranslationDownload = message.allowTranslationDownload === true;
     const reply = await runPrimaryActionForTab(
       message.tabId,
       origin,
@@ -4681,6 +4802,7 @@ async function handle(
         focusRunnerForConsent: true,
         preferAudio: message.preferAudio === true,
         allowSttModelDownload,
+        allowTranslationDownload,
         waitForVideo: true,
       },
     );
@@ -4691,6 +4813,114 @@ async function handle(
       });
     }
     return reply;
+  }
+
+  if (message.type === "RECOVER_TAB_RELOAD") {
+    const origin = await serial(() => authorizedOrigin(message.tabId));
+    if (!origin) return { ok: false, error: "permissionDenied" };
+    if (message.revision !== revisionFor(message.tabId)) {
+      return { ok: false, error: "staleRevision" };
+    }
+    const isManual = message.manual === true;
+    const prefs = await getTranslationPreferences();
+    let pageSafe = true;
+    if (!isManual) {
+      const hasScripting = await chrome.permissions
+        .contains({ permissions: ["scripting"] })
+        .catch(() => false);
+      if (!hasScripting) {
+        return { ok: false, reason: "unsafe_unsaved_work" };
+      }
+      const [probe] = await chrome.scripting
+        .executeScript({
+          target: { tabId: message.tabId, frameIds: [0] },
+          func: checkPageSafeForAutoReloadInDocument,
+          args: [origin],
+        })
+        .catch(() => []);
+      pageSafe = probe?.result === true;
+    }
+    return serial(async () => {
+      if (message.revision !== revisionFor(message.tabId)) {
+        return { ok: false, error: "staleRevision" };
+      }
+      const currentOrigin = await authorizedOrigin(message.tabId);
+      if (!currentOrigin || currentOrigin !== origin) {
+        return { ok: false, error: "permissionDenied" };
+      }
+      const existing = await getOrCreatePanelState(message.tabId, origin);
+      const tab = await chrome.tabs.get(message.tabId).catch(() => undefined);
+      const [rawSubtitles, rawAudio, generated] = await Promise.all([
+        getTabSubtitles(message.tabId),
+        getTabAudioResources(message.tabId),
+        getTabGeneratedTranscripts(message.tabId),
+      ]);
+      const meaningfulPlayers = filterMeaningfulVideoPlayers(existing.players);
+      const selectedPlayer =
+        meaningfulPlayers.find((p) => p.id === existing.selectedPlayerId) ??
+        selectPreferredVideoPlayer(meaningfulPlayers);
+      const audioResources = rawAudio
+        .filter((e) => e.pageOrigin === origin)
+        .map(sanitizeAudioEntry);
+      const ownedSubs = filterSubtitlesForPlayer(
+        rawSubtitles.filter((e) => e.pageOrigin === origin && mayBeCaptions(e)),
+        selectedPlayer,
+        {
+          requireOwnership: true,
+          allPlayers: meaningfulPlayers,
+          playerCount: meaningfulPlayers.length,
+          tabUrl: tab?.url ?? null,
+          documentId: existing.documentId,
+          documentRevision: message.revision,
+        },
+      );
+      const capability = resolveTabMediaCapability({
+        origin,
+        tabUrl: tab?.url ?? null,
+        documentId: existing.documentId,
+        documentRevision: message.revision,
+        subtitles: rawSubtitles.filter((e) => e.pageOrigin === origin),
+        generatedTranscripts: generated,
+        audioResources,
+        players: meaningfulPlayers,
+        selectedPlayer,
+      });
+      const rec = await getTabReloadRecovery(message.tabId);
+      const attempts = rec && rec.origin === origin ? rec.attempts : 0;
+      const eligibility = evaluateReloadRecoveryEligibility({
+        authorized: true,
+        hasOwnedSubtitles: ownedSubs.length > 0,
+        mediaAvailability: capability.mediaAvailability,
+        selectedPlayer,
+        activeJob: existing.activeJob,
+        attemptsForActivation: attempts,
+        autoReloadEnabled: isManual ? true : prefs.autoReloadRecovery,
+        pageSafeForAutoReload: isManual ? true : pageSafe,
+      });
+      if (!eligibility.canAutoReload) {
+        return { ok: false, reason: eligibility.reason };
+      }
+      const resumeTimeMs =
+        selectedPlayer &&
+        !selectedPlayer.isLive &&
+        typeof selectedPlayer.currentTimeMs === "number" &&
+        Number.isFinite(selectedPlayer.currentTimeMs) &&
+        selectedPlayer.currentTimeMs > 2_000
+          ? Math.round(selectedPlayer.currentTimeMs)
+          : null;
+      await saveTabReloadRecovery(message.tabId, {
+        origin,
+        attempts: attempts + 1,
+        pendingRestore: {
+          origin,
+          resumeTimeMs,
+          requestedAt: Date.now(),
+        },
+      });
+      invalidate(message.tabId);
+      await chrome.tabs.reload(message.tabId);
+      return { ok: true, reloaded: true };
+    });
   }
 
   if (message.type === "START_TAB_TRANSLATION") {

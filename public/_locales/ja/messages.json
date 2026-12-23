@@ -206,9 +206,6 @@
   "cueIssue_overlap": {
     "message": "前のキューと時間が重なっています"
   },
-  "audioStage_fetching": {
-    "message": "選択した音声を取得中…"
-  },
   "audioUnavailable": {
     "message": "この音声リソースは利用できなくなりました。"
   },
@@ -275,12 +272,6 @@
   "resumeRemaining": {
     "message": "残りを再開"
   },
-  "showFloatingPanel": {
-    "message": "フローティング字幕パネルを表示"
-  },
-  "hideFloatingPanel": {
-    "message": "フローティング字幕パネルを閉じる"
-  },
   "languageSettings": {
     "message": "言語設定"
   },
@@ -318,7 +309,7 @@
     "message": "DRMで保護された動画音声にはアクセスできません。"
   },
   "mediaUnsupportedLive": {
-    "message": "ライブ配信です。「字幕を表示」を押すと音声から作成します。"
+    "message": "ライブ配信です。「字幕を生成」を押すと音声から作成します。"
   },
   "generatingSubtitles": {
     "message": "字幕を生成中…"
@@ -453,28 +444,16 @@
     "message": "ヘルプ"
   },
   "listenHelp": {
-    "message": "このプレーヤーはメディアファイルを提供していないため、動画の再生中に音声を聞いて字幕を作成します。再生した部分だけが数秒遅れて作成されます。動画に字幕がある場合は、プレーヤーで字幕をオフにしてからオンにする方が速く済みます。"
+    "message": "検証済みの字幕を優先して使用し、ない場合は許可されたメディアを読み取るか、再生中のタブ音声を聞き取ります。聞き取り方式は再生した部分だけが数秒遅れて生成されます。動画に字幕がある場合は、プレーヤーで字幕をオフ・オンにする方が速く済みます。モデルと設定は設定画面で管理できます。"
   },
-  "activityWaiting": {
-    "message": "音声を待っています"
-  },
-  "activityStarting": {
-    "message": "音声モデルを準備中"
+  "activityPreparing": {
+    "message": "準備中"
   },
   "activityRecognizing": {
     "message": "生成中"
   },
-  "activityTranslationModel": {
-    "message": "翻訳モデルをダウンロード中"
-  },
   "activityTranslating": {
     "message": "翻訳中"
-  },
-  "activityFinishing": {
-    "message": "仕上げ中"
-  },
-  "activityVerifying": {
-    "message": "モデルを確認中"
   },
   "exportPartial": {
     "message": "完成した部分だけをエクスポートします。"
@@ -500,22 +479,85 @@
   "panelOpenPopup": {
     "message": "FrilSub を開く"
   },
-  "showSubtitles": {
-    "message": "字幕を表示"
+  "generateSubtitles": {
+    "message": "字幕を生成"
   },
   "startNotice": {
-    "message": "動画に字幕があれば使い、なければ音声から作成します。必要な場合はこのタブの音声を聞き取ります。音声は端末の外に送信されず、保存もされません。"
+    "message": "必要に応じてこのタブの音声を聞き取る場合があります。音声は端末内に留まり保存されません。"
   },
   "startModelNotice": {
-    "message": "音声から作成するとき、音声モデル($1)を初回のみダウンロードします。"
+    "message": "初回ローカル生成時に音声モデル($1)をダウンロードします。"
   },
   "mediaSelectAuto": {
     "message": "ソースを自動で選択"
   },
   "listenReloaded": {
-    "message": "配信が再読み込みされました。FrilSubを開いて「字幕を表示」を押すと続きます。"
+    "message": "配信が再読み込みされました。FrilSubを開いて「字幕を生成」を押すと続きます。"
   },
   "listenLimit": {
-    "message": "2時間聞き取ったため停止しました。FrilSubを開いて「字幕を表示」を押すと続きます。"
+    "message": "2時間聞き取ったため停止しました。FrilSubを開いて「字幕を生成」を押すと続きます。"
+  },
+  "reloadToDetectMedia": {
+    "message": "ページを再読み込みしてメディアを検出"
+  },
+  "settingsTitle": {
+    "message": "設定"
+  },
+  "settingsBack": {
+    "message": "戻る"
+  },
+  "settingsDefaultTarget": {
+    "message": "既定の翻訳先言語"
+  },
+  "settingsTargetAuto": {
+    "message": "自動（元の言語ごと）"
+  },
+  "settingsAutoDetectSource": {
+    "message": "元の言語を自動検出"
+  },
+  "settingsSpeechModel": {
+    "message": "音声認識モデル"
+  },
+  "settingsModelInstalled": {
+    "message": "インストール済み"
+  },
+  "settingsModelNotDownloaded": {
+    "message": "未ダウンロード"
+  },
+  "settingsModelInUse": {
+    "message": "使用中"
+  },
+  "settingsTranslation": {
+    "message": "Chrome 翻訳"
+  },
+  "settingsTranslationSupported": {
+    "message": "利用可能"
+  },
+  "settingsTranslationUnsupported": {
+    "message": "利用不可"
+  },
+  "settingsPairReady": {
+    "message": "準備完了"
+  },
+  "settingsPairDownloadable": {
+    "message": "ダウンロード可能"
+  },
+  "settingsPairUnavailable": {
+    "message": "利用不可"
+  },
+  "settingsTranslationManaged": {
+    "message": "組み込み翻訳モデルは Chrome がこの端末上で管理します。"
+  },
+  "settingsAutoReloadRecovery": {
+    "message": "自動再読み込みリカバリ"
+  },
+  "settingsAutoReloadRecoveryNote": {
+    "message": "メディアが見つからず未保存の入力がない場合に、有効化ごとに最大1回だけ再読み込みします。"
+  },
+  "settingsPrivacy": {
+    "message": "プライバシー"
+  },
+  "settingsPrivacySummary": {
+    "message": "音声と字幕はこの端末内でのみ処理されます。アカウント・テレメトリ・外部AI APIは使用しません。生音声は保存されず、タブのデータは移動・OFF・タブを閉じると消去されます。"
   }
 }

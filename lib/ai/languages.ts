@@ -4,10 +4,19 @@ export const DEFAULT_TARGET_LANGUAGE = "ko" as const;
 export const DEFAULT_KOREAN_TARGET_LANGUAGE = "en" as const;
 const TARGET_LANGUAGE_STORAGE_KEY = "preferredTargetLanguage";
 const PREFERENCES_BY_SOURCE_KEY = "translationPreferencesBySource";
+const FIXED_TARGET_LANGUAGE_KEY = "fixedTargetLanguage";
+const AUTO_DETECT_SOURCE_KEY = "autoDetectSourceLanguage";
+const DEFAULT_SOURCE_LANGUAGE_KEY = "defaultSourceLanguage";
+const AUTO_RELOAD_RECOVERY_KEY = "autoReloadRecovery";
 
 export interface TranslationLanguagePreferences {
   readonly globalTarget: string;
   readonly bySource: Readonly<Record<string, string>>;
+  /** Explicitly configured fixed default target language from Settings, or null for per-source/default behavior. */
+  readonly fixedTarget: string | null;
+  readonly autoDetectSource: boolean;
+  readonly defaultSourceLanguage: string;
+  readonly autoReloadRecovery: boolean;
 }
 
 /**
@@ -199,13 +208,18 @@ export function resolveSourceLanguage(params: {
 /**
  * Resolves the effective target language in strict priority order:
  * 1. Explicit user selection for the current track.
- * 2. Previously saved translation preference for the resolved source language.
- * 3. Global preferred target language, when different from the source.
- * 4. Korean ("ko") as the default target for non-Korean sources.
- * 5. English ("en") as the default target for Korean sources.
+ * 2. Explicitly configured fixed target language from Settings (takes
+ *    precedence over remembered per-source targets and defaults; preserves
+ *    same-language match so original subtitles display without unnecessary
+ *    translation).
+ * 3. Previously saved translation preference for the resolved source language.
+ * 4. Global preferred target language, when different from the source.
+ * 5. Korean ("ko") as the default target for non-Korean sources.
+ * 6. English ("en") as the default target for Korean sources.
  */
 export function resolveDefaultTargetLanguage(params: {
   readonly explicitTargetLanguage?: string | null | undefined;
+  readonly fixedTargetLanguage?: string | null | undefined;
   readonly resolvedSourceLanguage?: string | null | undefined;
   readonly preferencesBySource?:
     | Readonly<Record<string, string>>
@@ -222,6 +236,13 @@ export function resolveDefaultTargetLanguage(params: {
       params.explicitTargetLanguage,
     );
     if (normExplicit) return normExplicit;
+  }
+
+  if (params.fixedTargetLanguage?.trim()) {
+    const normFixed = normalizeTranslationLanguageTag(
+      params.fixedTargetLanguage,
+    );
+    if (normFixed) return normFixed;
   }
 
   if (normSource && params.preferencesBySource) {
@@ -269,11 +290,19 @@ function sanitizePreferencesBySource(raw: unknown): Record<string, string> {
 export async function getTranslationPreferences(): Promise<TranslationLanguagePreferences> {
   let globalTarget = "";
   let bySource: Record<string, string> = {};
+  let fixedTarget: string | null = null;
+  let autoDetectSource = true;
+  let defaultSourceLanguage = "";
+  let autoReloadRecovery = false;
   try {
     if (typeof chrome !== "undefined" && chrome.storage?.local) {
       const localData = await chrome.storage.local.get([
         TARGET_LANGUAGE_STORAGE_KEY,
         PREFERENCES_BY_SOURCE_KEY,
+        FIXED_TARGET_LANGUAGE_KEY,
+        AUTO_DETECT_SOURCE_KEY,
+        DEFAULT_SOURCE_LANGUAGE_KEY,
+        AUTO_RELOAD_RECOVERY_KEY,
       ]);
       const localSaved = localData[TARGET_LANGUAGE_STORAGE_KEY];
       if (typeof localSaved === "string") {
@@ -282,6 +311,21 @@ export async function getTranslationPreferences(): Promise<TranslationLanguagePr
       bySource = sanitizePreferencesBySource(
         localData[PREFERENCES_BY_SOURCE_KEY],
       );
+      const rawFixed = localData[FIXED_TARGET_LANGUAGE_KEY];
+      if (typeof rawFixed === "string" && rawFixed.trim()) {
+        fixedTarget = normalizeTranslationLanguageTag(rawFixed);
+      }
+      if (typeof localData[AUTO_DETECT_SOURCE_KEY] === "boolean") {
+        autoDetectSource = localData[AUTO_DETECT_SOURCE_KEY];
+      }
+      const rawDefaultSrc = localData[DEFAULT_SOURCE_LANGUAGE_KEY];
+      if (typeof rawDefaultSrc === "string" && rawDefaultSrc.trim()) {
+        defaultSourceLanguage =
+          normalizeTranslationLanguageTag(rawDefaultSrc) ?? "";
+      }
+      if (typeof localData[AUTO_RELOAD_RECOVERY_KEY] === "boolean") {
+        autoReloadRecovery = localData[AUTO_RELOAD_RECOVERY_KEY];
+      }
     }
     if (
       !globalTarget &&
@@ -300,9 +344,70 @@ export async function getTranslationPreferences(): Promise<TranslationLanguagePr
     // Fall back to defaults.
   }
   return {
-    globalTarget: globalTarget || DEFAULT_TARGET_LANGUAGE,
+    globalTarget: fixedTarget || globalTarget || DEFAULT_TARGET_LANGUAGE,
     bySource,
+    fixedTarget,
+    autoDetectSource,
+    defaultSourceLanguage,
+    autoReloadRecovery,
   };
+}
+
+export async function saveUserPreferences(patch: {
+  readonly fixedTarget?: string | null;
+  readonly autoDetectSource?: boolean;
+  readonly defaultSourceLanguage?: string;
+  readonly autoReloadRecovery?: boolean;
+}): Promise<TranslationLanguagePreferences> {
+  const current = await getTranslationPreferences();
+  const nextFixed =
+    patch.fixedTarget === undefined
+      ? current.fixedTarget
+      : patch.fixedTarget
+        ? normalizeTranslationLanguageTag(patch.fixedTarget)
+        : null;
+  const nextAutoDetect =
+    patch.autoDetectSource === undefined
+      ? current.autoDetectSource
+      : Boolean(patch.autoDetectSource);
+  const nextDefaultSource =
+    patch.defaultSourceLanguage === undefined
+      ? current.defaultSourceLanguage
+      : patch.defaultSourceLanguage
+        ? (normalizeTranslationLanguageTag(patch.defaultSourceLanguage) ?? "")
+        : "";
+  const nextAutoReload =
+    patch.autoReloadRecovery === undefined
+      ? current.autoReloadRecovery
+      : Boolean(patch.autoReloadRecovery);
+  const nextGlobalTarget = nextFixed || current.globalTarget;
+  const next: TranslationLanguagePreferences = {
+    ...current,
+    globalTarget: nextGlobalTarget,
+    fixedTarget: nextFixed,
+    autoDetectSource: nextAutoDetect,
+    defaultSourceLanguage: nextDefaultSource,
+    autoReloadRecovery: nextAutoReload,
+  };
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      await chrome.storage.local.set({
+        [TARGET_LANGUAGE_STORAGE_KEY]: nextGlobalTarget,
+        [FIXED_TARGET_LANGUAGE_KEY]: nextFixed ?? "",
+        [AUTO_DETECT_SOURCE_KEY]: nextAutoDetect,
+        [DEFAULT_SOURCE_LANGUAGE_KEY]: nextDefaultSource,
+        [AUTO_RELOAD_RECOVERY_KEY]: nextAutoReload,
+      });
+    }
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
+      await chrome.storage.session.set({
+        [TARGET_LANGUAGE_STORAGE_KEY]: nextGlobalTarget,
+      });
+    }
+  } catch {
+    // Ignore storage failures in non-extension test environments.
+  }
+  return next;
 }
 
 export async function saveSourceTargetPreference(
@@ -320,6 +425,7 @@ export async function saveSourceTargetPreference(
     nextBySource[normSource] = normTarget;
   }
   const next: TranslationLanguagePreferences = {
+    ...current,
     globalTarget: normTarget,
     bySource: nextBySource,
   };

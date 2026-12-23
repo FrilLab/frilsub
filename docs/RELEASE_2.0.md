@@ -398,6 +398,21 @@ Run again with this change and passed: listening to a video that cannot be read,
 
 Not tested: real sites, other computers and systems, and sound other than the kinds above.
 
+### Final media validation and two-action UX, 2026-12-23
+
+Google Chrome 159.0.8154.113 on macOS (arm64), production MV3 extension build (`.output/chrome-mv3`, version still `1.0.2`, `minimum_chrome_version: "102"`, permissions and runtime dependencies unchanged, zero remote CDN URLs).
+
+| Checked | Result | Evidence |
+| --- | --- | --- |
+| Automated validation, ownership, cache identity, Settings & reload-recovery suite (`pnpm test`) | PASS | 56 test files, 443 tests passed, including `tests/media-validation-ownership.test.ts` and `tests/two-action-settings-recovery.test.ts` |
+| Static checks & packaging (`pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm zip`) | PASS | Zero lint errors/warnings, strict TypeScript clean, zero jsDelivr CDN strings in `.output/chrome-mv3`, `THIRD_PARTY_NOTICES.txt` verified |
+| Production extension load & manifest check in Chrome 159 | PASS | MV3 service worker active; `permissions: ["storage","activeTab","offscreen"]`; `optional_permissions: ["webRequest","scripting","tabCapture"]`; zero granted host origins on fresh install |
+| Popup header & Settings view in Chrome 159 | PASS | Settings icon replaces standalone floating-panel toggle (2 header controls total); model status/size/delete moved out of popup footer into Settings; first-use activation disclosure prominent |
+| Settings persistence, passive Translator capability & zero passive model downloads in Chrome 159 | PASS | Fixed target language persisted to `chrome.storage.local` and cleared cleanly; `Translator.availability({ en -> ko })` reported `downloadable` passively; `0` Hugging Face network requests on install/open/Settings check; auto-reload recovery defaults OFF |
+| Synthetic media fixtures in Chrome 159 (MP4, video-only MP4, standalone M4A, wrong-duration MP4, `<track>` captions + chapters, Resource Timing, ordinary Blob & SPA blob swap) | PASS | Real Chrome decoded 8.2 s MP4 and M4A, measured 1.4 s wrong-duration MP4, rejected video-only MP4, observed `<track>` + 6 VTT resources via Resource Timing, read ordinary Blob via 206 (`80,740` bytes), and observed SPA blob URL replacement |
+
+Not tested interactively in Chrome without bypassing Chrome's native permission prompts (requires manual human QA in `#75` with real user clicks on Chrome's optional permission dialogs): granting/denying/revoking `webRequest`/`scripting`/`tabCapture`, live Whisper model download/delete/regeneration and STT inference on the updated two-action UI, live Chrome Translator model download and overlay rendering, live tab-listening fallback on YouTube or DRM/live pages, and interactive reload recovery on live websites. Do not claim YouTube direct-audio support from tab listening.
+
 ## Maintainer decisions
 
 Approved on 2026-12-18:

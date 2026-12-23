@@ -92,7 +92,12 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
       return (
         validRevision(message.revision) &&
         isOptionalBoolean(message.preferAudio) &&
-        isOptionalBoolean(message.allowSttModelDownload)
+        isOptionalBoolean(message.allowSttModelDownload) &&
+        isOptionalBoolean(message.allowTranslationDownload)
+      );
+    case "RECOVER_TAB_RELOAD":
+      return (
+        validRevision(message.revision) && isOptionalBoolean(message.manual)
       );
     case "START_TAB_LISTENING":
       return (

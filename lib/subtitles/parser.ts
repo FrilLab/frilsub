@@ -644,6 +644,12 @@ function extractDocument(
     .replace(/\r\n?/g, "\n")
     .trim();
   if (!text) return null;
+  // Reject HTML error documents served under subtitle URLs.
+  if (
+    /^<(?:!doctype\s+html|html|head|body|script|title|meta|svg)\b/i.test(text)
+  ) {
+    return null;
+  }
   try {
     switch (format) {
       case "srt":

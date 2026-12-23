@@ -1,4 +1,5 @@
 import type { AudioResourceSummary } from "../../types/audio";
+import { isAudioResourceScopedToPlayer } from "../audio/validation";
 import type { VideoPlayer } from "./players";
 
 export type MediaAvailabilityState =
@@ -44,8 +45,10 @@ export function assessTabMediaAvailability(params: {
   readonly selectedPlayer?: VideoPlayer | null;
   /** All players of the page, so that the media of another one is left out. */
   readonly players?: readonly VideoPlayer[];
+  readonly documentId?: string | null;
+  readonly documentRevision?: number | undefined;
 }): MediaAvailabilityState {
-  const { audioResources, selectedPlayer } = params;
+  const { audioResources: rawAudioResources, selectedPlayer } = params;
 
   if (selectedPlayer?.drmProtected) {
     return { kind: "unsupported_drm" };
@@ -53,6 +56,19 @@ export function assessTabMediaAvailability(params: {
   if (selectedPlayer?.isLive) {
     return { kind: "live" };
   }
+
+  // Filter out resources belonging to a different frame, document, or stale revision.
+  const audioResources = rawAudioResources.filter(
+    (resource) =>
+      isAudioResourceScopedToPlayer(resource, selectedPlayer, {
+        ...(params.documentId !== undefined
+          ? { documentId: params.documentId }
+          : {}),
+        ...(params.documentRevision !== undefined
+          ? { documentRevision: params.documentRevision }
+          : {}),
+      }).ok,
+  );
 
   const accessible = audioResources.filter(
     (resource) =>

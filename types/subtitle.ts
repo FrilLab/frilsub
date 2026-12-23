@@ -25,7 +25,23 @@ export type SubtitleFormat =
  * unverified.
  */
 export type SubtitleCandidateStatus =
-  "valid" | "chapters" | "metadata" | "empty" | "inaccessible";
+  | "valid"
+  | "chapters"
+  | "metadata"
+  | "empty"
+  | "inaccessible"
+  | "invalid"
+  | "unrelated";
+
+export type SubtitleLifecycleStage =
+  "detected" | "validated" | "associated" | "ready";
+
+export type SubtitleOwnershipEvidence =
+  | "explicit_native"
+  | "explicit_track_element"
+  | "manifest_rendition"
+  | "corroborated_media"
+  | "unassociated";
 
 export interface SubtitleEntry {
   id: string;
@@ -37,13 +53,26 @@ export interface SubtitleEntry {
   pageOrigin?: string;
   /** Optional video player / document association from page discovery. */
   playerId?: string;
+  /** Verified player media hash at the time this track was associated. */
+  playerMediaKey?: string;
+  frameId?: number;
   documentId?: string;
+  documentRevision?: number;
+  /** Manifest URL when discovered as an HLS/DASH subtitle rendition. */
+  manifestUrl?: string;
   language?: string;
-  sourceKind?: "network" | "track-element" | "performance" | "native-track";
+  sourceKind?:
+    | "network"
+    | "track-element"
+    | "performance"
+    | "native-track"
+    | "manifest-rendition";
   /** Present only for in-memory native HTMLVideoElement textTracks with no external URL. */
   nativeTrack?: SubtitleTrack;
   excluded?: true;
   status?: SubtitleCandidateStatus;
+  /** Sanitized validation reason code (never URLs or subtitle text). */
+  validationReason?: string;
 }
 
 export interface CachedTranslationPayload {
@@ -69,6 +98,12 @@ export interface GeneratedCacheIdentityPayload {
   readonly modelRevision: string;
   readonly requestedLanguage: string;
   readonly outputLanguage: string;
+  readonly playerId?: string;
+  readonly playerMediaKey?: string;
+  readonly frameId?: number;
+  readonly documentId?: string;
+  readonly documentRevision?: number;
+  readonly timingBasis?: SubtitleTimingBasis;
 }
 
 export type ExtensionMessage =
@@ -120,24 +155,34 @@ export type ExtensionMessage =
       players: readonly Record<string, unknown>[];
       trackElements: readonly {
         playerId: string;
+        playerMediaKey?: string;
+        frameId?: number;
         src: string;
         label: string;
         srclang: string;
         isDefault: boolean;
+        kind?: "chapters" | "metadata";
       }[];
       nativeTracks: readonly {
         id: string;
         playerId: string;
+        playerMediaKey?: string;
+        frameId?: number;
         documentId: string;
         label: string;
         language: string;
         cues: readonly { startMs: number; endMs: number; text: string }[];
       }[];
-      directVideoMedia: readonly { playerId: string; url: string }[];
+      directVideoMedia: readonly {
+        playerId: string;
+        frameId?: number;
+        url: string;
+      }[];
       resources: readonly {
         url: string;
         contentType?: string;
         frameId?: number;
+        initiatorType?: string;
       }[];
     }
   | {

@@ -8,6 +8,10 @@ import {
   openAuthorizedByteReader,
 } from "./range-reader";
 import {
+  type AudioSourceValidationSummary,
+  isAudioDurationCompatible,
+} from "./validation";
+import {
   createPcmWindowedAudioSource,
   type WindowedAudioSource,
   type WindowedAudioSourceMeta,
@@ -24,6 +28,12 @@ type RecordedMediaMeta = Pick<
   | "timelineOffsetMs"
 >;
 
+export interface RecordedMediaOptions {
+  readonly signal?: AbortSignal;
+  readonly sourceLanguage?: string;
+  readonly expectedPlayerDurationMs?: number | null;
+}
+
 /**
  * Opens one authorized recorded media file for windowed transcription. Only a
  * small file the demuxer cannot read falls back to a full-file decode.
@@ -31,8 +41,12 @@ type RecordedMediaMeta = Pick<
 export async function openRecordedMediaSource(
   url: string,
   meta: RecordedMediaMeta,
-  options: ByteReaderOptions,
-): Promise<{ source: WindowedAudioSource; fingerprint: string | null }> {
+  options: ByteReaderOptions & RecordedMediaOptions,
+): Promise<{
+  source: WindowedAudioSource;
+  fingerprint: string | null;
+  validation?: AudioSourceValidationSummary;
+}> {
   return readRecordedMedia(
     await openAuthorizedByteReader(url, options),
     meta,
@@ -44,8 +58,12 @@ export async function openRecordedMediaSource(
 export async function readRecordedMedia(
   reader: AuthorizedByteReader,
   meta: RecordedMediaMeta,
-  options: { readonly signal?: AbortSignal },
-): Promise<{ source: WindowedAudioSource; fingerprint: string | null }> {
+  options: RecordedMediaOptions,
+): Promise<{
+  source: WindowedAudioSource;
+  fingerprint: string | null;
+  validation?: AudioSourceValidationSummary;
+}> {
   try {
     return await createDemuxedWindowedSource(reader, meta, options);
   } catch (error) {
@@ -65,9 +83,34 @@ export async function readRecordedMedia(
       meta,
       options.signal ? { signal: options.signal } : {},
     );
+    if (
+      options.expectedPlayerDurationMs !== undefined &&
+      options.expectedPlayerDurationMs !== null &&
+      Number.isFinite(options.expectedPlayerDurationMs) &&
+      options.expectedPlayerDurationMs > 0
+    ) {
+      const durationCheck = isAudioDurationCompatible({
+        mediaDurationMs: extracted.durationMs,
+        playerDurationMs: options.expectedPlayerDurationMs,
+        timelineOffsetMs: meta.timelineOffsetMs,
+        format: meta.format,
+      });
+      if (!durationCheck.compatible) {
+        extracted.samples.fill(0);
+        throw new Error("audioDurationMismatch");
+      }
+    }
     return {
       source: createPcmWindowedAudioSource(extracted),
       fingerprint: computeAudioFingerprint(extracted),
+      validation: {
+        valid: true,
+        highestStage: "decoded",
+        reason: "ok",
+        durationMs: extracted.durationMs,
+        timelineOffsetMs: meta.timelineOffsetMs,
+        audioTrackCount: 1,
+      },
     };
   } finally {
     reader.release();

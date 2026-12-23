@@ -21,7 +21,12 @@ import {
   DEFAULT_CHUNKING_OPTIONS,
   DEFAULT_TARGET_SAMPLE_RATE,
 } from "../stt-poc/audio";
+import { selectAudioRenditions } from "./audio-rendition";
 import type { AuthorizedByteReader } from "./range-reader";
+import {
+  type AudioSourceValidationSummary,
+  isAudioDurationCompatible,
+} from "./validation";
 import {
   createWindowPlanner,
   MAX_WINDOWED_DURATION_MS,
@@ -57,16 +62,74 @@ function webCodecsDecodesAudio(): boolean {
   );
 }
 
-async function openAudioTrack(input: Input): Promise<InputAudioTrack> {
+async function openAudioTrack(
+  input: Input,
+  sourceLanguage = "",
+): Promise<{
+  readonly track: InputAudioTrack;
+  readonly audioTrackCount: number;
+  readonly codec: string | null;
+}> {
   if (!(await input.canRead())) throw new Error("audioUnsupportedCodec");
-  const track = await input.getPrimaryAudioTrack();
-  if (!track) throw new Error("audioEmpty");
-  const codec = await track.getCodec();
-  const decodedHere = (PCM_AUDIO_CODECS as readonly unknown[]).includes(codec);
-  if (!decodedHere && !webCodecsDecodesAudio())
-    throw new Error("audioUnsupportedCodec");
-  if (!(await track.canDecode())) throw new Error("audioUnsupportedCodec");
-  return track;
+  const allTracks = await input.getAudioTracks();
+  if (allTracks.length === 0) throw new Error("audioEmpty");
+
+  const decodable: Array<{
+    readonly track: InputAudioTrack;
+    readonly codec: string | null;
+    readonly language: string;
+    readonly isDefault: boolean;
+    readonly isSupplementary: boolean;
+    readonly observedAt: number;
+  }> = [];
+  for (const candidate of allTracks) {
+    const codec = await candidate.getCodec();
+    const decodedHere = (PCM_AUDIO_CODECS as readonly unknown[]).includes(
+      codec,
+    );
+    if (!decodedHere && !webCodecsDecodesAudio()) continue;
+    if (!(await candidate.canDecode())) continue;
+    decodable.push({
+      track: candidate,
+      codec,
+      language: candidate.languageCode ?? "",
+      isDefault: Boolean(
+        candidate.disposition?.default || candidate.disposition?.primary,
+      ),
+      isSupplementary: Boolean(
+        candidate.disposition?.commentary ||
+          candidate.disposition?.visuallyImpaired,
+      ),
+      observedAt: -1,
+    });
+  }
+  if (decodable.length === 0) throw new Error("audioUnsupportedCodec");
+
+  let chosen = decodable[0];
+  if (decodable.length > 1) {
+    try {
+      const selected = selectAudioRenditions(decodable, sourceLanguage);
+      chosen = selected[0] ?? chosen;
+    } catch {
+      // Multiple equally unmarked audio languages in one file: prefer the
+      // container's primary track if decodable, otherwise require user choice.
+      const primary = await input.getPrimaryAudioTrack();
+      const primaryEntry = primary
+        ? decodable.find((item) => item.track === primary)
+        : undefined;
+      if (primaryEntry) {
+        chosen = primaryEntry;
+      } else {
+        throw new Error("audioTrackChoiceNeeded");
+      }
+    }
+  }
+  if (!chosen) throw new Error("audioUnsupportedCodec");
+  return {
+    track: chosen.track,
+    audioTrackCount: allTracks.length,
+    codec: chosen.codec,
+  };
 }
 
 /** Anti-aliased conversion of one bounded window to Whisper's sample rate. */
@@ -145,7 +208,7 @@ export async function decodeMediaSegment(
     source: new BufferSource(bytes),
   });
   try {
-    const track = await openAudioTrack(input);
+    const { track } = await openAudioTrack(input);
     const start = await track.getFirstTimestamp();
     return await decodeRange(
       track,
@@ -199,8 +262,16 @@ export async function createDemuxedWindowedSource(
     WindowedAudioSourceMeta,
     "durationMs" | "sampleRate" | "byteLength" | "decodingStrategy"
   >,
-  options: { readonly signal?: AbortSignal } = {},
-): Promise<{ source: WindowedAudioSource; fingerprint: string }> {
+  options: {
+    readonly signal?: AbortSignal;
+    readonly sourceLanguage?: string;
+    readonly expectedPlayerDurationMs?: number | null;
+  } = {},
+): Promise<{
+  source: WindowedAudioSource;
+  fingerprint: string;
+  validation: AudioSourceValidationSummary;
+}> {
   const input = new Input({
     formats: FORMATS,
     source: new CustomSource({
@@ -213,7 +284,10 @@ export async function createDemuxedWindowedSource(
     }),
   });
   try {
-    const track = await openAudioTrack(input);
+    const { track, audioTrackCount, codec } = await openAudioTrack(
+      input,
+      options.sourceLanguage ?? "",
+    );
     const durationSec =
       (await input.getDurationFromMetadata([track])) ??
       (await input.computeDuration([track]));
@@ -223,6 +297,30 @@ export async function createDemuxedWindowedSource(
     }
     if (durationMs > MAX_WINDOWED_DURATION_MS) throw new Error("audioTooLong");
 
+    const firstTsSec = await track.getFirstTimestamp().catch(() => 0);
+    const firstTimestampMs =
+      Number.isFinite(firstTsSec) && firstTsSec > 0
+        ? Math.round(firstTsSec * 1000)
+        : 0;
+
+    if (
+      options.expectedPlayerDurationMs !== undefined &&
+      options.expectedPlayerDurationMs !== null &&
+      Number.isFinite(options.expectedPlayerDurationMs) &&
+      options.expectedPlayerDurationMs > 0
+    ) {
+      const durationCheck = isAudioDurationCompatible({
+        mediaDurationMs: durationMs,
+        playerDurationMs: options.expectedPlayerDurationMs,
+        timelineOffsetMs: meta.timelineOffsetMs,
+        firstTimestampMs,
+        format: meta.format,
+      });
+      if (!durationCheck.compatible) {
+        throw new Error("audioDurationMismatch");
+      }
+    }
+
     const fingerprint = await fingerprintMedia(reader, [
       meta.pageOrigin ?? "",
       meta.timelineOffsetMs,
@@ -230,6 +328,18 @@ export async function createDemuxedWindowedSource(
       await track.getSampleRate(),
       durationMs,
     ]);
+
+    const validation: AudioSourceValidationSummary = {
+      valid: true,
+      highestStage: "timeline_compatible",
+      reason: "ok",
+      durationMs,
+      timelineOffsetMs: meta.timelineOffsetMs,
+      firstTimestampMs,
+      audioTrackCount,
+      codec,
+      ...(track.languageCode ? { selectedLanguage: track.languageCode } : {}),
+    };
 
     const sampleRate = DEFAULT_TARGET_SAMPLE_RATE;
     const silence = DEFAULT_CHUNKING_OPTIONS.silenceThresholdRms;
@@ -290,7 +400,7 @@ export async function createDemuxedWindowedSource(
         reader.release();
       },
     };
-    return { source, fingerprint };
+    return { source, fingerprint, validation };
   } catch (error) {
     input.dispose();
     throw error;

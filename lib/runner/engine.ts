@@ -72,6 +72,8 @@ type StartGenerationCommand = {
   tabRevision: number;
   jobId: string;
   playerId: string | null;
+  playerMediaKey?: string;
+  documentId?: string;
   frameId?: number;
   resource: AudioEntry;
   /** Identifies the media in the player. */
@@ -392,6 +394,7 @@ function mapKnownErrorKey(error: unknown, fallback: string): string {
     "permissionDenied",
     "invalidUrl",
     "audioUnavailable",
+    "audioDurationMismatch",
     "audioUnsupportedStream",
     "audioUnsupportedCodec",
     "audioTrackChoiceNeeded",
@@ -519,119 +522,142 @@ async function executeGenerationInsideTask(
       return;
     }
 
-    if (
-      (cap.state === "downloadable" || cap.state === "failure") &&
-      !cmd.allowSttModelDownload
-    ) {
-      const sizeMb = cap.modelSizeBytes
-        ? `${Math.round(cap.modelSizeBytes / (1024 * 1024))} MB`
-        : "76 MB";
-      task.pendingConsent = {
-        kind: "stt",
-        prompt: { key: "sttConsentPrompt", sub: sizeMb },
-        buttonKey: "downloadAndGenerate",
-        onConfirm: () => {
-          task.pendingConsent = undefined;
-          showTasks();
-          // Resume on the same active task & jobId without emitting cancelled.
-          void executeGenerationInsideTask(task, {
-            ...cmd,
-            allowSttModelDownload: true,
-          });
-        },
-        onCancel: () => cancelTask(cmd.tabId, cmd.jobId),
-      };
-      task.status = { detail: sizeMb };
-      showTasks();
-      sendUpdate({
-        tabId: cmd.tabId,
-        tabRevision: cmd.tabRevision,
-        jobId: cmd.jobId,
-        playerId: cmd.playerId,
-        status: "needs_stt_consent",
-        ...(cap.modelSizeBytes
-          ? { pendingModelSizeBytes: cap.modelSizeBytes }
-          : {}),
-      });
-      return;
-    }
-
-    if (cap.state !== "ready" && engine.downloadModel) {
-      task.status = { key: "aiState_downloading" };
-      showTasks();
-      sendUpdate({
-        tabId: cmd.tabId,
-        tabRevision: cmd.tabRevision,
-        jobId: cmd.jobId,
-        playerId: cmd.playerId,
-        status: "downloading_stt",
-        progress: { key: "aiState_downloading" },
-      });
-      const { downloadModel } = engine;
-      const downloaded = await timed("model-download", () =>
-        downloadModel({
-          signal: controller.signal,
-          onStateChange: (nextCap) => {
-            if (!isCurrent()) return;
-            if (nextCap.state === "downloading") {
-              const downloadPercent = Math.max(
-                0,
-                Math.min(99, Math.floor((nextCap.progress ?? 0) * 100)),
-              );
-              const toMb = (bytes = 0) => Math.round(bytes / (1024 * 1024));
-              const progress: RunnerProgressText =
-                nextCap.downloadStage === "verifying"
-                  ? { key: "activityVerifying" }
-                  : {
-                      key: "aiState_downloading",
-                      detail: `${toMb(nextCap.loadedBytes)} / ${toMb(nextCap.modelSizeBytes)} MB`,
-                    };
-              task.status = progress;
-              showTasks();
-              sendUpdate({
-                tabId: cmd.tabId,
-                tabRevision: cmd.tabRevision,
-                jobId: cmd.jobId,
-                playerId: cmd.playerId,
-                status: "downloading_stt",
-                progress,
-                downloadPercent,
-              });
-            }
-          },
-        }),
+    const loadModel = () =>
+      timed("model-load", () =>
+        engine.prepare({ language: sttLang, signal: attempt.signal }),
       );
-      if (!isCurrent()) return;
-      if (downloaded.state !== "ready") {
+
+    /** Downloads the speech model (or pauses for consent) when not yet cached. */
+    const ensureSpeechModelReady = async (): Promise<
+      "ready" | "paused" | "failed"
+    > => {
+      if (cap.state === "ready") return "ready";
+      task.stage = "model";
+      if (
+        (cap.state === "downloadable" || cap.state === "failure") &&
+        !cmd.allowSttModelDownload
+      ) {
+        const sizeMb = cap.modelSizeBytes
+          ? `${Math.round(cap.modelSizeBytes / (1024 * 1024))} MB`
+          : "76 MB";
+        windowedSource?.releaseAll();
+        windowedSource = null;
+        task.pendingConsent = {
+          kind: "stt",
+          prompt: { key: "sttConsentPrompt", sub: sizeMb },
+          buttonKey: "downloadAndGenerate",
+          onConfirm: () => {
+            task.pendingConsent = undefined;
+            showTasks();
+            // Resume on the same active task & jobId without emitting cancelled.
+            void executeGenerationInsideTask(task, {
+              ...cmd,
+              allowSttModelDownload: true,
+            });
+          },
+          onCancel: () => cancelTask(cmd.tabId, cmd.jobId),
+        };
+        task.status = { detail: sizeMb };
+        showTasks();
         sendUpdate({
           tabId: cmd.tabId,
           tabRevision: cmd.tabRevision,
           jobId: cmd.jobId,
           playerId: cmd.playerId,
-          status: "error",
-          errorCode: downloaded.reasonCode ?? downloaded.state,
-          errorKey:
-            downloaded.reasonCode === "model_integrity_failed"
-              ? "sttIntegrityFailed"
-              : "sttFailed",
+          status: "needs_stt_consent",
+          ...(cap.modelSizeBytes
+            ? { pendingModelSizeBytes: cap.modelSizeBytes }
+            : {}),
         });
-        finishCleanup();
-        return;
+        return "paused";
       }
+
+      if (engine.downloadModel) {
+        task.status = { key: "aiState_downloading" };
+        showTasks();
+        sendUpdate({
+          tabId: cmd.tabId,
+          tabRevision: cmd.tabRevision,
+          jobId: cmd.jobId,
+          playerId: cmd.playerId,
+          status: "downloading_stt",
+          progress: { key: "aiState_downloading" },
+        });
+        const { downloadModel } = engine;
+        const downloaded = await timed("model-download", () =>
+          downloadModel({
+            signal: controller.signal,
+            onStateChange: (nextCap) => {
+              if (!isCurrent()) return;
+              if (nextCap.state === "downloading") {
+                const downloadPercent = Math.max(
+                  0,
+                  Math.min(99, Math.floor((nextCap.progress ?? 0) * 100)),
+                );
+                const toMb = (bytes = 0) => Math.round(bytes / (1024 * 1024));
+                const progress: RunnerProgressText =
+                  nextCap.downloadStage === "verifying"
+                    ? { key: "activityVerifying" }
+                    : {
+                        key: "aiState_downloading",
+                        detail: `${toMb(nextCap.loadedBytes)} / ${toMb(nextCap.modelSizeBytes)} MB`,
+                      };
+                task.status = progress;
+                showTasks();
+                sendUpdate({
+                  tabId: cmd.tabId,
+                  tabRevision: cmd.tabRevision,
+                  jobId: cmd.jobId,
+                  playerId: cmd.playerId,
+                  status: "downloading_stt",
+                  progress,
+                  downloadPercent,
+                });
+              }
+            },
+          }),
+        );
+        if (!isCurrent()) return "failed";
+        if (downloaded.state !== "ready") {
+          sendUpdate({
+            tabId: cmd.tabId,
+            tabRevision: cmd.tabRevision,
+            jobId: cmd.jobId,
+            playerId: cmd.playerId,
+            status: "error",
+            errorCode: downloaded.reasonCode ?? downloaded.state,
+            errorKey:
+              downloaded.reasonCode === "model_integrity_failed"
+                ? "sttIntegrityFailed"
+                : "sttFailed",
+          });
+          finishCleanup();
+          return "failed";
+        }
+      }
+      return "ready";
+    };
+
+    // For tab-audio listening there is no file to pre-validate before model
+    // setup, so prepare the speech model before requesting tab capture.
+    if (cmd.resource.kind === "tab-audio") {
+      const ready = await ensureSpeechModelReady();
+      if (ready !== "ready" || !isCurrent()) return;
     }
 
-    // The model loads while the media opens, unless finished subtitles of this
-    // page may make it unnecessary.
-    const loadModel = () =>
-      timed("model-load", () =>
-        engine.prepare({ language: sttLang, signal: attempt.signal }),
-      );
-    if (cmd.existingGeneratedRecords.every((it) => it.status === "partial")) {
+    // Preserve parallel model initialization when the speech model is ALREADY
+    // locally installed and the source is validated/direct, while never
+    // downloading a missing model before validating the audio source!
+    if (
+      cap.state === "ready" &&
+      cmd.existingGeneratedRecords.every((it) => it.status === "partial")
+    ) {
       earlySession = loadModel();
       earlySession.catch(() => undefined);
     }
 
-    // Fetch & decode authorized recorded media offline.
+    // Fetch, probe & validate authorized recorded media BEFORE downloading any
+    // missing speech model or running expensive inference.
     task.stage = "acquisition";
     task.status = { key: "audioStage_fetching" };
     showTasks();
@@ -655,6 +681,13 @@ async function executeGenerationInsideTask(
         : {}),
       timelineOffsetMs: cmd.resource.timelineOffsetMs ?? 0,
     };
+    const expectedPlayerDurationMs =
+      cmd.playerDurationMs !== undefined &&
+      cmd.playerDurationMs !== NO_END &&
+      Number.isFinite(cmd.playerDurationMs) &&
+      cmd.playerDurationMs > 0
+        ? cmd.playerDurationMs
+        : undefined;
 
     let fingerprint: string | null = null;
     let heardState: LiveAudioState = "waiting";
@@ -712,6 +745,9 @@ async function executeGenerationInsideTask(
         loadSegmentedVodWindowedSource(cmd.resource.url, kind, baseAudioMeta, {
           signal: controller.signal,
           authorizeUrl,
+          ...(expectedPlayerDurationMs !== undefined
+            ? { expectedPlayerDurationMs }
+            : {}),
           selection: {
             language: cmd.sourceLanguage,
             observedUrls: cmd.observedUrls ?? [],
@@ -728,7 +764,13 @@ async function executeGenerationInsideTask(
             controller.signal,
           ),
           baseAudioMeta,
-          { signal: controller.signal },
+          {
+            signal: controller.signal,
+            sourceLanguage: cmd.sourceLanguage,
+            ...(expectedPlayerDurationMs !== undefined
+              ? { expectedPlayerDurationMs }
+              : {}),
+          },
         ),
       );
       windowedSource = opened.source;
@@ -738,6 +780,10 @@ async function executeGenerationInsideTask(
         openRecordedMediaSource(cmd.resource.url, baseAudioMeta, {
           signal: controller.signal,
           authorizeUrl,
+          sourceLanguage: cmd.sourceLanguage,
+          ...(expectedPlayerDurationMs !== undefined
+            ? { expectedPlayerDurationMs }
+            : {}),
         }),
       );
       windowedSource = opened.source;
@@ -748,7 +794,6 @@ async function executeGenerationInsideTask(
       return;
     }
 
-    task.stage = "recognition";
     const route = windowedSource;
     diagnose("route", () => ({
       kind: cmd.resource.kind,
@@ -772,6 +817,7 @@ async function executeGenerationInsideTask(
       timelineOffsetMs: sourceMeta.timelineOffsetMs,
       modelRevision: WHISPER_BASE_Q8_REVISION,
       requestedLanguage: sttLang,
+      timingBasis: "media-time" as const,
     };
     const cachedMatch =
       findMatchingGeneratedCache(cmd.existingGeneratedRecords, {
@@ -781,12 +827,21 @@ async function executeGenerationInsideTask(
       findResumableGeneratedRecord(
         cmd.existingGeneratedRecords,
         cmd.resumeRecordId,
-        cacheQuery,
+        {
+          ...cacheQuery,
+          playerId: cmd.playerId,
+          ...(cmd.playerMediaKey ? { playerMediaKey: cmd.playerMediaKey } : {}),
+          ...(cmd.frameId !== undefined ? { frameId: cmd.frameId } : {}),
+          ...(cmd.documentId ? { documentId: cmd.documentId } : {}),
+          allowMediaKeyQualityChange:
+            cmd.resource.kind !== "page-blob" &&
+            cmd.resource.kind !== "tab-audio",
+        },
       );
 
     const generatedFilename = `${sourceMeta.name}.vtt`;
 
-    // Warm session cache hit: skip STT completely and translate only if requested.
+    // Warm session cache hit: skip STT AND skip speech model download completely!
     if (cachedMatch && cachedMatch.status !== "partial") {
       const baseTrack = cachedMatch.editedTrack ?? cachedMatch.recognizedTrack;
       const detectedLang =
@@ -858,6 +913,14 @@ async function executeGenerationInsideTask(
       );
       return;
     }
+
+    // Now that the audio source is verified valid and no complete cache hit
+    // exists, prepare/download the speech model if not already installed.
+    if (cmd.resource.kind !== "tab-audio") {
+      const ready = await ensureSpeechModelReady();
+      if (ready !== "ready" || !isCurrent()) return;
+    }
+    task.stage = "recognition";
 
     const finishedRanges = cachedMatch?.completedRanges ?? [];
     const resumePartial =
@@ -1132,6 +1195,14 @@ async function executeGenerationInsideTask(
             modelRevision: WHISPER_BASE_Q8_REVISION,
             requestedLanguage: sttLang,
             outputLanguage,
+            ...(cmd.playerId ? { playerId: cmd.playerId } : {}),
+            ...(cmd.playerMediaKey
+              ? { playerMediaKey: cmd.playerMediaKey }
+              : {}),
+            ...(cmd.frameId !== undefined ? { frameId: cmd.frameId } : {}),
+            ...(cmd.documentId ? { documentId: cmd.documentId } : {}),
+            documentRevision: cmd.tabRevision,
+            timingBasis: track.generated?.timingBasis ?? "media-time",
           }
         : undefined;
 

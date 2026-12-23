@@ -11,17 +11,93 @@ async function readTabEntries(tabId: number): Promise<SubtitleEntry[]> {
 export async function getTabSubtitles(tabId: number): Promise<SubtitleEntry[]> {
   return (await readTabEntries(tabId)).filter((entry) => !entry.excluded);
 }
+const SOURCE_KIND_PRIORITY: Readonly<
+  Record<NonNullable<SubtitleEntry["sourceKind"]>, number>
+> = {
+  "native-track": 4,
+  "track-element": 3,
+  "manifest-rendition": 2,
+  network: 1,
+  performance: 0,
+};
+
+function mergeSubtitleOwnership(
+  existing: SubtitleEntry,
+  incoming: SubtitleEntry,
+): SubtitleEntry | null {
+  const existingPrio = existing.sourceKind
+    ? SOURCE_KIND_PRIORITY[existing.sourceKind]
+    : -1;
+  const incomingPrio = incoming.sourceKind
+    ? SOURCE_KIND_PRIORITY[incoming.sourceKind]
+    : -1;
+  const next: SubtitleEntry = {
+    ...existing,
+    // Upgrade player/frame/document/manifest/language metadata when newly discovered.
+    ...(!existing.playerId && incoming.playerId
+      ? { playerId: incoming.playerId }
+      : existing.playerId && incoming.playerId && incomingPrio > existingPrio
+        ? { playerId: incoming.playerId }
+        : {}),
+    ...(incoming.playerMediaKey &&
+    (!existing.playerMediaKey || incomingPrio >= existingPrio)
+      ? { playerMediaKey: incoming.playerMediaKey }
+      : {}),
+    ...(existing.frameId === undefined && incoming.frameId !== undefined
+      ? { frameId: incoming.frameId }
+      : {}),
+    ...(!existing.documentId && incoming.documentId
+      ? { documentId: incoming.documentId }
+      : {}),
+    ...(incoming.documentRevision !== undefined &&
+    (existing.documentRevision === undefined || incomingPrio >= existingPrio)
+      ? { documentRevision: incoming.documentRevision }
+      : {}),
+    ...(!existing.manifestUrl && incoming.manifestUrl
+      ? { manifestUrl: incoming.manifestUrl }
+      : {}),
+    ...(!existing.language && incoming.language
+      ? { language: incoming.language }
+      : {}),
+    ...(incomingPrio > existingPrio && incoming.sourceKind
+      ? { sourceKind: incoming.sourceKind }
+      : {}),
+    ...(incoming.sourceKind === "track-element" &&
+    existing.sourceKind !== "track-element" &&
+    incoming.name
+      ? { name: incoming.name }
+      : {}),
+  };
+  const changed =
+    next.playerId !== existing.playerId ||
+    next.playerMediaKey !== existing.playerMediaKey ||
+    next.frameId !== existing.frameId ||
+    next.documentId !== existing.documentId ||
+    next.documentRevision !== existing.documentRevision ||
+    next.manifestUrl !== existing.manifestUrl ||
+    next.language !== existing.language ||
+    next.sourceKind !== existing.sourceKind ||
+    next.name !== existing.name;
+  return changed ? next : null;
+}
+
 export async function addSubtitle(
   tabId: number,
   entry: SubtitleEntry,
 ): Promise<boolean> {
   const pending = writeQueue.then(async () => {
     const list = await readTabEntries(tabId);
-    if (
-      list.length >= MAX_ENTRIES_PER_TAB ||
-      list.some((item) => item.url === entry.url)
-    )
-      return false;
+    const existingIndex = list.findIndex((item) => item.url === entry.url);
+    if (existingIndex >= 0) {
+      const existing = list[existingIndex];
+      if (!existing || existing.excluded) return false;
+      const merged = mergeSubtitleOwnership(existing, entry);
+      if (!merged) return false;
+      list[existingIndex] = merged;
+      await chrome.storage.session.set({ [key(tabId)]: list });
+      return true;
+    }
+    if (list.length >= MAX_ENTRIES_PER_TAB) return false;
     const session = await chrome.storage.session.get(null);
     const total = Object.entries(session)
       .filter(([storageKey]) => /^tab:\d+$/.test(storageKey))
@@ -67,16 +143,33 @@ export async function setSubtitleStatus(
   tabId: number,
   match: { readonly id?: string; readonly url?: string },
   status: SubtitleCandidateStatus,
+  validationReason?: string,
 ): Promise<boolean> {
   const pending = writeQueue.then(async () => {
     const list = await readTabEntries(tabId);
     const hit = (item: SubtitleEntry) =>
       (match.id !== undefined && item.id === match.id) ||
       (match.url !== undefined && item.url === match.url);
-    if (!list.some((item) => hit(item) && item.status !== status)) return false;
+    if (
+      !list.some(
+        (item) =>
+          hit(item) &&
+          (item.status !== status ||
+            (validationReason !== undefined &&
+              item.validationReason !== validationReason)),
+      )
+    ) {
+      return false;
+    }
     await chrome.storage.session.set({
       [key(tabId)]: list.map((item) =>
-        hit(item) ? { ...item, status } : item,
+        hit(item)
+          ? {
+              ...item,
+              status,
+              ...(validationReason !== undefined ? { validationReason } : {}),
+            }
+          : item,
       ),
     });
     return true;

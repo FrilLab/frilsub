@@ -27,6 +27,8 @@ export interface VideoPlayer {
 
 export interface DiscoveredTrackElement {
   readonly playerId: string;
+  readonly playerMediaKey?: string;
+  readonly frameId?: number;
   readonly src: string;
   readonly label: string;
   readonly srclang: string;
@@ -44,6 +46,8 @@ export interface DiscoveredNativeCue {
 export interface DiscoveredNativeSubtitleTrack {
   readonly id: string;
   readonly playerId: string;
+  readonly playerMediaKey?: string;
+  readonly frameId?: number;
   readonly documentId: string;
   readonly label: string;
   readonly language: string;
@@ -52,6 +56,7 @@ export interface DiscoveredNativeSubtitleTrack {
 
 export interface DiscoveredDirectVideoMedia {
   readonly playerId: string;
+  readonly frameId?: number;
   readonly url: string;
 }
 
@@ -64,6 +69,8 @@ export interface DiscoveredResource {
   /** Reported by newer Chrome versions, and only where the server allows it. */
   readonly contentType?: string;
   readonly frameId?: number;
+  /** Resource Timing initiatorType ("video", "audio", "track", "fetch", ...). */
+  readonly initiatorType?: string;
 }
 
 export interface DiscoveredPageMedia {
@@ -333,7 +340,11 @@ export function discoverPageMediaInDocument(
       style.visibility !== "hidden" &&
       Number.parseFloat(style.opacity || "1") > 0;
 
-    const rawSrc = (video.currentSrc || video.src || "").trim();
+    const sourceChildSrc =
+      Array.from(video.querySelectorAll<HTMLSourceElement>("source"))
+        .map((source) => (source.src || "").trim())
+        .find((value) => value.length > 0) ?? "";
+    const rawSrc = (video.currentSrc || video.src || sourceChildSrc).trim();
     let srcKind: VideoSourceKind = "none";
     let srcHash: string | undefined;
     let srcCanonicalPath: string | undefined;
@@ -409,6 +420,7 @@ export function discoverPageMediaInDocument(
       }
       trackElements.push({
         playerId: id,
+        ...(srcHash ? { playerMediaKey: srcHash } : {}),
         src,
         label: (trackEl.label || "").trim().slice(0, 80),
         srclang: (trackEl.srclang || "").trim().slice(0, 32),
@@ -435,11 +447,37 @@ export function discoverPageMediaInDocument(
         const extracted: DiscoveredNativeCue[] = [];
         let totalChars = 0;
         const limit = Math.min(cueList.length, 5_000);
+        // Strip cue formatting tags via multi-pass scanning (no single-pass
+        // HTML tag regex) so nested sequences cannot survive while plain `<`
+        // characters stay intact.
+        const stripCueTags = (input: string): string => {
+          let out = input;
+          for (let pass = 0; pass < 8; pass += 1) {
+            let next = "";
+            let changed = false;
+            let i = 0;
+            while (i < out.length) {
+              if (out[i] === "<") {
+                const close = out.indexOf(">", i + 1);
+                const nested = out.indexOf("<", i + 1);
+                if (close > i + 1 && (nested === -1 || close < nested)) {
+                  i = close + 1;
+                  changed = true;
+                  continue;
+                }
+              }
+              next += out[i];
+              i += 1;
+            }
+            out = next;
+            if (!changed) break;
+          }
+          return out;
+        };
         for (let cIdx = 0; cIdx < limit; cIdx += 1) {
           const cue = cueList[cIdx] as TextTrackCue & { text?: string };
           if (!cue || typeof cue.text !== "string") continue;
-          const clean = cue.text
-            .replace(/<[^>]+>/g, "")
+          const clean = stripCueTags(cue.text)
             .split("\n")
             .reduce<string[]>((acc, line) => {
               const hadMarker = /^[ \t]*>{2,}/.test(line);
@@ -465,6 +503,7 @@ export function discoverPageMediaInDocument(
           nativeTracks.push({
             id: `native:${id}:${tIdx}:${hashUrl(`${textTrack.label}|${textTrack.language}|${extracted.length}`)}`,
             playerId: id,
+            ...(srcHash ? { playerMediaKey: srcHash } : {}),
             documentId: registry.documentId,
             label: (
               textTrack.label ||
@@ -491,15 +530,34 @@ export function discoverPageMediaInDocument(
       "resource",
     ) as (PerformanceResourceTiming & { contentType?: string })[];
     const recent = entries.length - 300;
+    const EARLY_MEDIA_RE =
+      /\.(?:m3u8|mpd|mp4|m4v|m4a|mov|mkv|webm|weba|mp3|wav|ogg|oga|ogv|opus|flac|aac|vtt|srt|ttml|dfxp|ass|ssa|sbv|json3?|srv[123]|smi|sami)(?:[?#]|$)|(?:^|[/_.-])(?:timedtext|subtitles?|captions?|manifest|dash|hls)(?:$|[/_.-])/i;
     for (let i = Math.max(0, entries.length - 5_000); i < entries.length; i++) {
-      const { name, contentType } = entries[i] ?? {};
+      const entry = entries[i];
+      const name = entry?.name;
+      const contentType = entry?.contentType;
+      const initiatorType =
+        typeof entry?.initiatorType === "string"
+          ? entry.initiatorType.toLowerCase()
+          : "";
+      const isMediaInitiator =
+        initiatorType === "video" ||
+        initiatorType === "audio" ||
+        initiatorType === "track";
+      const isMediaContentType =
+        typeof contentType === "string" &&
+        /^(?:audio\/|video\/|text\/vtt|application\/(?:vnd\.apple\.mpegurl|x-mpegurl|dash\+xml|ttml\+xml|x-subrip))/i.test(
+          contentType,
+        );
       if (
         typeof name !== "string" ||
         name.length > 8192 ||
         !(name.startsWith("http://") || name.startsWith("https://")) ||
         seenUrls.has(name) ||
-        // A stream's manifest is requested once, long before its segments.
-        (i < recent && !/\.(?:m3u8|mpd)(?:[?#]|$)/i.test(name))
+        (i < recent &&
+          !isMediaInitiator &&
+          !isMediaContentType &&
+          !EARLY_MEDIA_RE.test(name))
       ) {
         continue;
       }
@@ -509,6 +567,7 @@ export function discoverPageMediaInDocument(
         ...(typeof contentType === "string" && contentType
           ? { contentType: contentType.slice(0, 120) }
           : {}),
+        ...(initiatorType ? { initiatorType: initiatorType.slice(0, 32) } : {}),
       });
     }
   } catch {
@@ -598,7 +657,16 @@ async function inspectFrames(tabId: number, origin: string) {
   const complete = await within(FRAMES_WAIT_MS);
   if (complete) return complete;
   const top = await inspect({ frameIds: [0] });
-  if (top[0]?.result?.players.length) return top;
+  const topPlayers = filterMeaningfulVideoPlayers(
+    top[0]?.result?.players ?? [],
+  );
+  if (
+    topPlayers.some(
+      (p) => p.duration !== null || p.isLive === true || p.srcKind !== "none",
+    )
+  ) {
+    return top;
+  }
   return (await within(FRAMES_WAIT_WITHOUT_PLAYER_MS)) ?? top;
 }
 
@@ -619,13 +687,13 @@ export async function findPageMedia(
     frameId: 0,
     frameOrigin: p.frameOrigin ?? origin,
   }));
-  const mergedTracks: DiscoveredTrackElement[] = [...topFrame.trackElements];
-  const mergedNative: DiscoveredNativeSubtitleTrack[] = [
-    ...topFrame.nativeTracks,
-  ];
-  const mergedDirect: DiscoveredDirectVideoMedia[] = [
-    ...topFrame.directVideoMedia,
-  ];
+  const mergedTracks: DiscoveredTrackElement[] = topFrame.trackElements.map(
+    (track) => ({ ...track, frameId: 0 }),
+  );
+  const mergedNative: DiscoveredNativeSubtitleTrack[] =
+    topFrame.nativeTracks.map((track) => ({ ...track, frameId: 0 }));
+  const mergedDirect: DiscoveredDirectVideoMedia[] =
+    topFrame.directVideoMedia.map((media) => ({ ...media, frameId: 0 }));
   const mergedResources: DiscoveredResource[] = topFrame.resources.map(
     (resource) => ({ ...resource, frameId: 0 }),
   );
@@ -642,9 +710,15 @@ export async function findPageMedia(
     for (const p of sub.players) {
       mergedPlayers.push({ ...p, frameId: fId, frameOrigin: subOrigin });
     }
-    mergedTracks.push(...sub.trackElements);
-    mergedNative.push(...sub.nativeTracks);
-    mergedDirect.push(...sub.directVideoMedia);
+    for (const track of sub.trackElements) {
+      mergedTracks.push({ ...track, frameId: fId });
+    }
+    for (const track of sub.nativeTracks) {
+      mergedNative.push({ ...track, frameId: fId });
+    }
+    for (const media of sub.directVideoMedia) {
+      mergedDirect.push({ ...media, frameId: fId });
+    }
     for (const resource of sub.resources) {
       if (!seenUrls.has(resource.url)) {
         seenUrls.add(resource.url);

@@ -24,6 +24,10 @@ export function sanitizeAudioEntry(entry: AudioEntry): AudioResourceSummary {
     detectedAt: entry.detectedAt,
     ...(entry.pageOrigin ? { pageOrigin: entry.pageOrigin } : {}),
     ...(entry.frameId !== undefined ? { frameId: entry.frameId } : {}),
+    ...(entry.documentRevision !== undefined
+      ? { documentRevision: entry.documentRevision }
+      : {}),
+    ...(entry.documentId ? { documentId: entry.documentId } : {}),
     ...(entry.unsupportedReason
       ? { unsupportedReason: entry.unsupportedReason }
       : {}),

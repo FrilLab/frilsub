@@ -150,6 +150,7 @@ const localizedError = (error: unknown) => {
       "subtitleUnavailable",
       "thumbnailExcluded",
       "audioUnavailable",
+      "audioDurationMismatch",
       "audioUnsupportedStream",
       "audioUnsupportedCodec",
       "audioTrackChoiceNeeded",

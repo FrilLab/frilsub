@@ -25,6 +25,7 @@ import {
 } from "../lib/audio/page-blob";
 import {
   type ManifestMatch,
+  type ManifestSubtitleRendition,
   matchManifestToDuration,
 } from "../lib/audio/segmented-vod";
 import {
@@ -40,6 +41,7 @@ import {
   TAB_AUDIO_PERMISSION,
   tabAudioId,
 } from "../lib/audio/tab-audio";
+import { isAudioResourceScopedToPlayer } from "../lib/audio/validation";
 import { NO_END } from "../lib/audio/windowed-decoder";
 import { setTabAppearance } from "../lib/badge";
 import {
@@ -98,6 +100,11 @@ import {
   createUntimedSubtitleTrack,
 } from "../lib/subtitles/serializer";
 import {
+  assessSubtitleOwnership,
+  validateNativeSubtitleTrack,
+  validateParsedSubtitleContent,
+} from "../lib/subtitles/validation";
+import {
   audioActionHistory,
   isAcquisitionFailure,
   isFailureStage,
@@ -106,7 +113,6 @@ import {
   panelHintForAudioAction,
   playerSourceKey,
   resolveAudioAction,
-  statusForParsedSubtitle,
 } from "../lib/video/audio-action";
 import {
   hasMedia,
@@ -453,6 +459,8 @@ async function computePanelHintAndCapability(
       sources: [],
     };
   }
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  const currentRevision = revisionFor(tabId);
   const [rawAudio, rawSubtitles, generatedTranscripts] = await Promise.all([
     getTabAudioResources(tabId),
     getTabSubtitles(tabId),
@@ -466,8 +474,18 @@ async function computePanelHintAndCapability(
   const selectedPlayer =
     meaningfulPlayers.find((p) => p.id === state.selectedPlayerId) ??
     selectPreferredVideoPlayer(meaningfulPlayers);
+  const scopedGenerated = filterGeneratedTranscriptsForPlayer(
+    generatedTranscripts,
+    selectedPlayer,
+    audioResources,
+    meaningfulPlayers.length,
+    { documentId: state.documentId, documentRevision: currentRevision },
+  );
   const capability = resolveTabMediaCapability({
     origin,
+    tabUrl: tab?.url ?? null,
+    documentId: state.documentId,
+    documentRevision: currentRevision,
     subtitles,
     generatedTranscripts,
     audioResources,
@@ -492,21 +510,27 @@ async function computePanelHintAndCapability(
     canResume:
       action.kind === "generate" &&
       state.selectedSourceKind === "generated" &&
-      generatedTranscripts.some(
+      scopedGenerated.some(
         ({ id, status }) =>
           id === state.selectedSourceId && status === "partial",
       ),
     canOpenPopup,
     waitsForVideo: waitingStart(tabId, "video") !== undefined,
     sources: [
-      ...filterSubtitlesForPlayer(subtitles, selectedPlayer)
+      ...filterSubtitlesForPlayer(subtitles, selectedPlayer, {
+        allPlayers: meaningfulPlayers,
+        playerCount: meaningfulPlayers.length,
+        tabUrl: tab?.url ?? null,
+        documentId: state.documentId,
+        documentRevision: currentRevision,
+      })
         .filter(mayBeCaptions)
         .map(({ id, name }) => ({
           kind: "subtitle" as const,
           id,
           label: name,
         })),
-      ...generatedTranscripts.map(({ id, filename, recognizedTrack }) => ({
+      ...scopedGenerated.map(({ id, filename, recognizedTrack }) => ({
         kind: "generated" as const,
         id,
         label: recognizedTrack.generated?.sourceAudioName ?? filename,
@@ -852,6 +876,8 @@ const capture = createCaptureListener((details): undefined => {
             contentType,
             detectedAt: Date.now(),
             pageOrigin: origin,
+            frameId: details.frameId,
+            documentRevision: observedRevision,
             sourceKind: "network",
           });
           if (added) {
@@ -873,6 +899,7 @@ const capture = createCaptureListener((details): undefined => {
       contentType,
       headerValue("content-length") || undefined,
       headerValue("content-range") || undefined,
+      { initiatorType: details.type },
     );
     if (!audioCandidate || !webOrigin(details.url)) return;
     const observedRevision = revisionFor(details.tabId);
@@ -899,6 +926,7 @@ const capture = createCaptureListener((details): undefined => {
         detectedAt: Date.now(),
         pageOrigin: origin,
         frameId: details.frameId,
+        documentRevision: observedRevision,
         ...(audioCandidate.unsupportedReason
           ? { unsupportedReason: audioCandidate.unsupportedReason }
           : {}),
@@ -1296,8 +1324,22 @@ async function startGenerationForTab(
     updatedAt: Date.now(),
   };
   const player = existing.players.find(({ id }) => id === job.playerId);
-  const existingGenerated = await getTabGeneratedTranscripts(tabId);
-  const resumed = existingGenerated.find(
+  const [existingGenerated, rawTabAudio] = await Promise.all([
+    getTabGeneratedTranscripts(tabId),
+    getTabAudioResources(tabId),
+  ]);
+  const sanitizedTabAudio = rawTabAudio
+    .filter((entry) => entry.pageOrigin === origin)
+    .map(sanitizeAudioEntry);
+  const meaningfulPlayers = filterMeaningfulVideoPlayers(existing.players);
+  const eligibleForResume = filterGeneratedTranscriptsForPlayer(
+    existingGenerated,
+    player,
+    sanitizedTabAudio,
+    meaningfulPlayers.length,
+    { documentId: existing.documentId, documentRevision: rev },
+  );
+  const resumed = eligibleForResume.find(
     ({ id, status, cacheIdentity }) =>
       existing.selectedSourceKind === "generated" &&
       id === existing.selectedSourceId &&
@@ -1348,6 +1390,8 @@ async function startGenerationForTab(
       tabRevision: rev,
       jobId,
       playerId: job.playerId,
+      ...(player?.srcHash ? { playerMediaKey: player.srcHash } : {}),
+      ...(existing.documentId ? { documentId: existing.documentId } : {}),
       frameId: player?.frameId ?? 0,
       mediaKey: player ? playerSourceKey(player) : "",
       ...(player?.isLive
@@ -1564,33 +1608,46 @@ async function registerDiscoveredMediaForTab(
     !hasSameVerifiedMediaIdentity(previousSelectedPlayer, nextSelectedPlayer);
   const sameElementNewMedia =
     existingPanel.selectedPlayerId === nextPlayerId &&
+    Boolean(previousSelectedPlayer?.srcHash) &&
+    Boolean(nextSelectedPlayer?.srcHash) &&
     previousSelectedPlayer?.srcHash !== nextSelectedPlayer?.srcHash;
-  if (automaticMediaChanged) await cancelRunnerJob(tabId);
+  const mediaReplaced =
+    automaticMediaChanged ||
+    (sameElementNewMedia && !isListening(existingPanel));
+  if (mediaReplaced) await cancelRunnerJob(tabId);
 
+  const currentRevision = revisionFor(tabId);
   const authOrigin = await authorizedOrigin(tabId);
   if (authOrigin && authOrigin === tabOrigin) {
     let addedAnySubtitle = false;
-    const registeredSubtitleUrls = new Set(
-      (await getTabSubtitles(tabId)).map((s) => s.url),
-    );
+    const existingSubtitles = await getTabSubtitles(tabId);
+    const registeredSubtitleUrls = new Set(existingSubtitles.map((s) => s.url));
+    const playerById = new Map(discovered.players.map((p) => [p.id, p]));
 
-    // 1. Register `<track>` subtitle elements associated with discovered videos.
+    // 1. Register or upgrade `<track>` subtitle elements associated with discovered videos.
     for (const trackEl of discovered.trackElements) {
       if (trackEl.kind === "chapters" || trackEl.kind === "metadata") {
         // The page says what this file is; a request seen for it is not captions.
         if (registeredSubtitleUrls.has(trackEl.src)) {
-          await setSubtitleStatus(tabId, { url: trackEl.src }, trackEl.kind);
+          await setSubtitleStatus(
+            tabId,
+            { url: trackEl.src },
+            trackEl.kind,
+            trackEl.kind,
+          );
         }
         continue;
       }
-      if (!webOrigin(trackEl.src) || registeredSubtitleUrls.has(trackEl.src)) {
-        continue;
-      }
+      if (!webOrigin(trackEl.src)) continue;
       if (!(await hasHostAccess(trackEl.src))) continue;
+      const ownerPlayer = playerById.get(trackEl.playerId);
+      const trackFrameId = trackEl.frameId ?? ownerPlayer?.frameId ?? 0;
+      const trackMediaKey = trackEl.playerMediaKey ?? ownerPlayer?.srcHash;
       const candidate = detectSubtitle(trackEl.src, "text/vtt") ?? {
         format: "vtt" as const,
         name: trackEl.label || "subtitles.vtt",
       };
+      // `addSubtitle` also upgrades ownership metadata on already-observed network URLs.
       const added = await addSubtitle(tabId, {
         id: crypto.randomUUID(),
         url: trackEl.src,
@@ -1602,7 +1659,10 @@ async function registerDiscoveredMediaForTab(
         detectedAt: Date.now(),
         pageOrigin: authOrigin,
         playerId: trackEl.playerId,
+        ...(trackMediaKey ? { playerMediaKey: trackMediaKey } : {}),
+        frameId: trackFrameId,
         documentId: discovered.documentId,
+        documentRevision: currentRevision,
         ...(trackEl.srclang ? { language: trackEl.srclang } : {}),
         sourceKind: "track-element",
       });
@@ -1613,9 +1673,16 @@ async function registerDiscoveredMediaForTab(
     }
 
     // 2. Recover already-loaded subtitle URLs from PerformanceResourceTiming.
-    for (const { url: resUrl } of discovered.resources) {
+    for (const {
+      url: resUrl,
+      contentType = "",
+      frameId,
+      initiatorType,
+    } of discovered.resources) {
       if (registeredSubtitleUrls.has(resUrl)) continue;
-      const candidate = detectSubtitle(resUrl, "");
+      const effectiveType =
+        contentType || (initiatorType === "track" ? "text/vtt" : "");
+      const candidate = detectSubtitle(resUrl, effectiveType);
       if (!candidate || !webOrigin(resUrl)) continue;
       if (!(await hasHostAccess(resUrl))) continue;
       const added = await addSubtitle(tabId, {
@@ -1623,10 +1690,12 @@ async function registerDiscoveredMediaForTab(
         url: resUrl,
         name: candidate.name,
         format: candidate.format,
-        contentType: "",
+        contentType: effectiveType,
         detectedAt: Date.now(),
         pageOrigin: authOrigin,
+        ...(frameId !== undefined ? { frameId } : {}),
         documentId: discovered.documentId,
+        documentRevision: currentRevision,
         sourceKind: "performance",
       });
       if (added) {
@@ -1635,48 +1704,72 @@ async function registerDiscoveredMediaForTab(
       }
     }
 
-    // 3. Register already-loaded native HTMLVideoElement textTracks cues
-    //    when no URL-backed track already represents them.
-    if (registeredSubtitleUrls.size === 0) {
-      for (const nt of discovered.nativeTracks) {
-        const syntheticUrl = `${authOrigin}/#frilsub-native-${nt.id}`;
-        if (registeredSubtitleUrls.has(syntheticUrl)) continue;
-        const built = createDerivedTimedTrack({
-          id: nt.id,
-          origin: "generated",
-          format: "vtt",
-          ...(nt.language ? { language: nt.language } : {}),
-          cues: nt.cues.map((c, idx) => ({
-            id: `native-cue-${idx}-${c.startMs}`,
-            sourceIndex: idx,
-            startMs: c.startMs,
-            endMs: c.endMs,
-            text: c.text,
-          })),
-        });
-        if (!built.ok) continue;
-        const nativeDetectedTrack = {
-          ...built.track,
-          origin: "detected" as const,
-        };
-        const added = await addSubtitle(tabId, {
-          id: nt.id,
-          url: syntheticUrl,
-          name: nt.label,
-          format: "vtt",
-          contentType: "text/vtt",
-          detectedAt: Date.now(),
-          pageOrigin: authOrigin,
-          playerId: nt.playerId,
-          documentId: nt.documentId,
-          ...(nt.language ? { language: nt.language } : {}),
-          sourceKind: "native-track",
-          nativeTrack: nativeDetectedTrack,
-        });
-        if (added) {
-          registeredSubtitleUrls.add(syntheticUrl);
-          addedAnySubtitle = true;
-        }
+    // 3. Register already-loaded native HTMLVideoElement textTracks cues.
+    //    Validate content before registering, and only skip a native track if
+    //    that same player already has a URL-backed `<track>` for the same language/label.
+    const latestTabSubtitles = await getTabSubtitles(tabId);
+    for (const nt of discovered.nativeTracks) {
+      const syntheticUrl = `${authOrigin}/#frilsub-native-${nt.id}`;
+      if (registeredSubtitleUrls.has(syntheticUrl)) continue;
+      const ownerPlayer = playerById.get(nt.playerId);
+      const ntLang = (nt.language || "").toLowerCase().split("-")[0] ?? "";
+      const duplicatedByTrackElement = latestTabSubtitles.some(
+        (sub) =>
+          sub.sourceKind === "track-element" &&
+          sub.playerId === nt.playerId &&
+          ((ntLang &&
+            (sub.language ?? "").toLowerCase().split("-")[0] === ntLang) ||
+            (nt.label &&
+              sub.name.toLowerCase().startsWith(nt.label.toLowerCase()))),
+      );
+      if (duplicatedByTrackElement) continue;
+      const built = createDerivedTimedTrack({
+        id: nt.id,
+        origin: "generated",
+        format: "vtt",
+        ...(nt.language ? { language: nt.language } : {}),
+        cues: nt.cues.map((c, idx) => ({
+          id: `native-cue-${idx}-${c.startMs}`,
+          sourceIndex: idx,
+          startMs: c.startMs,
+          endMs: c.endMs,
+          text: c.text,
+        })),
+      });
+      if (!built.ok) continue;
+      const nativeDetectedTrack = {
+        ...built.track,
+        origin: "detected" as const,
+      };
+      const nativeCheck = validateNativeSubtitleTrack(
+        nativeDetectedTrack,
+        ownerPlayer?.duration ? ownerPlayer.duration * 1000 : null,
+      );
+      if (!nativeCheck.valid) continue;
+      const ntFrameId = nt.frameId ?? ownerPlayer?.frameId ?? 0;
+      const ntMediaKey = nt.playerMediaKey ?? ownerPlayer?.srcHash;
+      const added = await addSubtitle(tabId, {
+        id: nt.id,
+        url: syntheticUrl,
+        name: nt.label,
+        format: "vtt",
+        contentType: "text/vtt",
+        detectedAt: Date.now(),
+        pageOrigin: authOrigin,
+        playerId: nt.playerId,
+        ...(ntMediaKey ? { playerMediaKey: ntMediaKey } : {}),
+        frameId: ntFrameId,
+        documentId: nt.documentId,
+        documentRevision: currentRevision,
+        ...(nt.language ? { language: nt.language } : {}),
+        sourceKind: "native-track",
+        nativeTrack: nativeDetectedTrack,
+        status: "valid",
+        validationReason: "ok",
+      });
+      if (added) {
+        registeredSubtitleUrls.add(syntheticUrl);
+        addedAnySubtitle = true;
       }
     }
 
@@ -1687,15 +1780,22 @@ async function registerDiscoveredMediaForTab(
         url: media.url,
         contentType: "",
         candidate: describeVideoElementMedia(media.url),
-        frameId: discovered.players.find(({ id }) => id === media.playerId)
-          ?.frameId,
+        frameId: media.frameId ?? playerById.get(media.playerId)?.frameId,
       })),
-      ...discovered.resources.map(({ url, contentType = "", frameId }) => ({
-        url,
-        contentType,
-        candidate: detectAudioResource(url, contentType),
-        frameId,
-      })),
+      ...discovered.resources.map(
+        ({ url, contentType = "", frameId, initiatorType }) => ({
+          url,
+          contentType,
+          candidate: detectAudioResource(
+            url,
+            contentType,
+            undefined,
+            undefined,
+            initiatorType ? { initiatorType } : {},
+          ),
+          frameId,
+        }),
+      ),
     ];
     for (const { url, contentType, candidate, frameId } of recoveredMedia) {
       if (!candidate || !(await hasHostAccess(url))) continue;
@@ -1706,6 +1806,8 @@ async function registerDiscoveredMediaForTab(
         contentType,
         detectedAt: Date.now(),
         pageOrigin: authOrigin,
+        documentId: discovered.documentId,
+        documentRevision: currentRevision,
         ...(frameId !== undefined ? { frameId } : {}),
       });
     }
@@ -1715,14 +1817,16 @@ async function registerDiscoveredMediaForTab(
     }
   }
 
+  const { unmatchedSource: _prevUnmatched, ...basePanelForReplacement } =
+    existingPanel;
   const updatedPanel: TabPanelState = {
-    ...existingPanel,
-    revision: revisionFor(tabId),
+    ...(mediaReplaced ? basePanelForReplacement : existingPanel),
+    revision: currentRevision,
     documentId: discovered.documentId,
     players,
     selectedPlayerId: nextPlayerId,
     selectedPlayerManual: preserveManualPlayer,
-    ...(automaticMediaChanged
+    ...(mediaReplaced
       ? {
           selectedSourceKind: null,
           selectedSourceId: null,
@@ -2036,6 +2140,48 @@ type SourceSearch =
  * read the file behind it if the page holds one, or else identify the one
  * stream of the player's own document whose length matches.
  */
+async function registerManifestSubtitleRenditions(
+  tabId: number,
+  authOrigin: string,
+  renditions: readonly ManifestSubtitleRendition[],
+  context: {
+    readonly playerId: string;
+    readonly playerMediaKey?: string;
+    readonly frameId: number;
+    readonly documentId: string;
+    readonly documentRevision: number;
+  },
+): Promise<string[]> {
+  const registeredIds: string[] = [];
+  for (const sub of renditions) {
+    if (!webOrigin(sub.url) || !(await hasHostAccess(sub.url))) continue;
+    const id = crypto.randomUUID();
+    const added = await addSubtitle(tabId, {
+      id,
+      url: sub.url,
+      name: sub.label
+        ? `${sub.label}${sub.language ? ` (${sub.language})` : ""}`
+        : sub.language || "subtitles.vtt",
+      format: sub.format,
+      contentType: sub.format === "vtt" ? "text/vtt" : "",
+      detectedAt: Date.now(),
+      pageOrigin: authOrigin,
+      playerId: context.playerId,
+      ...(context.playerMediaKey
+        ? { playerMediaKey: context.playerMediaKey }
+        : {}),
+      frameId: context.frameId,
+      documentId: context.documentId,
+      documentRevision: context.documentRevision,
+      manifestUrl: sub.manifestUrl,
+      ...(sub.language ? { language: sub.language } : {}),
+      sourceKind: "manifest-rendition",
+    });
+    if (added) registeredIds.push(id);
+  }
+  return registeredIds;
+}
+
 async function findSelectedPlayerSource(
   tabId: number,
   authOrigin: string,
@@ -2045,33 +2191,56 @@ async function findSelectedPlayerSource(
   const target = await serial(async () => {
     if (!isCurrent()) return null;
     const panel = await getOrCreatePanelState(tabId, authOrigin);
-    const player = panel.players.find((p) => p.id === panel.selectedPlayerId);
+    const meaningfulPlayers = filterMeaningfulVideoPlayers(panel.players);
+    const player =
+      meaningfulPlayers.find((p) => p.id === panel.selectedPlayerId) ??
+      selectPreferredVideoPlayer(meaningfulPlayers);
     if (
       !player ||
       player.srcKind === "direct" ||
       (!player.duration && !player.isLive) ||
-      player.drmProtected ||
-      (await getTabGeneratedTranscripts(tabId)).some(
+      player.drmProtected
+    ) {
+      return null;
+    }
+    const entries = (await getTabAudioResources(tabId)).filter(
+      (entry) => entry.pageOrigin === authOrigin,
+    );
+    const sanitizedEntries = entries.map(sanitizeAudioEntry);
+    const eligibleGenerated = filterGeneratedTranscriptsForPlayer(
+      await getTabGeneratedTranscripts(tabId),
+      player,
+      sanitizedEntries,
+      meaningfulPlayers.length,
+      { documentId: panel.documentId, documentRevision: revision },
+    );
+    // Only skip discovery when a COMPLETED transcript actually belongs to THIS
+    // selected player (never let another video's transcript block discovery!).
+    if (
+      eligibleGenerated.some(
         (record) => record.status !== "partial" && !isBroadcastRecord(record),
       )
     ) {
       return null;
     }
-    const frameId = player.frameId ?? 0;
-    const entries = (await getTabAudioResources(tabId)).filter(
-      (entry) => entry.pageOrigin === authOrigin,
-    );
+    const scopeCheck = {
+      documentId: panel.documentId,
+      documentRevision: revision,
+    };
     return {
       player,
+      documentId: panel.documentId,
       language: panel.sourceLanguage,
       knownFile: entries.find(
         (entry) =>
-          entry.kind === "page-blob" && entry.urlHash === player.srcHash,
+          entry.kind === "page-blob" &&
+          entry.urlHash === player.srcHash &&
+          isAudioResourceScopedToPlayer(entry, player, scopeCheck).ok,
       ),
       manifests: entries.filter(
         (entry) =>
-          (entry.frameId ?? frameId) === frameId &&
-          (entry.kind === "hls-manifest" || entry.kind === "dash-manifest"),
+          (entry.kind === "hls-manifest" || entry.kind === "dash-manifest") &&
+          isAudioResourceScopedToPlayer(entry, player, scopeCheck).ok,
       ),
     };
   });
@@ -2088,14 +2257,19 @@ async function findSelectedPlayerSource(
     );
     const entry = part && createPageBlobEntry(player, authOrigin, part.size);
     if (entry) {
+      const scopedEntry: AudioEntry = {
+        ...entry,
+        documentId: target.documentId,
+        documentRevision: revision,
+      };
       const added = await serial(
-        async () => isCurrent() && (await addAudioResource(tabId, entry)),
+        async () => isCurrent() && (await addAudioResource(tabId, scopedEntry)),
       );
-      if (added) return { kind: "match", id: entry.id };
+      if (added) return { kind: "match", id: scopedEntry.id };
     }
   }
   if (manifests.length === 0) return { kind: "none" };
-  return matchManifestToDuration(
+  const match = await matchManifestToDuration(
     manifests,
     player.isLive ? null : (player.duration ?? 0) * 1000,
     {
@@ -2106,6 +2280,24 @@ async function findSelectedPlayerSource(
       },
     },
   );
+  if (match.kind === "match" && match.subtitles?.length && isCurrent()) {
+    await serial(async () => {
+      if (!isCurrent()) return;
+      await registerManifestSubtitleRenditions(
+        tabId,
+        authOrigin,
+        match.subtitles ?? [],
+        {
+          playerId: player.id,
+          ...(player.srcHash ? { playerMediaKey: player.srcHash } : {}),
+          frameId: player.frameId ?? 0,
+          documentId: target.documentId,
+          documentRevision: revision,
+        },
+      );
+    });
+  }
+  return match;
 }
 
 /**
@@ -2168,6 +2360,8 @@ async function runPrimaryActionForTab(
       };
     }
 
+    const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+    const tabUrl = tab?.url ?? null;
     const latestState = await getOrCreatePanelState(tabId, authOrigin);
     const rawSubtitles = await getTabSubtitles(tabId);
     const tabSubtitles = rawSubtitles.filter(
@@ -2178,12 +2372,54 @@ async function runPrimaryActionForTab(
       meaningfulPlayers.find((p) => p.id === latestState.selectedPlayerId) ??
       selectPreferredVideoPlayer(meaningfulPlayers);
     const expectedPlayerId = selectedPlayer?.id ?? latestState.selectedPlayerId;
+    const playerDurationMs =
+      selectedPlayer?.duration !== null &&
+      selectedPlayer?.duration !== undefined &&
+      Number.isFinite(selectedPlayer.duration) &&
+      selectedPlayer.duration > 0
+        ? selectedPlayer.duration * 1000
+        : null;
+    const otherPlayerTrackUrls = new Set(
+      tabSubtitles
+        .filter(
+          (entry) =>
+            entry.playerId &&
+            selectedPlayer &&
+            entry.playerId !== selectedPlayer.id,
+        )
+        .map((entry) => entry.url),
+    );
+    const ownershipCtx = {
+      selectedPlayer,
+      allPlayers: meaningfulPlayers,
+      tabUrl,
+      documentId: latestState.documentId,
+      documentRevision: requestRevision,
+      otherPlayerTrackUrls,
+    };
 
-    // Strictly exclude subtitles explicitly associated with a DIFFERENT video player.
+    // Only auto-select subtitles with verified ownership evidence for the
+    // selected player. Unrelated or unowned files stay in the list for manual
+    // inspection/download but are never auto-selected.
     const eligibleSubtitles = filterSubtitlesForPlayer(
       tabSubtitles,
       selectedPlayer,
+      {
+        ...ownershipCtx,
+        playerCount: meaningfulPlayers.length,
+        requireOwnership: true,
+      },
     );
+
+    const ownershipRank = (
+      entry: (typeof eligibleSubtitles)[number],
+    ): number => {
+      const ev = assessSubtitleOwnership(entry, ownershipCtx).evidence;
+      if (ev === "explicit_native" || ev === "explicit_track_element") return 3;
+      if (ev === "manifest_rendition") return 2;
+      if (ev === "corroborated_media") return 1;
+      return 0;
+    };
 
     const uiLang = (
       typeof chrome !== "undefined" &&
@@ -2194,11 +2430,8 @@ async function runPrimaryActionForTab(
       .toLowerCase()
       .split("-")[0];
     const sorted = [...eligibleSubtitles].sort((a, b) => {
-      const aPlayer =
-        selectedPlayer && a.playerId === selectedPlayer.id ? 1 : 0;
-      const bPlayer =
-        selectedPlayer && b.playerId === selectedPlayer.id ? 1 : 0;
-      if (aPlayer !== bPlayer) return bPlayer - aPlayer;
+      const rankDiff = ownershipRank(b) - ownershipRank(a);
+      if (rankDiff !== 0) return rankDiff;
       const aLang = (a.language ?? "").toLowerCase().split("-")[0];
       const bLang = (b.language ?? "").toLowerCase().split("-")[0];
       const aMatch = aLang && aLang === uiLang ? 1 : 0;
@@ -2208,12 +2441,20 @@ async function runPrimaryActionForTab(
     });
 
     if (options.preferAudio) {
-      return { done: false as const, expectedPlayerId, urlCandidates: [] };
+      return {
+        done: false as const,
+        expectedPlayerId,
+        playerDurationMs,
+        urlCandidates: [],
+      };
     }
 
-    // If an eligible already-loaded native TextTrack exists, select and translate immediately.
+    // If a validated eligible native TextTrack exists, select and translate immediately.
     const nativeCandidate = sorted.find(
-      (c) => c.sourceKind === "native-track" && c.nativeTrack,
+      (c) =>
+        c.sourceKind === "native-track" &&
+        c.nativeTrack &&
+        validateNativeSubtitleTrack(c.nativeTrack, playerDurationMs).valid,
     );
     if (nativeCandidate?.nativeTrack) {
       const recognizedTrack = nativeCandidate.nativeTrack;
@@ -2270,191 +2511,268 @@ async function runPrimaryActionForTab(
     return {
       done: false as const,
       expectedPlayerId,
+      playerDurationMs,
       urlCandidates,
     };
   });
 
   if (plan.done) return plan.reply;
-  const { expectedPlayerId, urlCandidates } = plan;
+  const { expectedPlayerId, playerDurationMs, urlCandidates } = plan;
 
-  // Fetch URL-backed subtitle candidates OUTSIDE the global serial queue with
-  // tracked AbortControllers so invalidate() can cancel them and other tabs /
-  // cancellations are never blocked behind slow or failing fetches.
-  for (const candidate of urlCandidates) {
-    const controller = new AbortController();
-    let registered = false;
-    try {
-      const authorized = await serial(async () => {
-        if (
-          requestRevision !== revisionFor(tabId) ||
-          (await authorizedOrigin(tabId)) !== authOrigin
-        ) {
-          return "stale" as const;
-        }
-        const currentPanel = await getTabPanelState(tabId);
-        if (
-          expectedPlayerId !== null &&
-          currentPanel?.selectedPlayerId !== null &&
-          currentPanel?.selectedPlayerId !== expectedPlayerId
-        ) {
-          return "stale" as const;
-        }
-        const item = await findSubtitle(tabId, candidate.id);
-        if (
-          !item ||
-          item.pageOrigin !== authOrigin ||
-          !webOrigin(item.url) ||
-          !(await hasHostAccess(item.url))
-        ) {
-          return "skip" as const;
-        }
-        if (requests.size >= MAX_IN_FLIGHT) {
-          return "busy" as const;
-        }
-        requests.set(controller, tabId);
-        registered = true;
-        return "ok" as const;
-      });
+  // Fetch & validate URL-backed subtitle candidates OUTSIDE the global serial
+  // queue with tracked AbortControllers.
+  const tryUrlCandidates = async (
+    candidates: typeof urlCandidates,
+  ): Promise<
+    | { readonly status: "done"; readonly reply: Record<string, unknown> }
+    | { readonly status: "stale"; readonly reply: Record<string, unknown> }
+    | { readonly status: "none" }
+  > => {
+    for (const candidate of candidates) {
+      const controller = new AbortController();
+      let registered = false;
+      try {
+        const authorized = await serial(async () => {
+          if (
+            requestRevision !== revisionFor(tabId) ||
+            (await authorizedOrigin(tabId)) !== authOrigin
+          ) {
+            return "stale" as const;
+          }
+          const currentPanel = await getTabPanelState(tabId);
+          if (
+            expectedPlayerId !== null &&
+            currentPanel?.selectedPlayerId !== null &&
+            currentPanel?.selectedPlayerId !== expectedPlayerId
+          ) {
+            return "stale" as const;
+          }
+          const item = await findSubtitle(tabId, candidate.id);
+          if (
+            !item ||
+            item.pageOrigin !== authOrigin ||
+            !webOrigin(item.url) ||
+            !(await hasHostAccess(item.url))
+          ) {
+            return "skip" as const;
+          }
+          if (requests.size >= MAX_IN_FLIGHT) {
+            return "busy" as const;
+          }
+          requests.set(controller, tabId);
+          registered = true;
+          return "ok" as const;
+        });
 
-      if (authorized === "stale") {
-        return {
-          ok: false,
-          error: i18nMessage(
-            "subtitleUnavailable",
-            "This subtitle is no longer available.",
-          ),
-        };
-      }
-      if (authorized === "busy") {
-        return {
-          ok: false,
-          error: i18nMessage("requestFailed", "Could not fetch this subtitle."),
-        };
-      }
-      if (authorized === "skip") continue;
+        if (authorized === "stale") {
+          return {
+            status: "stale",
+            reply: {
+              ok: false,
+              error: i18nMessage(
+                "subtitleUnavailable",
+                "This subtitle is no longer available.",
+              ),
+            },
+          };
+        }
+        if (authorized === "busy") {
+          return {
+            status: "done",
+            reply: {
+              ok: false,
+              error: i18nMessage(
+                "requestFailed",
+                "Could not fetch this subtitle.",
+              ),
+            },
+          };
+        }
+        if (authorized === "skip") continue;
 
-      const fetched = await fetchSubtitle(
-        candidate.url,
-        candidate.name,
-        candidate.format,
-        controller.signal,
-      );
-      const analysis = parseSubtitleTrack(fetched.text, candidate.format, {
-        trackId: candidate.id,
-        filename: fetched.filename,
-        contentType: fetched.contentType,
-        ...(candidate.language ? { language: candidate.language } : {}),
-      });
+        const fetched = await fetchSubtitle(
+          candidate.url,
+          candidate.name,
+          candidate.format,
+          controller.signal,
+        );
+        const analysis = parseSubtitleTrack(fetched.text, candidate.format, {
+          trackId: candidate.id,
+          filename: fetched.filename,
+          contentType: fetched.contentType,
+          ...(candidate.language ? { language: candidate.language } : {}),
+        });
+        const validation = validateParsedSubtitleContent(analysis, {
+          rawText: fetched.text,
+          playerDurationMs,
+        });
 
-      const applied = await serial(async () => {
+        const applied = await serial(async () => {
+          if (
+            controller.signal.aborted ||
+            requestRevision !== revisionFor(tabId) ||
+            (await authorizedOrigin(tabId)) !== authOrigin ||
+            !(await hasHostAccess(candidate.url)) ||
+            !(await findSubtitle(tabId, candidate.id))
+          ) {
+            return { status: "stale" as const };
+          }
+          const latestState = await getOrCreatePanelState(tabId, authOrigin);
+          if (
+            expectedPlayerId !== null &&
+            latestState.selectedPlayerId !== null &&
+            latestState.selectedPlayerId !== expectedPlayerId
+          ) {
+            return { status: "stale" as const };
+          }
+          if (validation.status === "thumbnail") {
+            await excludeSubtitle(tabId, candidate.id);
+            await stateFor(tabId);
+            return { status: "continue" as const };
+          }
+          await setSubtitleStatus(
+            tabId,
+            { id: candidate.id },
+            validation.status,
+            validation.reason,
+          );
+          if (
+            analysis.kind === "unreadable" ||
+            analysis.kind === "thumbnail" ||
+            !validation.valid
+          ) {
+            diagnose("subtitle-rejected", () => ({
+              sourceKind: candidate.sourceKind,
+              reason: validation.reason,
+              status: validation.status,
+            }));
+            return { status: "continue" as const };
+          }
+
+          const recognizedTrack = analysis.track;
+          const detectedLang =
+            (recognizedTrack.language
+              ? normalizeTranslationLanguageTag(recognizedTrack.language)
+              : null) ??
+            (candidate.language
+              ? normalizeTranslationLanguageTag(candidate.language)
+              : null) ??
+            "";
+          const effectiveSrc = resolveSourceLanguage({
+            explicitSourceLanguage: latestState.sourceLanguage,
+            trackLanguage: recognizedTrack.language,
+            detectedSourceLanguage: detectedLang,
+          });
+          const prefs = await getTranslationPreferences();
+          const resolvedTarget = resolveDefaultTargetLanguage({
+            explicitTargetLanguage: latestState.targetLanguageManual
+              ? latestState.targetLanguage
+              : null,
+            resolvedSourceLanguage: effectiveSrc,
+            preferencesBySource: prefs.bySource,
+            globalPreferredTarget: prefs.globalTarget,
+          });
+          await persistAndPushPanelState(tabId, {
+            ...latestState,
+            revision: revisionFor(tabId),
+            selectedSourceKind: "detected",
+            selectedSourceId: candidate.id,
+            selectedFilename: fetched.filename,
+            recognizedOriginalTrack: recognizedTrack,
+            editedOriginalTrack: null,
+            originalTrack: recognizedTrack,
+            translatedTrack: null,
+            translationRouteKind: null,
+            translationFailedIds: [],
+            detectedSourceLanguage: detectedLang,
+            targetLanguage: resolvedTarget,
+          });
+          return {
+            status: "done" as const,
+            reply: await translateFoundSubtitles(tabId, options),
+          };
+        });
+
+        if (applied.status === "stale") {
+          return {
+            status: "stale",
+            reply: {
+              ok: false,
+              error: i18nMessage(
+                "subtitleUnavailable",
+                "This subtitle is no longer available.",
+              ),
+            },
+          };
+        }
+        if (applied.status === "done") {
+          return { status: "done", reply: applied.reply };
+        }
+      } catch {
         if (
           controller.signal.aborted ||
-          requestRevision !== revisionFor(tabId) ||
-          (await authorizedOrigin(tabId)) !== authOrigin ||
-          !(await hasHostAccess(candidate.url)) ||
-          !(await findSubtitle(tabId, candidate.id))
+          requestRevision !== revisionFor(tabId)
         ) {
-          return { status: "stale" as const };
+          return {
+            status: "stale",
+            reply: {
+              ok: false,
+              error: i18nMessage(
+                "subtitleUnavailable",
+                "This subtitle is no longer available.",
+              ),
+            },
+          };
         }
-        const latestState = await getOrCreatePanelState(tabId, authOrigin);
-        if (
-          expectedPlayerId !== null &&
-          latestState.selectedPlayerId !== null &&
-          latestState.selectedPlayerId !== expectedPlayerId
-        ) {
-          return { status: "stale" as const };
-        }
-        if (analysis.kind === "thumbnail") {
-          await excludeSubtitle(tabId, candidate.id);
-          await stateFor(tabId);
-          return { status: "continue" as const };
-        }
-        const found = statusForParsedSubtitle(analysis);
+        // An unreachable file is not captions; go on to the next source.
         await setSubtitleStatus(
           tabId,
           { id: candidate.id },
-          found === "thumbnail" ? "empty" : found,
+          "inaccessible",
+          "inaccessible",
         );
-        if (analysis.kind === "unreadable" || found !== "valid") {
-          return { status: "continue" as const };
-        }
-
-        const recognizedTrack = analysis.track;
-        const detectedLang =
-          (recognizedTrack.language
-            ? normalizeTranslationLanguageTag(recognizedTrack.language)
-            : null) ??
-          (candidate.language
-            ? normalizeTranslationLanguageTag(candidate.language)
-            : null) ??
-          "";
-        const effectiveSrc = resolveSourceLanguage({
-          explicitSourceLanguage: latestState.sourceLanguage,
-          trackLanguage: recognizedTrack.language,
-          detectedSourceLanguage: detectedLang,
-        });
-        const prefs = await getTranslationPreferences();
-        const resolvedTarget = resolveDefaultTargetLanguage({
-          explicitTargetLanguage: latestState.targetLanguageManual
-            ? latestState.targetLanguage
-            : null,
-          resolvedSourceLanguage: effectiveSrc,
-          preferencesBySource: prefs.bySource,
-          globalPreferredTarget: prefs.globalTarget,
-        });
-        await persistAndPushPanelState(tabId, {
-          ...latestState,
-          revision: revisionFor(tabId),
-          selectedSourceKind: "detected",
-          selectedSourceId: candidate.id,
-          selectedFilename: fetched.filename,
-          recognizedOriginalTrack: recognizedTrack,
-          editedOriginalTrack: null,
-          originalTrack: recognizedTrack,
-          translatedTrack: null,
-          translationRouteKind: null,
-          translationFailedIds: [],
-          detectedSourceLanguage: detectedLang,
-          targetLanguage: resolvedTarget,
-        });
-        return {
-          status: "done" as const,
-          reply: await translateFoundSubtitles(tabId, options),
-        };
-      });
-
-      if (applied.status === "stale") {
-        return {
-          ok: false,
-          error: i18nMessage(
-            "subtitleUnavailable",
-            "This subtitle is no longer available.",
-          ),
-        };
+      } finally {
+        if (registered) requests.delete(controller);
       }
-      if (applied.status === "done") return applied.reply;
-    } catch {
-      if (controller.signal.aborted || requestRevision !== revisionFor(tabId)) {
-        return {
-          ok: false,
-          error: i18nMessage(
-            "subtitleUnavailable",
-            "This subtitle is no longer available.",
-          ),
-        };
-      }
-      // An unreachable file is not captions; go on to the next source.
-      await setSubtitleStatus(tabId, { id: candidate.id }, "inaccessible");
-    } finally {
-      if (registered) requests.delete(controller);
     }
-  }
+    return { status: "none" };
+  };
+
+  const firstPass = await tryUrlCandidates(urlCandidates);
+  if (firstPass.status !== "none") return firstPass.reply;
 
   const search = await findSelectedPlayerSource(
     tabId,
     authOrigin,
     requestRevision,
   );
+
+  // If manifest matching discovered verified subtitle renditions on the
+  // matched manifest (and user did not request audio-only regeneration), try
+  // those captions BEFORE running STT.
+  if (
+    !options.preferAudio &&
+    search.kind === "match" &&
+    search.subtitles &&
+    search.subtitles.length > 0 &&
+    search.manifestUrl
+  ) {
+    const manifestCandidates = await serial(async () => {
+      if (requestRevision !== revisionFor(tabId)) return [];
+      const subs = await getTabSubtitles(tabId);
+      return subs.filter(
+        (entry) =>
+          entry.pageOrigin === authOrigin &&
+          entry.sourceKind === "manifest-rendition" &&
+          entry.manifestUrl === search.manifestUrl &&
+          mayBeCaptions(entry),
+      );
+    });
+    if (manifestCandidates.length > 0) {
+      const manifestPass = await tryUrlCandidates(manifestCandidates);
+      if (manifestPass.status !== "none") return manifestPass.reply;
+    }
+  }
 
   // Final phase inside serial: reuse player-scoped generated transcript or fall
   // back automatically to accessible audio generation for the selected video.
@@ -2508,9 +2826,15 @@ async function runPrimaryActionForTab(
       selectedPlayer,
       audioResources,
       meaningfulPlayers.length,
+      {
+        documentId: latestState.documentId,
+        documentRevision: requestRevision,
+      },
     );
     const capability = resolveTabMediaCapability({
       origin: authOrigin,
+      documentId: latestState.documentId,
+      documentRevision: requestRevision,
       subtitles,
       generatedTranscripts: generatedRecords,
       audioResources,
@@ -4604,7 +4928,10 @@ async function handle(
       filename: content.filename,
       contentType: content.contentType,
     });
-    const status = statusForParsedSubtitle(analysis);
+    const validation = validateParsedSubtitleContent(analysis, {
+      rawText: content.text,
+    });
+    const status = validation.status;
     return await serial(async () => {
       if (
         controller.signal.aborted ||
@@ -4614,22 +4941,27 @@ async function handle(
         !(await findSubtitle(message.tabId, message.id))
       )
         throw new Error("subtitleUnavailable");
-      if (analysis.kind === "thumbnail") {
+      if (analysis.kind === "thumbnail" || status === "thumbnail") {
         await excludeSubtitle(message.tabId, entry.id);
         await stateFor(message.tabId);
         return { ok: false, error: "thumbnailExcluded" };
       }
-      if (status !== "thumbnail") {
-        await setSubtitleStatus(message.tabId, { id: entry.id }, status);
-      }
+      await setSubtitleStatus(
+        message.tabId,
+        { id: entry.id },
+        status,
+        validation.reason,
+      );
       return {
         ok: true,
         content: {
           base64: content.base64,
           contentType: content.contentType,
           filename: content.filename,
-          extractedText: analysis.text,
-          ...("track" in analysis ? { track: analysis.track } : {}),
+          extractedText: validation.valid ? analysis.text : null,
+          ...(validation.valid && "track" in analysis
+            ? { track: analysis.track }
+            : {}),
         },
       };
     });

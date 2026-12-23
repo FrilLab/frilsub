@@ -1,27 +1,23 @@
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "wxt";
 
+const WASM_CDN_FALLBACK_RE =
+  /const wasmPathPrefix = `https:\/\/[^`]+\/onnxruntime-web@\$\{[^}]+\}\/dist\/`;[\s\S]*?ONNX_ENV\.wasm\.wasmPaths = \{[\s\S]*?\};/;
+
 function stripRemoteOnnxCdnPlugin() {
   return {
     name: "frilsub-strip-remote-onnx-cdn",
     enforce: "pre" as const,
     transform(code: string, id: string) {
-      // Remove Transformers.js's unused jsDelivr CDN wasmPaths fallback so
+      // Remove Transformers.js's unused remote CDN wasmPaths fallback so
       // ONNX Runtime Web exclusively uses the Vite-bundled local WASM asset
       // and zero CDN URLs exist anywhere in the built extension or ZIP.
-      if (
-        id.includes("@huggingface/transformers") &&
-        code.includes("cdn.jsdelivr.net")
-      ) {
-        return {
-          code: code.replace(
-            /const wasmPathPrefix = `https:\/\/cdn\.jsdelivr\.net\/npm\/onnxruntime-web@\$\{[^}]+\}\/dist\/`;[\s\S]*?ONNX_ENV\.wasm\.wasmPaths = \{[\s\S]*?\};/,
-            "// Remote jsDelivr wasmPaths disabled by FrilSub MV3 local-only build.",
-          ),
-          map: null,
-        };
-      }
-      return null;
+      if (!id.includes("@huggingface/transformers")) return null;
+      const stripped = code.replace(
+        WASM_CDN_FALLBACK_RE,
+        "// Remote wasmPaths fallback disabled by FrilSub MV3 local-only build.",
+      );
+      return stripped === code ? null : { code: stripped, map: null };
     },
   };
 }

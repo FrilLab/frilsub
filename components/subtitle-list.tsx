@@ -10,6 +10,8 @@ const STATUS_LABEL_KEYS: Readonly<
   metadata: "subtitleStatus_metadata",
   empty: "subtitleStatus_empty",
   inaccessible: "subtitleStatus_inaccessible",
+  invalid: "subtitleStatus_metadata",
+  unrelated: "subtitleStatus_unrelated",
 };
 
 export function SubtitleList({

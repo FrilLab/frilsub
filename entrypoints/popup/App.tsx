@@ -1,8 +1,16 @@
-import { Captions, Check, CircleAlert, Download, X } from "lucide-react";
+import {
+  Check,
+  CircleAlert,
+  Download,
+  RotateCw,
+  Settings,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
 import { CueEditor } from "../../components/cue-editor";
 import { JobProgress } from "../../components/job-progress";
+import { SettingsView } from "../../components/settings-view";
 import { StartAction } from "../../components/start-action";
 import { SubtitleList } from "../../components/subtitle-list";
 import { SubtitlePreview } from "../../components/subtitle-preview";
@@ -15,11 +23,12 @@ import { checkLanguageDetectorCapability } from "../../lib/ai/capability";
 import {
   areSameTranslationLanguage,
   DEFAULT_TARGET_LANGUAGE,
-  getSessionTargetLanguage,
   getTranslationPreferences,
   normalizeTranslationLanguageTag,
   resolveDefaultTargetLanguage,
   saveSourceTargetPreference,
+  saveUserPreferences,
+  type TranslationLanguagePreferences,
 } from "../../lib/ai/languages";
 import { detectSubtitleLanguage } from "../../lib/ai/subtitle-language";
 import { translateSubtitleTrack } from "../../lib/ai/translation-job";
@@ -88,7 +97,6 @@ import {
   isGeneratedSubtitleTrack,
   openOrUpdateFloatingPanel,
   type PanelEmptyHintKind,
-  stopVideoOverlay,
 } from "../../lib/video/overlay";
 import {
   buildFloatingPanelPayload,
@@ -109,6 +117,7 @@ import {
   selectPreferredVideoPlayer,
   type VideoPlayer,
 } from "../../lib/video/players";
+import { evaluateReloadRecoveryEligibility } from "../../lib/video/reload-recovery";
 import type { AudioResourceSummary } from "../../types/audio";
 import type {
   PopupStreamIdRequest,
@@ -133,6 +142,8 @@ type DetectionState = {
   panelState?: TabPanelState | null;
   /** An earlier click waits for the tab's sound, which only a popup can get. */
   continuesListening?: boolean;
+  /** Number of bounded recovery reloads already performed for this activation. */
+  reloadRecoveryAttempts?: number;
 };
 
 const message = (key: string, substitution?: string) =>
@@ -263,10 +274,19 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [permissionPending, setPermissionPending] = useState(false);
-  const [panelPending, setPanelPending] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [reloadPending, setReloadPending] = useState(false);
   const [preferredTarget, setPreferredTarget] = useState<string>(
     DEFAULT_TARGET_LANGUAGE,
   );
+  const [userPrefs, setUserPrefs] = useState<TranslationLanguagePreferences>({
+    globalTarget: DEFAULT_TARGET_LANGUAGE,
+    bySource: {},
+    fixedTarget: null,
+    autoDetectSource: true,
+    defaultSourceLanguage: "",
+    autoReloadRecovery: false,
+  });
   // Explicit user selection only for ambiguous media — never auto-selected.
   const [selectedMediaId, setSelectedMediaId] = useState<string>("");
   const [consentBusy, setConsentBusy] = useState(false);
@@ -316,6 +336,7 @@ export default function App() {
   const continueListeningRef = useRef<
     (asAllowedBefore?: boolean) => Promise<void>
   >(async () => {});
+  const autoReloadTriggeredRevRef = useRef<number>(-1);
   const lastToastedErrorJobRef = useRef<string | null>(null);
 
   const active = !!(state?.enabled && state.allowed && state.granted);
@@ -518,12 +539,14 @@ export default function App() {
     }
   }, [activeJob]);
 
-  // Load remembered target language preference & independent session memo
+  // Load user preferences & independent session memo
   useEffect(() => {
     let mounted = true;
-    void getSessionTargetLanguage()
-      .then((savedTarget) => {
-        if (mounted) setPreferredTarget(savedTarget);
+    void getTranslationPreferences()
+      .then((prefs) => {
+        if (!mounted) return;
+        setUserPrefs(prefs);
+        setPreferredTarget(prefs.fixedTarget || prefs.globalTarget);
       })
       .catch(() => undefined);
     void getSessionMemo()
@@ -1111,37 +1134,59 @@ export default function App() {
     if (res.ok && res.panelState) setPanelState(res.panelState);
   };
 
-  const toggleFloatingPanel = async () => {
-    if (tabId === null || !state?.origin || panelPending) return;
-    setPanelPending(true);
-    try {
-      if (panelOpen) {
-        // The page shows it, or the player's frame while fullscreen.
-        await stopVideoOverlay(tabId);
-        const res = (await chrome.runtime.sendMessage({
-          type: "SET_PANEL_VISIBILITY",
-          tabId,
-          revision: tabRevisionRef.current,
-          open: false,
-        })) as Reply<{ panelState: TabPanelState }>;
-        if (res.ok && res.panelState) setPanelState(res.panelState);
-        return;
+  const handleUpdatePreferences = async (patch: {
+    readonly fixedTarget?: string | null;
+    readonly autoDetectSource?: boolean;
+    readonly defaultSourceLanguage?: string;
+    readonly autoReloadRecovery?: boolean;
+  }) => {
+    const next = await saveUserPreferences(patch);
+    setUserPrefs(next);
+    const nextTarget = next.fixedTarget || next.globalTarget;
+    setPreferredTarget(nextTarget);
+    if (tabId !== null && active) {
+      const nextSource = next.autoDetectSource
+        ? ""
+        : next.defaultSourceLanguage;
+      if (
+        patch.fixedTarget !== undefined ||
+        patch.autoDetectSource !== undefined ||
+        patch.defaultSourceLanguage !== undefined
+      ) {
+        void handleChangeLanguages(
+          patch.autoDetectSource !== undefined ||
+            patch.defaultSourceLanguage !== undefined
+            ? nextSource
+            : sourceLanguage,
+          patch.fixedTarget !== undefined ? nextTarget : targetLanguage,
+          patch.fixedTarget !== undefined && patch.fixedTarget !== null,
+        );
       }
-
-      // Request optional scripting permission ONLY on explicit floating panel activation.
-      const granted = await chrome.permissions.request({
-        permissions: ["scripting"],
-      });
-      if (!granted) throw new Error("permissionDenied");
-
-      await openFloatingPanel();
-      setCloseFor("panel");
-    } catch (error) {
-      toast.error(localizedError(error));
-    } finally {
-      setPanelPending(false);
     }
   };
+
+  const triggerReloadRecovery = useCallback(
+    async (manual: boolean) => {
+      if (tabId === null || reloadPending) return;
+      setReloadPending(true);
+      try {
+        const res = (await chrome.runtime
+          .sendMessage({
+            type: "RECOVER_TAB_RELOAD",
+            tabId,
+            revision: tabRevisionRef.current,
+            manual,
+          })
+          .catch(() => null)) as { ok?: boolean } | null;
+        if (res?.ok) {
+          await refresh(tabId).catch(() => undefined);
+        }
+      } finally {
+        setReloadPending(false);
+      }
+    },
+    [refresh, reloadPending, tabId],
+  );
 
   const changeText = (text: string) => {
     if (loading || isGenerating || !draft || tabId === null) return;
@@ -1370,6 +1415,7 @@ export default function App() {
   /** Captions of the video, or else its sound. Tells what came of it. */
   const startFromVideo = async (
     preferAudio: boolean,
+    allowTranslationDownload = false,
   ): Promise<"started" | "listen" | "failed"> => {
     const res = (await chrome.runtime.sendMessage({
       type: "START_TAB_PRIMARY_ACTION",
@@ -1377,6 +1423,7 @@ export default function App() {
       revision: tabRevisionRef.current,
       preferAudio,
       allowSttModelDownload: modelMissing !== null,
+      allowTranslationDownload,
     })) as Reply<{ panelState?: TabPanelState }> & {
       needsListening?: boolean;
       failedStage?: string;
@@ -1441,12 +1488,15 @@ export default function App() {
   };
 
   /**
-   * Everything after the one click: the panel, then the chosen subtitles, the
-   * video's captions, its media file, or the sound of the tab, whichever comes
-   * first. Translation follows by itself.
+   * Unified "Generate subtitles" action: prepares required local models under
+   * the user's click activation when known, resolves valid captions / cache /
+   * validated audio / tab-listening fallback, translates into the configured
+   * target language (skipping same-language translation), and opens/updates
+   * the floating subtitle overlay automatically.
    */
   const showSubtitles = (preferAudio = false) =>
     runStart(async () => {
+      if (isGenerating || isTranslating) return;
       const resumes = Boolean(partialRecord);
       const showsChosen = hasChosen && !preferAudio;
       const needsAudio = preferAudio || resumes || !hasUsableSubtitles;
@@ -1460,11 +1510,61 @@ export default function App() {
         ],
       });
       if (!granted) throw new Error("permissionDenied");
+
+      // Prepare missing Chrome Translator model synchronously under this click
+      // activation when source language is already known and differs from target.
+      let preparedTranslation = false;
+      const knownSource =
+        sourceLanguage ||
+        detectedSourceLanguage ||
+        panelState?.originalTrack?.language ||
+        filterSubtitlesForPlayer(items, selectedPlayer, {
+          requireOwnership: true,
+          documentId: panelState?.documentId ?? null,
+          documentRevision: tabRevisionRef.current,
+        }).find((entry) => entry.language)?.language ||
+        "";
+      const normalizedKnownSource = knownSource
+        ? (normalizeTranslationLanguageTag(knownSource) ?? "")
+        : "";
+      if (
+        normalizedKnownSource &&
+        !areSameTranslationLanguage(normalizedKnownSource, targetLanguage)
+      ) {
+        const plan = await resolveTranslationRoute({
+          sourceLanguage: normalizedKnownSource,
+          targetLanguage,
+        }).catch(() => null);
+        if (plan && (plan.kind === "direct" || plan.kind === "pivot-en")) {
+          if (plan.requiresDownload) {
+            const prep = await prepareRouteTranslator(plan, {
+              allowDownload: true,
+            }).catch(() => null);
+            if (prep?.ok) {
+              prep.translator.destroy();
+              preparedTranslation = true;
+            }
+          } else {
+            preparedTranslation = true;
+          }
+        }
+      }
+
       if (!panelOpen) await openFloatingPanel();
 
       if (showsChosen) {
-        if (!translatedTrack && !isTranslating) {
-          await handleStartTranslation(false, true);
+        const effectiveChosenSource =
+          normalizedKnownSource ||
+          (panelState?.originalTrack?.language
+            ? (normalizeTranslationLanguageTag(
+                panelState.originalTrack.language,
+              ) ?? "")
+            : "");
+        const sameLanguage =
+          Boolean(effectiveChosenSource) &&
+          areSameTranslationLanguage(effectiveChosenSource, targetLanguage);
+        if (!translatedTrack && !isTranslating && !sameLanguage) {
+          await handleStartTranslation(preparedTranslation, true);
         }
         setCloseFor("start");
         return;
@@ -1483,7 +1583,7 @@ export default function App() {
           ? (await handleStartGeneration(selectedAmbiguousResource))
             ? "started"
             : "failed"
-          : await startFromVideo(preferAudio || resumes);
+          : await startFromVideo(preferAudio || resumes, preparedTranslation);
       if (started === "listen") await startListening();
       else if (started === "started") setCloseFor("start");
     });
@@ -1746,8 +1846,9 @@ export default function App() {
 
   // Closing gives the page its focus back, which some need to show their video.
   const popupIsBusy =
-    panelPending ||
     primaryPending ||
+    reloadPending ||
+    settingsOpen ||
     consentBusy ||
     memoTranslating ||
     pendingExport !== null ||
@@ -2076,6 +2177,73 @@ export default function App() {
         onChangeSourceLanguage: changeSourceLanguage,
         onChangeTargetLanguage: changeTargetLanguage,
       };
+  // Bounded reload recovery after DOM + Resource Timing rediscovery found no
+  // owned captions or accessible media. Auto-reload runs only when explicitly
+  // opted in via Settings and capped at 1 reload per activation.
+  const ownedCaptionsCount = useMemo(
+    () =>
+      filterSubtitlesForPlayer(items, selectedPlayer, {
+        requireOwnership: true,
+        allPlayers: players,
+        playerCount: players.length,
+        documentId: panelState?.documentId ?? null,
+        documentRevision: tabRevisionRef.current,
+      }).filter(mayBeCaptions).length,
+    [items, panelState?.documentId, players, selectedPlayer],
+  );
+  const reloadEligibility = useMemo(
+    () =>
+      evaluateReloadRecoveryEligibility({
+        authorized: active,
+        hasOwnedSubtitles: hasUsableSubtitles || ownedCaptionsCount > 0,
+        mediaAvailability,
+        selectedPlayer,
+        activeJob,
+        attemptsForActivation: state?.reloadRecoveryAttempts ?? 0,
+        autoReloadEnabled: userPrefs.autoReloadRecovery,
+        pageSafeForAutoReload: true,
+      }),
+    [
+      active,
+      activeJob,
+      hasUsableSubtitles,
+      mediaAvailability,
+      ownedCaptionsCount,
+      selectedPlayer,
+      state?.reloadRecoveryAttempts,
+      userPrefs.autoReloadRecovery,
+    ],
+  );
+  useEffect(() => {
+    if (
+      !active ||
+      settingsOpen ||
+      reloadPending ||
+      discoveryInFlightRef.current ||
+      lastDiscoveryRevRef.current !== tabRevisionRef.current ||
+      !reloadEligibility.canAutoReload ||
+      autoReloadTriggeredRevRef.current === tabRevisionRef.current
+    ) {
+      return;
+    }
+    autoReloadTriggeredRevRef.current = tabRevisionRef.current;
+    void triggerReloadRecovery(false);
+  }, [
+    active,
+    reloadEligibility.canAutoReload,
+    reloadPending,
+    settingsOpen,
+    triggerReloadRecovery,
+  ]);
+
+  const showContextualReload =
+    active &&
+    !isGenerating &&
+    !hasActiveSubtitle &&
+    reloadEligibility.canOfferManualReload &&
+    (mediaAvailability.kind === "no_media" ||
+      mediaAvailability.kind === "unresolved");
+
   return (
     <main className="popup">
       {/* 1. Header */}
@@ -2093,18 +2261,13 @@ export default function App() {
           <Button
             variant="ghost"
             size="icon"
-            className={`panel-toggle-btn ${panelOpen ? "active" : ""}`}
-            aria-label={message(
-              panelOpen ? "hideFloatingPanel" : "showFloatingPanel",
-            )}
-            aria-pressed={panelOpen}
-            title={message(
-              panelOpen ? "hideFloatingPanel" : "showFloatingPanel",
-            )}
-            disabled={panelPending || !state?.origin}
-            onClick={() => void toggleFloatingPanel()}
+            className={`panel-toggle-btn ${settingsOpen ? "active" : ""}`}
+            aria-label={message("settingsTitle")}
+            aria-pressed={settingsOpen}
+            title={message("settingsTitle")}
+            onClick={() => setSettingsOpen((prev) => !prev)}
           >
-            <Captions size={16} aria-hidden="true" />
+            <Settings size={16} aria-hidden="true" />
           </Button>
           <div className="flex items-center gap-2">
             <span>{message(active ? "detectionOn" : "detectionOff")}</span>
@@ -2118,501 +2281,524 @@ export default function App() {
         </div>
       </header>
 
-      {/* 2. Subtitle resource list / contextual media state */}
-      {!state ? (
-        <section className="empty-state">{message("loading")}</section>
-      ) : !active ? (
-        <section className="empty-state">
-          <p>{message(state.enabled ? "siteInactive" : "detectionPaused")}</p>
-          {!state.crossSiteGranted && <p>{message("activationDisclosure")}</p>}
-          {state.enabled && (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={permissionPending}
-              onClick={() => void toggleDetection(false)}
-            >
-              {message("pauseAll")}
-            </Button>
-          )}
-        </section>
+      {settingsOpen ? (
+        <SettingsView
+          preferences={userPrefs}
+          currentSourceLanguage={sourceLanguage || detectedSourceLanguage}
+          currentTargetLanguage={targetLanguage}
+          modelCached={modelMissing === null ? null : !modelMissing}
+          storedModelBytes={storedModelBytes}
+          isGenerating={isGenerating}
+          onUpdatePreferences={(patch) => void handleUpdatePreferences(patch)}
+          onDeleteModel={() => void handleDeleteModel()}
+          onClose={() => setSettingsOpen(false)}
+        />
       ) : (
         <>
-          {sortedItems.length > 0 && (
-            <SubtitleList
-              items={sortedItems}
-              selectedId={selected}
-              busyId={busyId}
-              onSelect={(entry) => void selectEntry(entry)}
-              onDownload={(entry, mode) => void downloadEntry(entry, mode)}
-            />
-          )}
-          <section className="contextual-media">
-            {generatedRecords.length > 0 && (
-              <ul className="subtitle-list">
-                {generatedRecords.map((record) => {
-                  const isSelected = selectedGeneratedId === record.id;
-                  const label =
-                    record.recognizedTrack.generated?.sourceAudioName ??
-                    record.filename;
-                  return (
-                    <li
-                      key={record.id}
-                      className={`subtitle-row ${isSelected ? "selected" : ""}`}
-                    >
-                      <button
-                        type="button"
-                        className="subtitle-select"
-                        aria-pressed={isSelected}
-                        title={label}
-                        onClick={() => void selectGeneratedRecord(record)}
-                      >
-                        <span className="check-slot">
-                          {isSelected && <Check size={14} aria-hidden="true" />}
-                        </span>
-                        <span className="subtitle-name">{label}</span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
+          {/* 2. Subtitle resource list / contextual media state */}
+          {!state ? (
+            <section className="empty-state">{message("loading")}</section>
+          ) : !active ? (
+            <section className="empty-state">
+              <p>
+                {message(state.enabled ? "siteInactive" : "detectionPaused")}
+              </p>
+              {!state.crossSiteGranted && (
+                <p>{message("activationDisclosure")}</p>
+              )}
+              {state.enabled && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={permissionPending}
+                  onClick={() => void toggleDetection(false)}
+                >
+                  {message("pauseAll")}
+                </Button>
+              )}
+            </section>
+          ) : (
+            <>
+              {sortedItems.length > 0 && (
+                <SubtitleList
+                  items={sortedItems}
+                  selectedId={selected}
+                  busyId={busyId}
+                  onSelect={(entry) => void selectEntry(entry)}
+                  onDownload={(entry, mode) => void downloadEntry(entry, mode)}
+                />
+              )}
+              <section className="contextual-media">
+                {generatedRecords.length > 0 && (
+                  <ul className="subtitle-list">
+                    {generatedRecords.map((record) => {
+                      const isSelected = selectedGeneratedId === record.id;
+                      const label =
+                        record.recognizedTrack.generated?.sourceAudioName ??
+                        record.filename;
+                      return (
+                        <li
+                          key={record.id}
+                          className={`subtitle-row ${isSelected ? "selected" : ""}`}
+                        >
+                          <button
+                            type="button"
+                            className="subtitle-select"
+                            aria-pressed={isSelected}
+                            title={label}
+                            onClick={() => void selectGeneratedRecord(record)}
+                          >
+                            <span className="check-slot">
+                              {isSelected && (
+                                <Check size={14} aria-hidden="true" />
+                              )}
+                            </span>
+                            <span className="subtitle-name">{label}</span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
 
-            {isGenerating ? (
-              <JobProgress
-                label={
-                  activeJob?.progressText ||
-                  panelState?.generationStatus.progressText ||
-                  message("generatingSubtitles")
-                }
-                percent={panelState?.generationStatus.progress?.percent}
-                notice={listenNotice && message(listenNotice)}
-                onCancel={() => void handleCancelJob()}
-              />
-            ) : needsSttConsent && activeJob ? (
-              <div className="consent-banner" role="status">
-                <p className="m-0 text-xs">
-                  {message(
-                    "sttConsentPrompt",
-                    activeJob?.pendingModelSizeBytes
-                      ? `${Math.round(activeJob.pendingModelSizeBytes / (1024 * 1024))} MB`
-                      : MODEL_SIZE,
+                {isGenerating ? (
+                  <JobProgress
+                    label={
+                      activeJob?.progressText ||
+                      panelState?.generationStatus.progressText ||
+                      message("generatingSubtitles")
+                    }
+                    percent={panelState?.generationStatus.progress?.percent}
+                    notice={listenNotice && message(listenNotice)}
+                    onCancel={() => void handleCancelJob()}
+                  />
+                ) : needsSttConsent && activeJob ? (
+                  <div className="consent-banner" role="status">
+                    <p className="m-0 text-xs">
+                      {message(
+                        "sttConsentPrompt",
+                        activeJob?.pendingModelSizeBytes
+                          ? `${Math.round(activeJob.pendingModelSizeBytes / (1024 * 1024))} MB`
+                          : MODEL_SIZE,
+                      )}
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        className="h-7 gap-1 px-2.5 text-xs"
+                        onClick={() => void handleConfirmSttConsent()}
+                      >
+                        <Download size={12} aria-hidden="true" />
+                        {message("downloadAndGenerate")}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => void handleCancelJob()}
+                      >
+                        {message("cancelAi")}
+                      </Button>
+                    </div>
+                  </div>
+                ) : offersStart || offersAudio ? (
+                  <StartAction
+                    action={message(
+                      primaryPending
+                        ? "activityPreparing"
+                        : !offersStart
+                          ? "generateFromAudio"
+                          : partialRecord
+                            ? "resumeRemaining"
+                            : "generateSubtitles",
+                    )}
+                    notices={
+                      audioAction.kind === "unsupported" ||
+                      (hasChosen && !offersAudio)
+                        ? []
+                        : [
+                            ...(partialRecord
+                              ? [message("cachePartialNotice")]
+                              : []),
+                            message("startNotice"),
+                            ...(modelMissing
+                              ? [message("startModelNotice", MODEL_SIZE)]
+                              : []),
+                          ]
+                    }
+                    help={
+                      audioAction.kind === "unsupported"
+                        ? undefined
+                        : message("listenHelp")
+                    }
+                    disabled={primaryPending || isGenerating || isTranslating}
+                    onAction={() => void showSubtitles(!offersStart)}
+                    secondary={
+                      offersStart && offersAudio
+                        ? {
+                            action: message("generateFromAudio"),
+                            onAction: () => void showSubtitles(true),
+                          }
+                        : undefined
+                    }
+                    languages={jobLanguages}
+                  >
+                    {audioAction.kind === "select" && (
+                      <select
+                        className="media-select"
+                        aria-label={message("mediaSelectSource")}
+                        value={selectedMediaId}
+                        onChange={(event) =>
+                          setSelectedMediaId(event.target.value)
+                        }
+                      >
+                        <option value="">{message("mediaSelectAuto")}</option>
+                        {audioAction.candidates.map((cand) => (
+                          <option key={cand.id} value={cand.id}>
+                            {cand.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {showContextualReload && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 self-start gap-1.5 px-2 text-xs"
+                        disabled={reloadPending}
+                        onClick={() => void triggerReloadRecovery(true)}
+                      >
+                        <RotateCw size={12} aria-hidden="true" />
+                        {message("reloadToDetectMedia")}
+                      </Button>
+                    )}
+                  </StartAction>
+                ) : audioAction.kind === "unsupported" ? (
+                  <section className="empty-state">
+                    {!hasUsableSubtitles && <p>{message("emptyTitle")}</p>}
+                    <p>{message("mediaUnsupportedDrm")}</p>
+                  </section>
+                ) : null}
+                {generationFailed &&
+                  !isGenerating &&
+                  !needsSttConsent &&
+                  // That notice already gives the reason.
+                  audioAction.kind !== "unsupported" && (
+                    <p className="failure-note" role="alert">
+                      <CircleAlert size={13} aria-hidden="true" />
+                      <span>
+                        {describeFailure(
+                          localizedError(
+                            new Error(
+                              jobErrorMessageKey(
+                                panelState?.generationStatus.errorKey ??
+                                  "sttFailed",
+                              ),
+                            ),
+                          ),
+                          failedStage,
+                        )}
+                      </span>
+                    </p>
                   )}
-                </p>
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    size="sm"
-                    className="h-7 gap-1 px-2.5 text-xs"
-                    onClick={() => void handleConfirmSttConsent()}
-                  >
-                    <Download size={12} aria-hidden="true" />
-                    {message("downloadAndGenerate")}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 px-2 text-xs"
-                    onClick={() => void handleCancelJob()}
-                  >
-                    {message("cancelAi")}
-                  </Button>
-                </div>
-              </div>
-            ) : offersStart || offersAudio ? (
-              <StartAction
-                action={message(
-                  primaryPending
-                    ? "loading"
-                    : !offersStart
-                      ? "generateFromAudio"
-                      : partialRecord
-                        ? "resumeRemaining"
-                        : "showSubtitles",
-                )}
-                notices={
-                  audioAction.kind === "unsupported" ||
-                  (hasChosen && !offersAudio)
-                    ? []
-                    : [
-                        ...(partialRecord
-                          ? [message("cachePartialNotice")]
-                          : []),
-                        message("startNotice"),
-                        ...(modelMissing
-                          ? [message("startModelNotice", MODEL_SIZE)]
-                          : []),
-                      ]
-                }
-                help={
-                  audioAction.kind === "unsupported"
-                    ? undefined
-                    : message("listenHelp")
-                }
-                disabled={primaryPending}
-                onAction={() => void showSubtitles(!offersStart)}
-                secondary={
-                  offersStart && offersAudio
-                    ? {
-                        action: message("generateFromAudio"),
-                        onAction: () => void showSubtitles(true),
-                      }
-                    : undefined
-                }
-                languages={jobLanguages}
-              >
-                {audioAction.kind === "select" && (
-                  <select
-                    className="media-select"
-                    aria-label={message("mediaSelectSource")}
-                    value={selectedMediaId}
-                    onChange={(event) => setSelectedMediaId(event.target.value)}
-                  >
-                    <option value="">{message("mediaSelectAuto")}</option>
-                    {audioAction.candidates.map((cand) => (
-                      <option key={cand.id} value={cand.id}>
-                        {cand.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </StartAction>
-            ) : audioAction.kind === "unsupported" ? (
-              <section className="empty-state">
-                {!hasUsableSubtitles && <p>{message("emptyTitle")}</p>}
-                <p>{message("mediaUnsupportedDrm")}</p>
               </section>
-            ) : null}
-            {generationFailed &&
-              !isGenerating &&
-              !needsSttConsent &&
-              // That notice already gives the reason.
-              audioAction.kind !== "unsupported" && (
+            </>
+          )}
+
+          {/* 3 & 4. Subtitle toolbar + content OR independent session memo editor */}
+          {hasActiveSubtitle ? (
+            <>
+              <Separator />
+              <SubtitleToolbar
+                view={view}
+                onChangeView={(next) => void handleChangeView(next)}
+                hasTranslation={Boolean(translatedTrack)}
+                sourceLanguage={sourceLanguage}
+                detectedSourceLanguage={detectedSourceLanguage}
+                targetLanguage={targetLanguage}
+                onChangeSourceLanguage={changeSourceLanguage}
+                onChangeTargetLanguage={changeTargetLanguage}
+                translating={isTranslating}
+                canTranslate={Boolean(
+                  sourceTrack &&
+                    editorText.trim() &&
+                    !loading &&
+                    !hasCueTimingErrors,
+                )}
+                onTranslate={() => void handleStartTranslation(false)}
+                onCancelTranslate={() => void handleCancelJob()}
+                canCopy={Boolean(displayText)}
+                onCopy={() => void copy()}
+                canExport={canExport}
+                canExportTimed={canExportTimed}
+                onExport={exportView}
+                {...(coverage.complete
+                  ? {}
+                  : {
+                      exportNote: [
+                        message("exportPartial"),
+                        coverage.readyMs !== null &&
+                        coverage.readyMs !== coverage.totalMs
+                          ? `(${formatDuration(coverage.readyMs)} / ${formatDuration(coverage.totalMs ?? 0)})`
+                          : "",
+                      ].join(" "),
+                    })}
+                canFinishExport={canFinishExport}
+                hasTimedCues={Boolean(cueSession)}
+                editorMode={editorMode}
+                onToggleEditorMode={() =>
+                  setEditorMode((prev) => (prev === "cues" ? "text" : "cues"))
+                }
+                isEdited={isEdited}
+                onRevertEdits={handleRevertAll}
+                players={players}
+                selectedPlayerId={playerId}
+                onSelectPlayer={(id) => void handleSelectPlayer(id)}
+              />
+
+              {panelState?.generationStatus.noticeKey && !isGenerating && (
                 <p className="failure-note" role="alert">
                   <CircleAlert size={13} aria-hidden="true" />
-                  <span>
-                    {describeFailure(
-                      localizedError(
-                        new Error(
-                          jobErrorMessageKey(
-                            panelState?.generationStatus.errorKey ??
-                              "sttFailed",
-                          ),
-                        ),
-                      ),
-                      failedStage,
-                    )}
-                  </span>
+                  <span>{message(panelState.generationStatus.noticeKey)}</span>
                 </p>
               )}
-          </section>
-        </>
-      )}
 
-      {/* 3 & 4. Subtitle toolbar + content OR independent session memo editor */}
-      {hasActiveSubtitle ? (
-        <>
-          <Separator />
-          <SubtitleToolbar
-            view={view}
-            onChangeView={(next) => void handleChangeView(next)}
-            hasTranslation={Boolean(translatedTrack)}
-            sourceLanguage={sourceLanguage}
-            detectedSourceLanguage={detectedSourceLanguage}
-            targetLanguage={targetLanguage}
-            onChangeSourceLanguage={changeSourceLanguage}
-            onChangeTargetLanguage={changeTargetLanguage}
-            translating={isTranslating}
-            canTranslate={Boolean(
-              sourceTrack &&
-                editorText.trim() &&
-                !loading &&
-                !hasCueTimingErrors,
-            )}
-            onTranslate={() => void handleStartTranslation(false)}
-            onCancelTranslate={() => void handleCancelJob()}
-            canCopy={Boolean(displayText)}
-            onCopy={() => void copy()}
-            canExport={canExport}
-            canExportTimed={canExportTimed}
-            onExport={exportView}
-            {...(coverage.complete
-              ? {}
-              : {
-                  exportNote: [
-                    message("exportPartial"),
-                    coverage.readyMs !== null &&
-                    coverage.readyMs !== coverage.totalMs
-                      ? `(${formatDuration(coverage.readyMs)} / ${formatDuration(coverage.totalMs ?? 0)})`
-                      : "",
-                  ].join(" "),
-                })}
-            canFinishExport={canFinishExport}
-            hasTimedCues={Boolean(cueSession)}
-            editorMode={editorMode}
-            onToggleEditorMode={() =>
-              setEditorMode((prev) => (prev === "cues" ? "text" : "cues"))
-            }
-            isEdited={isEdited}
-            onRevertEdits={handleRevertAll}
-            players={players}
-            selectedPlayerId={playerId}
-            onSelectPlayer={(id) => void handleSelectPlayer(id)}
-          />
+              {pendingExport && (
+                <div className="progress-meta" role="status">
+                  <span>
+                    {message(
+                      "exportWaiting",
+                      pendingExport.format.toUpperCase(),
+                    )}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6 shrink-0"
+                    aria-label={message("exportWaitingCancel")}
+                    title={message("exportWaitingCancel")}
+                    onClick={() => setPendingExport(null)}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </Button>
+                </div>
+              )}
 
-          {panelState?.generationStatus.noticeKey && !isGenerating && (
-            <p className="failure-note" role="alert">
-              <CircleAlert size={13} aria-hidden="true" />
-              <span>{message(panelState.generationStatus.noticeKey)}</span>
-            </p>
-          )}
+              {isTranslating && (
+                <JobProgress
+                  label={
+                    panelState?.translationStatus.progressText ||
+                    activeJob?.progressText ||
+                    message("translatingSubtitles")
+                  }
+                  percent={panelState?.translationStatus.progress?.percent}
+                  onCancel={() => void handleCancelJob()}
+                />
+              )}
 
-          {pendingExport && (
-            <div className="progress-meta" role="status">
-              <span>
-                {message("exportWaiting", pendingExport.format.toUpperCase())}
-              </span>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-6 w-6 shrink-0"
-                aria-label={message("exportWaitingCancel")}
-                title={message("exportWaitingCancel")}
-                onClick={() => setPendingExport(null)}
-              >
-                <X size={13} aria-hidden="true" />
-              </Button>
-            </div>
-          )}
-
-          {isTranslating && (
-            <JobProgress
-              label={
-                panelState?.translationStatus.progressText ||
-                activeJob?.progressText ||
-                message("translatingSubtitles")
-              }
-              percent={panelState?.translationStatus.progress?.percent}
-              onCancel={() => void handleCancelJob()}
-            />
-          )}
-
-          {!isTranslating &&
-            !needsTranslationConsent &&
-            translationErrorKey &&
-            translationErrorKey !== "translationRouteSameLanguage" && (
-              <div className="progress-meta" role="status">
-                <span className="truncate">
-                  {message(translationErrorKey) || message("translationFailed")}
-                </span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 shrink-0 px-2 text-xs"
-                  onClick={() => void handleStartTranslation(false)}
-                >
-                  {message("retry")}
-                </Button>
-              </div>
-            )}
-
-          {needsTranslationConsent && (
-            <div className="consent-banner" role="status">
-              <p className="m-0 text-xs">
-                {message(
-                  activeJob?.pendingRouteKind === "pivot-en"
-                    ? "translationConsentPivotPrompt"
-                    : "translationConsentPrompt",
+              {!isTranslating &&
+                !needsTranslationConsent &&
+                translationErrorKey &&
+                translationErrorKey !== "translationRouteSameLanguage" && (
+                  <div className="progress-meta" role="status">
+                    <span className="truncate">
+                      {message(translationErrorKey) ||
+                        message("translationFailed")}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 shrink-0 px-2 text-xs"
+                      onClick={() => void handleStartTranslation(false)}
+                    >
+                      {message("retry")}
+                    </Button>
+                  </div>
                 )}
-              </p>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  size="sm"
-                  className="h-7 px-2.5 text-xs"
-                  disabled={consentBusy}
-                  onClick={() => void handleConfirmTranslationConsent()}
-                >
-                  {consentBusy
-                    ? message("aiState_downloading")
-                    : message("translationDownloadAndRun")}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7"
-                  aria-label={message("cancelAi")}
-                  onClick={() => void handleCancelJob()}
-                >
-                  <X size={13} aria-hidden="true" />
-                </Button>
-              </div>
-            </div>
-          )}
 
-          {editorMode === "cues" &&
-          cueSession &&
-          cueValidation &&
-          view === "original" ? (
-            <CueEditor
-              session={cueSession}
-              validation={cueValidation}
-              readOnly={isGenerating}
-              canSeek={Boolean(playerId)}
-              onChangeField={(cueId, field, value) =>
-                applyCueSession(updateCueField(cueSession, cueId, field, value))
-              }
-              onRevertCue={(cueId) =>
-                applyCueSession(revertCue(cueSession, cueId))
-              }
-              onSeek={(startMs) => void handleSeekToCue(startMs)}
-            />
+              {needsTranslationConsent && (
+                <div className="consent-banner" role="status">
+                  <p className="m-0 text-xs">
+                    {message(
+                      activeJob?.pendingRouteKind === "pivot-en"
+                        ? "translationConsentPivotPrompt"
+                        : "translationConsentPrompt",
+                    )}
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      className="h-7 px-2.5 text-xs"
+                      disabled={consentBusy}
+                      onClick={() => void handleConfirmTranslationConsent()}
+                    >
+                      {consentBusy
+                        ? message("aiState_downloading")
+                        : message("translationDownloadAndRun")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7"
+                      aria-label={message("cancelAi")}
+                      onClick={() => void handleCancelJob()}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {editorMode === "cues" &&
+              cueSession &&
+              cueValidation &&
+              view === "original" ? (
+                <CueEditor
+                  session={cueSession}
+                  validation={cueValidation}
+                  readOnly={isGenerating}
+                  canSeek={Boolean(playerId)}
+                  onChangeField={(cueId, field, value) =>
+                    applyCueSession(
+                      updateCueField(cueSession, cueId, field, value),
+                    )
+                  }
+                  onRevertCue={(cueId) =>
+                    applyCueSession(revertCue(cueSession, cueId))
+                  }
+                  onSeek={(startMs) => void handleSeekToCue(startMs)}
+                />
+              ) : (
+                <SubtitlePreview
+                  text={displayText}
+                  readOnly={view !== "original" || isGenerating}
+                  loading={loading}
+                  maxLength={MAX_DRAFT_LENGTH}
+                  placeholder={
+                    view === "translated" && !translatedTrack
+                      ? message("translationEmptyHint")
+                      : ""
+                  }
+                  onChange={changeText}
+                />
+              )}
+            </>
           ) : (
-            <SubtitlePreview
-              text={displayText}
-              readOnly={view !== "original" || isGenerating}
-              loading={loading}
-              maxLength={MAX_DRAFT_LENGTH}
-              placeholder={
-                view === "translated" && !translatedTrack
-                  ? message("translationEmptyHint")
-                  : ""
-              }
-              onChange={changeText}
-            />
+            <>
+              <Separator />
+              <SubtitleToolbar
+                view={memoView}
+                onChangeView={setMemoView}
+                hasTranslation={Boolean(memoTranslatedText)}
+                sourceLanguage={memoSourceLanguage}
+                detectedSourceLanguage={memoDetectedLanguage}
+                targetLanguage={targetLanguage}
+                onChangeSourceLanguage={(lang) =>
+                  void handleChangeMemoSourceLanguage(lang)
+                }
+                onChangeTargetLanguage={(lang) =>
+                  void handleChangeMemoTargetLanguage(lang)
+                }
+                translating={memoTranslating}
+                canTranslate={Boolean(memo.trim())}
+                onTranslate={() => void handleTranslateMemo(false)}
+                onCancelTranslate={invalidateMemoTranslation}
+                canCopy={Boolean(memoDisplayText)}
+                onCopy={() => void copyMemo()}
+                canExport={Boolean(memoDisplayText.trim())}
+                canExportTimed={false}
+                onExport={exportMemo}
+                hasTimedCues={false}
+                editorMode="text"
+                onToggleEditorMode={() => undefined}
+                isEdited={false}
+                onRevertEdits={() => undefined}
+                players={players}
+                selectedPlayerId={playerId}
+                onSelectPlayer={(id) => void handleSelectPlayer(id)}
+              />
+
+              {memoTranslating && (
+                <JobProgress
+                  label={message("translatingSubtitles")}
+                  onCancel={invalidateMemoTranslation}
+                />
+              )}
+
+              {memoNeedsConsent && (
+                <div className="consent-banner" role="status">
+                  <p className="m-0 text-xs">
+                    {message(
+                      memoPendingRouteKind === "pivot-en"
+                        ? "translationConsentPivotPrompt"
+                        : "translationConsentPrompt",
+                    )}
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      className="h-7 px-2.5 text-xs"
+                      disabled={memoTranslating}
+                      onClick={() => void handleTranslateMemo(true)}
+                    >
+                      {message("translationDownloadAndRun")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7"
+                      aria-label={message("cancelAi")}
+                      onClick={() => setMemoNeedsConsent(false)}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              <SubtitlePreview
+                text={memoDisplayText}
+                readOnly={memoView !== "original"}
+                loading={false}
+                maxLength={MAX_MEMO_LENGTH}
+                placeholder={
+                  memoView === "translated" && !memoTranslatedText
+                    ? message("translationEmptyHint")
+                    : message("editorPlaceholder")
+                }
+                onChange={changeMemo}
+              />
+            </>
+          )}
+
+          {/* 5. Footer */}
+          {(sortedItems.length > 0 ||
+            hasActiveSubtitle ||
+            memoDisplayText.length > 0) && (
+            <footer className="popup-footer">
+              <span>
+                {sortedItems.length > 0
+                  ? message(
+                      "subtitleCount",
+                      new Intl.NumberFormat().format(sortedItems.length),
+                    )
+                  : ""}
+              </span>
+              <span>
+                {!loading
+                  ? message(
+                      "characterCount",
+                      new Intl.NumberFormat().format(
+                        countCodePoints(
+                          hasActiveSubtitle ? displayText : memoDisplayText,
+                        ),
+                      ),
+                    )
+                  : ""}
+              </span>
+            </footer>
           )}
         </>
-      ) : (
-        <>
-          <Separator />
-          <SubtitleToolbar
-            view={memoView}
-            onChangeView={setMemoView}
-            hasTranslation={Boolean(memoTranslatedText)}
-            sourceLanguage={memoSourceLanguage}
-            detectedSourceLanguage={memoDetectedLanguage}
-            targetLanguage={targetLanguage}
-            onChangeSourceLanguage={(lang) =>
-              void handleChangeMemoSourceLanguage(lang)
-            }
-            onChangeTargetLanguage={(lang) =>
-              void handleChangeMemoTargetLanguage(lang)
-            }
-            translating={memoTranslating}
-            canTranslate={Boolean(memo.trim())}
-            onTranslate={() => void handleTranslateMemo(false)}
-            onCancelTranslate={invalidateMemoTranslation}
-            canCopy={Boolean(memoDisplayText)}
-            onCopy={() => void copyMemo()}
-            canExport={Boolean(memoDisplayText.trim())}
-            canExportTimed={false}
-            onExport={exportMemo}
-            hasTimedCues={false}
-            editorMode="text"
-            onToggleEditorMode={() => undefined}
-            isEdited={false}
-            onRevertEdits={() => undefined}
-            players={players}
-            selectedPlayerId={playerId}
-            onSelectPlayer={(id) => void handleSelectPlayer(id)}
-          />
-
-          {memoTranslating && (
-            <JobProgress
-              label={message("translatingSubtitles")}
-              onCancel={invalidateMemoTranslation}
-            />
-          )}
-
-          {memoNeedsConsent && (
-            <div className="consent-banner" role="status">
-              <p className="m-0 text-xs">
-                {message(
-                  memoPendingRouteKind === "pivot-en"
-                    ? "translationConsentPivotPrompt"
-                    : "translationConsentPrompt",
-                )}
-              </p>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  size="sm"
-                  className="h-7 px-2.5 text-xs"
-                  disabled={memoTranslating}
-                  onClick={() => void handleTranslateMemo(true)}
-                >
-                  {message("translationDownloadAndRun")}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7"
-                  aria-label={message("cancelAi")}
-                  onClick={() => setMemoNeedsConsent(false)}
-                >
-                  <X size={13} aria-hidden="true" />
-                </Button>
-              </div>
-            </div>
-          )}
-
-          <SubtitlePreview
-            text={memoDisplayText}
-            readOnly={memoView !== "original"}
-            loading={false}
-            maxLength={MAX_MEMO_LENGTH}
-            placeholder={
-              memoView === "translated" && !memoTranslatedText
-                ? message("translationEmptyHint")
-                : message("editorPlaceholder")
-            }
-            onChange={changeMemo}
-          />
-        </>
-      )}
-
-      {/* 5. Footer */}
-      {(sortedItems.length > 0 ||
-        hasActiveSubtitle ||
-        memoDisplayText.length > 0) && (
-        <footer className="popup-footer">
-          <span>
-            {sortedItems.length > 0
-              ? message(
-                  "subtitleCount",
-                  new Intl.NumberFormat().format(sortedItems.length),
-                )
-              : ""}
-          </span>
-          <span>
-            {!loading
-              ? message(
-                  "characterCount",
-                  new Intl.NumberFormat().format(
-                    countCodePoints(
-                      hasActiveSubtitle ? displayText : memoDisplayText,
-                    ),
-                  ),
-                )
-              : ""}
-          </span>
-        </footer>
-      )}
-
-      {storedModelBytes > 0 && !isGenerating && (
-        <div className="popup-footer">
-          <span>
-            {message(
-              "modelStored",
-              `${Math.max(1, Math.round(storedModelBytes / (1024 * 1024)))} MB`,
-            )}
-          </span>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-6 shrink-0 px-2 text-xs"
-            onClick={() => void handleDeleteModel()}
-          >
-            {message("modelDelete")}
-          </Button>
-        </div>
       )}
 
       <Toaster position="bottom-center" closeButton={false} duration={2400} />

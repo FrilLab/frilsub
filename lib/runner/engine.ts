@@ -431,13 +431,13 @@ const CHECKPOINT_INTERVAL_MS = 10_000;
 const SOON_MS = 5_000;
 
 const ACTIVITY_LABELS: Readonly<Record<JobActivity, string>> = {
-  waiting_audio: "activityWaiting",
-  initializing: "activityStarting",
-  detecting: "detectingLanguage",
+  waiting_audio: "activityPreparing",
+  initializing: "activityPreparing",
+  detecting: "activityPreparing",
   recognizing: "activityRecognizing",
-  downloading_translation: "activityTranslationModel",
+  downloading_translation: "activityPreparing",
   translating: "activityTranslating",
-  finalizing: "activityFinishing",
+  finalizing: "activityTranslating",
 };
 
 /** One short line: what the job is doing, and how far it is. */
@@ -573,7 +573,7 @@ async function executeGenerationInsideTask(
       }
 
       if (engine.downloadModel) {
-        task.status = { key: "aiState_downloading" };
+        task.status = { key: "activityPreparing" };
         showTasks();
         sendUpdate({
           tabId: cmd.tabId,
@@ -581,7 +581,7 @@ async function executeGenerationInsideTask(
           jobId: cmd.jobId,
           playerId: cmd.playerId,
           status: "downloading_stt",
-          progress: { key: "aiState_downloading" },
+          progress: { key: "activityPreparing" },
         });
         const { downloadModel } = engine;
         const downloaded = await timed("model-download", () =>
@@ -594,14 +594,12 @@ async function executeGenerationInsideTask(
                   0,
                   Math.min(99, Math.floor((nextCap.progress ?? 0) * 100)),
                 );
-                const toMb = (bytes = 0) => Math.round(bytes / (1024 * 1024));
-                const progress: RunnerProgressText =
-                  nextCap.downloadStage === "verifying"
-                    ? { key: "activityVerifying" }
-                    : {
-                        key: "aiState_downloading",
-                        detail: `${toMb(nextCap.loadedBytes)} / ${toMb(nextCap.modelSizeBytes)} MB`,
-                      };
+                const progress: RunnerProgressText = {
+                  key: "activityPreparing",
+                  ...(nextCap.downloadStage === "verifying"
+                    ? {}
+                    : { detail: `${downloadPercent}%` }),
+                };
                 task.status = progress;
                 showTasks();
                 sendUpdate({
@@ -659,7 +657,7 @@ async function executeGenerationInsideTask(
     // Fetch, probe & validate authorized recorded media BEFORE downloading any
     // missing speech model or running expensive inference.
     task.stage = "acquisition";
-    task.status = { key: "audioStage_fetching" };
+    task.status = { key: "activityPreparing" };
     showTasks();
     sendUpdate({
       tabId: cmd.tabId,
@@ -667,7 +665,7 @@ async function executeGenerationInsideTask(
       jobId: cmd.jobId,
       playerId: cmd.playerId,
       status: "extracting",
-      progress: { key: "audioStage_fetching" },
+      progress: { key: "activityPreparing" },
     });
 
     const baseAudioMeta = {

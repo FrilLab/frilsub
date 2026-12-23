@@ -212,6 +212,9 @@
   "audioUnavailable": {
     "message": "この音声リソースは利用できなくなりました。"
   },
+  "audioDurationMismatch": {
+    "message": "検出された音声の長さがこの動画と一致しません。"
+  },
   "audioUnsupportedStream": {
     "message": "このストリーム形式は字幕生成に利用できません。"
   },
@@ -439,6 +442,9 @@
   },
   "subtitleStatus_inaccessible": {
     "message": "開けません"
+  },
+  "subtitleStatus_unrelated": {
+    "message": "別の動画の字幕"
   },
   "mediaServerRefused": {
     "message": "サイトのサーバーがメディアファイルを提供しませんでした。"

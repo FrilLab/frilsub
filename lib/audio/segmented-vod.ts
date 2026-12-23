@@ -25,6 +25,7 @@ import {
   isSafeDashManifest,
 } from "./media-payload";
 import { openRecordedMediaSource } from "./recorded-media";
+import { isAudioDurationCompatible } from "./validation";
 import {
   createWindowPlanner,
   type DecodedAudioWindow,
@@ -1336,7 +1337,7 @@ async function loadVodPlan(
     kind === "hls-manifest"
       ? parseHlsManifest(text, baseUrl, options.selection)
       : parseDashManifest(text, baseUrl, options.selection);
-  let masterText: string | null = null;
+  let masterText: string | null = kind === "dash-manifest" ? text : null;
   if (parsed.ok && parsed.kind === "master") {
     masterText = text;
     const media = await fetchText(parsed.variantUrl);
@@ -1354,19 +1355,162 @@ async function loadVodPlan(
   };
 }
 
+export interface ManifestSubtitleRendition {
+  readonly url: string;
+  readonly manifestUrl: string;
+  readonly label: string;
+  readonly language: string;
+  readonly isDefault: boolean;
+  readonly format: "vtt" | "ttml" | "xml" | "unknown";
+}
+
+/**
+ * Extracts explicit subtitle renditions declared inside an HLS master playlist
+ * (`#EXT-X-MEDIA:TYPE=SUBTITLES`) or static DASH MPD (`AdaptationSet` with
+ * `contentType="text"` or `mimeType` text/vtt / application/ttml+xml).
+ */
+export function extractManifestSubtitleRenditions(
+  manifestText: string,
+  manifestUrl: string,
+  kind: "hls-manifest" | "dash-manifest",
+): ManifestSubtitleRendition[] {
+  const results: ManifestSubtitleRendition[] = [];
+  const seen = new Set<string>();
+  if (kind === "hls-manifest") {
+    const lines = manifestText
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    for (const line of lines) {
+      if (!line.startsWith("#EXT-X-MEDIA:")) continue;
+      const attrs = parseHlsAttributes(line);
+      if ((attrs.TYPE ?? "").toUpperCase() !== "SUBTITLES") continue;
+      if (!attrs.URI) continue;
+      const resolved = resolveHttpUrl(attrs.URI, manifestUrl);
+      if (!resolved || seen.has(resolved)) continue;
+      seen.add(resolved);
+      results.push({
+        url: resolved,
+        manifestUrl,
+        label: (attrs.NAME || attrs.LANGUAGE || "Subtitles").slice(0, 80),
+        language: (attrs.LANGUAGE ?? "").slice(0, 32),
+        isDefault: attrs.DEFAULT === "YES",
+        format: /\.vtt(?:[?#]|$)/i.test(resolved) ? "vtt" : "unknown",
+      });
+    }
+    return results;
+  }
+
+  if (!isSafeDashManifest(manifestText, MAX_MANIFEST_BYTES)) return results;
+  const mpdBlock = extractXmlTagBlocks(manifestText, "MPD")[0] ?? manifestText;
+  const topBaseText = extractDirectChildText(mpdBlock, "BaseURL");
+  const mpdBaseUrl = topBaseText
+    ? (resolveHttpUrl(topBaseText, manifestUrl) ?? manifestUrl)
+    : manifestUrl;
+  const periodBlock = extractXmlTagBlocks(mpdBlock, "Period")[0] ?? mpdBlock;
+  const periodBaseText = extractDirectChildText(periodBlock, "BaseURL");
+  const periodBaseUrl = periodBaseText
+    ? (resolveHttpUrl(periodBaseText, mpdBaseUrl) ?? mpdBaseUrl)
+    : mpdBaseUrl;
+  const sets = extractXmlTagBlocks(periodBlock, "AdaptationSet");
+  for (const setBlock of sets) {
+    const open = openingTag(setBlock);
+    const contentType = (getXmlAttr(open, "contentType") ?? "").toLowerCase();
+    const setMime = (getXmlAttr(open, "mimeType") ?? "").toLowerCase();
+    const isTextSet =
+      contentType === "text" ||
+      setMime === "text/vtt" ||
+      setMime === "application/ttml+xml" ||
+      setMime === "application/x-subrip";
+    if (!isTextSet) continue;
+    const lang = (getXmlAttr(open, "lang") ?? "").slice(0, 32);
+    const label = (getXmlAttr(open, "label") || lang || "Subtitles").slice(
+      0,
+      80,
+    );
+    const setBase = extractDirectChildText(setBlock, "BaseURL");
+    const effectiveSetBase = setBase
+      ? (resolveHttpUrl(setBase, periodBaseUrl) ?? periodBaseUrl)
+      : periodBaseUrl;
+    const reps = extractXmlTagBlocks(setBlock, "Representation");
+    const targets = reps.length > 0 ? reps : [setBlock];
+    for (const rep of targets) {
+      const repBase = extractDirectChildText(rep, "BaseURL");
+      const candidateUrl = repBase
+        ? resolveHttpUrl(repBase, effectiveSetBase)
+        : setBase
+          ? effectiveSetBase
+          : null;
+      if (
+        !candidateUrl ||
+        candidateUrl === manifestUrl ||
+        seen.has(candidateUrl)
+      ) {
+        continue;
+      }
+      const repMime = (
+        getXmlAttr(openingTag(rep), "mimeType") ?? setMime
+      ).toLowerCase();
+      seen.add(candidateUrl);
+      results.push({
+        url: candidateUrl,
+        manifestUrl,
+        label,
+        language: lang,
+        isDefault: /value\s*=\s*["']main["']/i.test(setBlock),
+        format:
+          repMime === "text/vtt" || /\.vtt(?:[?#]|$)/i.test(candidateUrl)
+            ? "vtt"
+            : repMime === "application/ttml+xml" ||
+                /\.(?:ttml|dfxp)(?:[?#]|$)/i.test(candidateUrl)
+              ? "ttml"
+              : "xml",
+      });
+    }
+  }
+  return results;
+}
+
 const MAX_MATCHED_MANIFESTS = 8;
 
 export type ManifestMatch =
-  | { readonly kind: "match"; readonly id: string }
+  | {
+      readonly kind: "match";
+      readonly id: string;
+      readonly manifestUrl?: string;
+      readonly subtitles?: readonly ManifestSubtitleRendition[];
+    }
   /** A stream of this page is encrypted, and no other one fits. */
   | { readonly kind: "unsupported"; readonly reason: "drm" }
   | { readonly kind: "none" };
 
+function manifestObservedInUrls(
+  media: VodPlan,
+  children: ReadonlySet<string | null>,
+  observed: ReadonlyMap<string, number>,
+): boolean {
+  if (observed.size === 0) return false;
+  for (const child of children) {
+    if (child && observed.has(child)) return true;
+  }
+  if (media.kind === "file") {
+    return observed.has(media.url);
+  }
+  if (media.plan.initSegmentUrl && observed.has(media.plan.initSegmentUrl)) {
+    return true;
+  }
+  for (const seg of media.plan.segments) {
+    if (observed.has(seg.url)) return true;
+  }
+  return false;
+}
+
 /**
- * Finds the only detected stream whose length matches the player. The length
- * alone supports this, so the caller passes streams of the player's own
- * document, and several that fit are left for the user to choose from. A media
- * playlist listed in a matching master playlist is the same stream.
+ * Finds the only detected stream whose length and playback evidence match the
+ * player. Candidates are scoped to the player's own document/frame; multiple
+ * equal-duration streams are only resolved when observed playback requests
+ * uniquely identify which stream the player is actually fetching.
  */
 export async function matchManifestToDuration(
   manifests: readonly {
@@ -1378,6 +1522,7 @@ export async function matchManifestToDuration(
   playerDurationMs: number | null,
   options: VodLoadOptions,
 ): Promise<ManifestMatch> {
+  const observed = observedPositions(options.selection ?? {});
   const loaded = await Promise.all(
     manifests.slice(-MAX_MATCHED_MANIFESTS).map(async (manifest) => {
       try {
@@ -1390,8 +1535,11 @@ export async function matchManifestToDuration(
           media.kind === "file" ? media.durationMs : media.plan.totalDurationMs;
         if (
           playerDurationMs === null ||
-          Math.abs(durationMs - playerDurationMs) >
-            1_500 + playerDurationMs * 0.005
+          !isAudioDurationCompatible({
+            mediaDurationMs: durationMs,
+            playerDurationMs,
+            format: manifest.kind === "hls-manifest" ? "m3u8" : "mpd",
+          }).compatible
         ) {
           return null;
         }
@@ -1406,7 +1554,16 @@ export async function matchManifestToDuration(
             .filter((uri) => uri.trim())
             .map((uri) => resolveHttpUrl(uri, baseUrl)),
         );
-        return { manifest, children };
+        const subtitles =
+          manifest.kind === "hls-manifest" || manifest.kind === "dash-manifest"
+            ? extractManifestSubtitleRenditions(
+                masterText ?? "",
+                baseUrl,
+                manifest.kind,
+              )
+            : [];
+        const observedHit = manifestObservedInUrls(media, children, observed);
+        return { manifest, children, subtitles, observedHit };
       } catch (error) {
         const reason = error instanceof Error ? error.message : "";
         return reason === "audioUnsupportedDrm" ||
@@ -1422,10 +1579,34 @@ export async function matchManifestToDuration(
       !matches.some(({ children }) => children.has(manifest.url)),
   );
   if (roots.length > 0) {
-    const [root] = roots;
-    return root && roots.length === 1
-      ? { kind: "match", id: root.manifest.id }
-      : { kind: "none" };
+    if (roots.length === 1 && roots[0]) {
+      return {
+        kind: "match",
+        id: roots[0].manifest.id,
+        ...(roots[0].subtitles.length > 0
+          ? {
+              manifestUrl: roots[0].manifest.url,
+              subtitles: roots[0].subtitles,
+            }
+          : {}),
+      };
+    }
+    // Multiple streams fit the duration: prefer the single one whose segments
+    // or media playlists were actually fetched by this player's document.
+    const observedRoots = roots.filter((entry) => entry.observedHit);
+    if (observedRoots.length === 1 && observedRoots[0]) {
+      return {
+        kind: "match",
+        id: observedRoots[0].manifest.id,
+        ...(observedRoots[0].subtitles.length > 0
+          ? {
+              manifestUrl: observedRoots[0].manifest.url,
+              subtitles: observedRoots[0].subtitles,
+            }
+          : {}),
+      };
+    }
+    return { kind: "none" };
   }
   const withReason = (key: string) =>
     loaded.flatMap((entry) =>
@@ -1513,6 +1694,7 @@ export async function loadSegmentedVodWindowedSource(
   },
   options: VodLoadOptions & {
     readonly decodeSegment?: typeof decodeMediaSegment;
+    readonly expectedPlayerDurationMs?: number | null;
   },
 ): Promise<{ source: WindowedAudioSource; fingerprint: string | null }> {
   const { media } = await loadVodPlan(manifestUrl, kind, options);
@@ -1525,10 +1707,31 @@ export async function loadSegmentedVodWindowedSource(
         sourceType: "detected-resource",
         timelineOffsetMs: meta.timelineOffsetMs ?? 0,
       },
-      options,
+      {
+        ...options,
+        ...(options.selection?.language
+          ? { sourceLanguage: options.selection.language }
+          : {}),
+      },
     );
   }
   const { plan } = media;
+  if (
+    options.expectedPlayerDurationMs !== undefined &&
+    options.expectedPlayerDurationMs !== null &&
+    Number.isFinite(options.expectedPlayerDurationMs) &&
+    options.expectedPlayerDurationMs > 0
+  ) {
+    const durationCheck = isAudioDurationCompatible({
+      mediaDurationMs: plan.totalDurationMs,
+      playerDurationMs: options.expectedPlayerDurationMs,
+      timelineOffsetMs: meta.timelineOffsetMs ?? 0,
+      format: kind === "hls-manifest" ? "m3u8" : "mpd",
+    });
+    if (!durationCheck.compatible) {
+      throw new Error("audioDurationMismatch");
+    }
+  }
   return {
     source: createSegmentedVodWindowedSource(plan, { ...meta, kind }, options),
     fingerprint: await fingerprintVodPlan(

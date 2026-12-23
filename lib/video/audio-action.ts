@@ -5,6 +5,10 @@ import type {
   SubtitleTrackParseResult,
 } from "../../types/subtitle";
 import { canListenToPlayer } from "../audio/tab-audio";
+import {
+  validateNativeSubtitleTrack,
+  validateParsedSubtitleContent,
+} from "../subtitles/validation";
 import type { MediaAvailabilityState } from "./media-association";
 import type { VideoPlayer } from "./players";
 
@@ -37,6 +41,7 @@ const STAGE_BY_ERROR: Readonly<Record<string, FailureStage>> = {
   permissionDenied: "permission",
   permissionUnavailable: "permission",
   audioUnavailable: "acquisition",
+  audioDurationMismatch: "acquisition",
   audioUnsupportedStream: "acquisition",
   audioTooLarge: "acquisition",
   audioTooLong: "acquisition",
@@ -118,39 +123,28 @@ export function isAcquisitionFailure(stage: FailureStage | undefined): boolean {
  */
 export function statusForParsedSubtitle(
   result: SubtitleTrackParseResult,
+  options?: {
+    readonly rawText?: string;
+    readonly playerDurationMs?: number | null;
+  },
 ): SubtitleCandidateStatus | "thumbnail" {
-  if (result.kind === "thumbnail") return "thumbnail";
-  if (result.kind === "unreadable") return "empty";
-  const cues = result.track.timing === "timed" ? result.track.cues : [];
-  if (cues.length > 0 && cues.every((cue) => isStructuredData(cue.text))) {
-    return "metadata";
-  }
-  return result.text.trim() ? "valid" : "empty";
-}
-
-/**
- * Cue text that is a JSON object or array. Bracketed captions such as
- * "[Music]" are not JSON, so they stay captions.
- */
-function isStructuredData(text: string): boolean {
-  const trimmed = text.trim();
-  if (!/^[[{]/.test(trimmed)) return false;
-  try {
-    const value: unknown = JSON.parse(trimmed);
-    return typeof value === "object" && value !== null;
-  } catch {
-    return false;
-  }
+  return validateParsedSubtitleContent(result, options).status;
 }
 
 /** Captions FrilSub has read, or that the player already holds in memory. */
 export function isUsableSubtitle(entry: SubtitleEntry): boolean {
-  if (entry.sourceKind === "native-track") return Boolean(entry.nativeTrack);
+  if (entry.sourceKind === "native-track") {
+    return (
+      Boolean(entry.nativeTrack) &&
+      validateNativeSubtitleTrack(entry.nativeTrack).valid
+    );
+  }
   return entry.status === "valid";
 }
 
 /** Candidates nobody has shown to be something other than captions. */
 export function mayBeCaptions(entry: SubtitleEntry): boolean {
+  if (entry.sourceKind === "native-track") return isUsableSubtitle(entry);
   return entry.status === undefined || isUsableSubtitle(entry);
 }
 

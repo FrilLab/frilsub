@@ -44,6 +44,10 @@ export interface AudioEntry {
   readonly pageOrigin?: string;
   /** Frame whose document requested or holds it, when that is known. */
   readonly frameId?: number;
+  /** Document/tab revision when this resource was observed. */
+  readonly documentRevision?: number;
+  /** Document ID from page discovery when known. */
+  readonly documentId?: string;
   readonly unsupportedReason?: AudioUnsupportedReason;
 }
 
@@ -61,6 +65,8 @@ export interface AudioResourceSummary {
   readonly pageOrigin?: string;
   /** Frame whose document requested or holds it, when that is known. */
   readonly frameId?: number;
+  readonly documentRevision?: number;
+  readonly documentId?: string;
   readonly unsupportedReason?: AudioUnsupportedReason;
 }
 

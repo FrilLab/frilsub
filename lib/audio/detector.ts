@@ -46,11 +46,15 @@ const UNSUPPORTED_STREAM_EXT: Readonly<Record<string, AudioContainerFormat>> = {
 
 const STANDALONE_AUDIO_MIME: Readonly<Record<string, AudioContainerFormat>> = {
   "audio/mpeg": "mp3",
+  "audio/x-mpeg": "mp3",
   "audio/mp3": "mp3",
   "audio/wav": "wav",
   "audio/x-wav": "wav",
   "audio/wave": "wav",
+  "audio/vnd.wave": "wav",
   "audio/aac": "aac",
+  "audio/x-aac": "aac",
+  "audio/mp4a-latm": "aac",
   "audio/mp4": "m4a",
   "audio/x-m4a": "m4a",
   "audio/x-m4b": "m4a",
@@ -64,6 +68,7 @@ const STANDALONE_AUDIO_MIME: Readonly<Record<string, AudioContainerFormat>> = {
 
 const MUXED_MEDIA_MIME: Readonly<Record<string, AudioContainerFormat>> = {
   "video/mp4": "mp4",
+  "application/mp4": "mp4",
   "video/x-m4v": "mp4",
   "video/quicktime": "mov",
   "video/x-matroska": "mkv",
@@ -271,6 +276,7 @@ export function detectAudioResource(
   contentType = "",
   contentLengthHeader?: string,
   contentRangeHeader?: string,
+  options: { readonly initiatorType?: string } = {},
 ): DetectedAudioCandidate | null {
   if (urlString.length > MAX_AUDIO_URL_LENGTH || !webOrigin(urlString)) {
     return null;
@@ -392,6 +398,30 @@ export function detectAudioResource(
     return {
       format: muxedFormat,
       kind: "muxed",
+      name,
+      urlHash,
+      canonicalPath,
+      contentLength,
+      timelineOffsetMs,
+    };
+  }
+
+  // Extensionless requests explicitly initiated by a `<video>` or `<audio>`
+  // media element (webRequest type === "media" or Resource Timing initiatorType
+  // "video" / "audio") with octet-stream or missing Content-Type are valid
+  // candidates for direct inspection, unless they look like chunked MSE parts.
+  const mediaInitiator =
+    options.initiatorType === "media" ||
+    options.initiatorType === "video" ||
+    options.initiatorType === "audio";
+  if (
+    mediaInitiator &&
+    !ext &&
+    (mime === "" || mime === "application/octet-stream")
+  ) {
+    return {
+      format: "unknown",
+      kind: options.initiatorType === "audio" ? "standalone" : "muxed",
       name,
       urlHash,
       canonicalPath,

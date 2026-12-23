@@ -1,5 +1,5 @@
 import type { ExtractedAudioSource } from "../../types/audio";
-import type { SubtitleTrack } from "../../types/subtitle";
+import type { SubtitleTimingBasis, SubtitleTrack } from "../../types/subtitle";
 import { normalizeTranslationLanguageTag } from "../ai/languages";
 import { NO_END } from "../audio/windowed-decoder";
 import { isAutoSpeechLanguage, normalizeWhisperLanguage } from "./languages";
@@ -28,6 +28,12 @@ export interface GeneratedCacheIdentity {
   readonly modelRevision: string;
   readonly requestedLanguage: string;
   readonly outputLanguage: string;
+  readonly playerId?: string;
+  readonly playerMediaKey?: string;
+  readonly frameId?: number;
+  readonly documentId?: string;
+  readonly documentRevision?: number;
+  readonly timingBasis?: SubtitleTimingBasis;
 }
 
 export type AudioFingerprintMetadata = Pick<
@@ -237,6 +243,7 @@ export function findMatchingGeneratedCache(
     readonly timelineOffsetMs: number;
     readonly modelRevision: string;
     readonly requestedLanguage: string;
+    readonly timingBasis?: SubtitleTimingBasis | undefined;
   },
 ): GeneratedTranscriptRecord | null {
   if (!query.audioFingerprint) return null;
@@ -252,6 +259,13 @@ export function findMatchingGeneratedCache(
     if (id.sourceType !== query.sourceType) continue;
     if (query.sourceType === "detected-resource") {
       if (!query.pageOrigin || id.pageOrigin !== query.pageOrigin) continue;
+    }
+    if (
+      query.timingBasis &&
+      id.timingBasis &&
+      id.timingBasis !== query.timingBasis
+    ) {
+      continue;
     }
     if (id.audioFingerprint !== query.audioFingerprint) continue;
     if (id.durationMs !== query.durationMs) continue;
@@ -288,11 +302,38 @@ export function findResumableGeneratedRecord(
   query: Omit<
     Parameters<typeof findMatchingGeneratedCache>[1],
     "audioFingerprint"
-  >,
+  > & {
+    readonly playerId?: string | null | undefined;
+    readonly playerMediaKey?: string | undefined;
+    readonly frameId?: number | undefined;
+    readonly documentId?: string | undefined;
+    readonly allowMediaKeyQualityChange?: boolean | undefined;
+  },
 ): GeneratedTranscriptRecord | null {
   const record = records.find((item) => item.id === recordId);
   const id = record?.cacheIdentity;
   if (record?.status !== "partial" || !id) return null;
+  if (query.playerId && id.playerId && query.playerId !== id.playerId) {
+    return null;
+  }
+  if (
+    query.frameId !== undefined &&
+    id.frameId !== undefined &&
+    query.frameId !== id.frameId
+  ) {
+    return null;
+  }
+  if (query.documentId && id.documentId && query.documentId !== id.documentId) {
+    return null;
+  }
+  if (
+    !query.allowMediaKeyQualityChange &&
+    query.playerMediaKey &&
+    id.playerMediaKey &&
+    query.playerMediaKey !== id.playerMediaKey
+  ) {
+    return null;
+  }
   if (Math.abs(id.durationMs - query.durationMs) > 250) return null;
   return findMatchingGeneratedCache([record], {
     ...query,

@@ -57,19 +57,39 @@ export async function readBlobInDocument(
     const response = await fetch(url, {
       headers: { Range: `bytes=${start}-${end - 1}` },
     });
-    const total = /^bytes \d+-\d+\/(\d+)$/.exec(
-      response.headers.get("content-range") ?? "",
-    )?.[1];
-    if (response.status !== 206 || !total) {
-      await response.body?.cancel();
-      return null;
+    if (response.status === 206) {
+      const total = /^bytes \d+-\d+\/(\d+)$/.exec(
+        response.headers.get("content-range") ?? "",
+      )?.[1];
+      if (!total) {
+        await response.body?.cancel();
+        return null;
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      let text = "";
+      for (let at = 0; at < bytes.length; at += 0x8000) {
+        text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+      }
+      return { size: Number(total), base64: btoa(text) };
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    let text = "";
-    for (let at = 0; at < bytes.length; at += 0x8000) {
-      text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+    if (response.status === 200) {
+      // Chrome often answers `fetch("blob:...")` with 200 OK even when Range
+      // is requested. Slice the Blob locally so only [start, end) is encoded.
+      const blob = await response.blob();
+      if (!blob.size) return null;
+      const clampedStart = Math.max(0, Math.min(start, blob.size));
+      const clampedEnd = Math.max(clampedStart, Math.min(end, blob.size));
+      const bytes = new Uint8Array(
+        await blob.slice(clampedStart, clampedEnd).arrayBuffer(),
+      );
+      let text = "";
+      for (let at = 0; at < bytes.length; at += 0x8000) {
+        text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+      }
+      return { size: blob.size, base64: btoa(text) };
     }
-    return { size: Number(total), base64: btoa(text) };
+    await response.body?.cancel();
+    return null;
   } catch {
     // A stream, or a file the page has already let go of.
     return null;

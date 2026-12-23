@@ -331,10 +331,42 @@ describe("subtitle usability", () => {
       isUsableSubtitle(
         entry({
           sourceKind: "native-track",
-          nativeTrack: { timing: "timed", cues: [] } as never,
+          nativeTrack: {
+            id: "nt-1",
+            origin: "detected",
+            format: "vtt",
+            timing: "timed",
+            plainText: "Hello",
+            diagnostics: [],
+            cues: [
+              {
+                id: "c0",
+                sourceIndex: 0,
+                startMs: 0,
+                endMs: 2_000,
+                text: "Hello",
+              },
+            ],
+          },
         }),
       ),
     ).toBe(true);
+    expect(
+      isUsableSubtitle(
+        entry({
+          sourceKind: "native-track",
+          nativeTrack: {
+            id: "nt-empty",
+            origin: "detected",
+            format: "vtt",
+            timing: "timed",
+            plainText: "",
+            diagnostics: [],
+            cues: [],
+          },
+        }),
+      ),
+    ).toBe(false);
   });
 });
 

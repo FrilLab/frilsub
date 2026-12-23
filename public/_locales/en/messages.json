@@ -212,6 +212,9 @@
   "audioUnavailable": {
     "message": "This audio resource is no longer available."
   },
+  "audioDurationMismatch": {
+    "message": "The detected audio does not match this video's length."
+  },
   "audioUnsupportedStream": {
     "message": "This stream type can't be read for subtitle generation."
   },
@@ -439,6 +442,9 @@
   },
   "subtitleStatus_inaccessible": {
     "message": "Can't open"
+  },
+  "subtitleStatus_unrelated": {
+    "message": "Not for this video"
   },
   "mediaServerRefused": {
     "message": "The site's server did not share the media file."

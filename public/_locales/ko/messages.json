@@ -212,6 +212,9 @@
   "audioUnavailable": {
     "message": "이 오디오 리소스를 더 이상 사용할 수 없습니다."
   },
+  "audioDurationMismatch": {
+    "message": "감지된 오디오의 길이가 현재 동영상과 일치하지 않습니다."
+  },
   "audioUnsupportedStream": {
     "message": "이 스트림 형식은 자막 생성에 사용할 수 없습니다."
   },
@@ -439,6 +442,9 @@
   },
   "subtitleStatus_inaccessible": {
     "message": "열 수 없음"
+  },
+  "subtitleStatus_unrelated": {
+    "message": "다른 동영상 자막"
   },
   "mediaServerRefused": {
     "message": "사이트 서버가 미디어 파일을 내주지 않았습니다."

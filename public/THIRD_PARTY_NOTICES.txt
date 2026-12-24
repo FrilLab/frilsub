@@ -53,8 +53,12 @@ its src directory. FrilSub's own code stays under the MIT licence.
 @huggingface/transformers: the build removes an unused default address for remote
 WASM files.
 
-Not bundled: the Whisper Base speech model, downloaded only when the user asks
-(OpenAI weights: MIT; ONNX conversion by onnx-community: Apache-2.0).
+Not bundled: the Whisper Base Q8 speech model (~76 MiB), downloaded only when
+the user asks and verified against pinned SHA-256 digests:
+- Model repository: onnx-community/whisper-base
+  Pinned revision: 27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c
+  Source: https://huggingface.co/onnx-community/whisper-base/tree/27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c
+  Licenses: OpenAI Whisper Base weights (MIT); onnx-community ONNX conversion (Apache-2.0).
 
 ==============================================================================
 mediabunny

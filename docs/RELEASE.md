@@ -7,7 +7,7 @@ A successful build, mock or headless run does not prove real-Chrome behavior, mo
 ## Per-PR verification
 
 - Run targeted unit/regression tests, pnpm lint, pnpm typecheck, pnpm test and pnpm build; run pnpm zip when package contents or release artifacts are affected. Run CI and security checks as applicable.
-- Run manual real-Chrome validation only at #75. #56/#61/#65/#69 are consolidated into #75, not passed independent gates. #54/#70 are historical capability evidence; #91 tracks the remaining STT decision.
+- Run manual real-Chrome validation only at #75. #56/#61/#65/#69 are consolidated into #75, not passed independent gates. #54/#70 are historical capability evidence; #91 integrated the maintainer-approved local Whisper Base Q8 STT engine.
 - When a change touches existing behavior, retain relevant checks for permission grant/deny/revoke, tab isolation and cleanup, local text extraction/edit/copy, unchanged original bytes and privacy boundaries.
 - Record the tested commit, Chrome/OS/device, language/model status, result and sanitized evidence. Do not include subtitle contents, signed URLs, credentials, audio or secrets.
 - Keep Chrome 102 as the minimum. Feature-detect newer APIs so older/unsupported Chrome still runs the existing downloader/editor. A milestone smoke is not a claim that every Chrome version, OS, device or language has been covered.
@@ -24,7 +24,7 @@ A successful build, mock or headless run does not prove real-Chrome behavior, mo
 
 - [ ] Use synthetic or otherwise authorized selected audio files/buffers and decoded audio from recorded/on-demand media. Use tab capture only for the approved listening to a recorded video or live broadcast. Do not use live recording, microphone or cloud STT.
 - [ ] Record tested Chrome/OS/hardware, model and language status, output stability, transcription quality, timestamp error, elapsed/media duration and observable resource limits. Do not invent precise timestamps or unmeasured speed claims.
-- [ ] Verify model setup and inference offline. Document reviewed #91 engine decision before real model integration/release. Independent extraction and track workflows can proceed; no-go does not authorize a remote fallback.
+- [ ] Verify model setup and inference offline. Keep the maintainer-approved Whisper Base Q8 engine (#91, `docs/LOCAL_STT_ENGINE.md`) verified against pinned SHA-256 digests; no-go does not authorize a remote fallback.
 
 ## #75 consolidated v2.0 release-candidate gate
 
@@ -76,4 +76,4 @@ Load unpacked from .output/chrome-mv3. The WXT ZIP is written under .output; ens
 
 ## Current store claims
 
-Use the localized v1.0.2 copy in [STORE_LISTING.md](STORE_LISTING.md) for current behavior. It does not claim translation or transcription. Update public copy only for the approved v2.0.0 release and only to match verified #75 results; never claim store availability before confirmed approval.
+Published Chrome Web Store copy remains at v1.0.2 until #85 approval. The prepared v2.0.0 candidate copy in [STORE_LISTING.md](STORE_LISTING.md), [PRIVACY.md](../PRIVACY.md), and the localized READMEs must only be published to the Chrome Web Store for the exact approved v2.0.0 package after #75 passes; never claim store availability before confirmed approval.

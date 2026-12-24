@@ -13,11 +13,10 @@ Through v2.0, audio work is authorized resource discovery/extraction and file/bu
 ## Implementation order (one public v2.0 release)
 
 1. Completed foundation: #53, #54, #55. Historical #70 concluded native Prompt API audio NO-GO. Standalone test pages/builds retired.
-2. Translation: #57 → #58 → #59 → #60.
-3. Overlay and editor: #62 → #63 → #64 → #67.
-4. Recorded audio: #71 independently of STT engine choice, then engine-independent #72 job/track pipeline → #73 → #74. Existing normalized-track integration can proceed without real model inference. Unsupported model states must be truthful.
-5. Resolve #91 (engine choice), finish #72 actual inference and connected generation flow. Alternative engines/dependencies need explicit maintainer approval; no fake transcript or cloud fallback. Do not claim feature complete with required generation unavailable.
-6. Freeze scope and execute #75 as the only integrated real-Chrome manual QA gate. All #56/#61/#65/#69 checklists are consolidated into #75 (not marked passed). Fix blockers, retest and prepare #85; publish only the exact reviewed package after explicit approval.
+2. Implemented translation & export: #57–#60.
+3. Implemented overlay & timed editing: #62–#64, #67.
+4. Implemented recorded-media acquisition, local Whisper Base Q8 STT engine (#91), progressive generation/translation/overlay, complete export, and UI simplification: #71–#74, #91.
+5. **Scope frozen (2026-12-24):** Final integrated real-Chrome QA gate in #75 (consolidating retired standalone gates #56/#61/#65/#69) and exact-package approval/publication in #85. Publish only the exact reviewed 2.0.0 package after explicit maintainer approval.
 
 ## Verification and evidence
 

@@ -1,40 +1,72 @@
 # FrilSub Privacy Policy
 
-Effective date: 2026-11-30.
+Effective date: 2026-12-24 (applies to the FrilSub 2.0.0 release candidate; supersedes the 1.0.2 policy upon 2.0.0 publication).
 
 This Privacy Policy describes how FrilSub handles, uses, and protects user data.
 
+## Local-only processing guarantee
+
+FrilSub performs all subtitle extraction, editing, speech recognition, and translation locally on your device. FrilSub does **not** operate a backend server, require an account, run analytics or telemetry, sell user data, or send subtitle text or audio to any remote AI inference service.
+
 ## Data handled in the browser
 
-When the user turns ON detection and grants the optional host access, FrilSub observes web request metadata for authorized HTTP/HTTPS hosts, and registers candidates only while detection is ON and the top-level and initiating origin match a site explicitly enabled in the current browser session. Multiple tabs of enabled sites can be detected automatically. Other origins are ignored even if Chrome has granted broad access. It registers only requests matching subtitle extensions, known caption/timedtext endpoints, or subtitle-related response content types. It does not record a general network log.
+### 1. Subtitle and media metadata (session-only)
 
-For each detected response, FrilSub temporarily stores the request URL (which may contain signed query parameters), a random entry ID, a display name, an inferred format, the response Content-Type, detection time and top-level page origin. This is stored in `chrome.storage.session`, partitioned by tab, capped at 100 entries per tab and 500 entries total, and cleared when that tab navigates or closes, detection is turned OFF, or any host access is revoked. Chrome session storage is not written to disk and is removed when the browser session ends or the extension is removed. The URL is shown as a filename/endpoint label in the popup, not as a full URL.
+Detection starts **OFF** in every browser session. When the user turns **ON** detection and grants the optional `webRequest` and HTTP/HTTPS host permissions, FrilSub inspects request URL and response `Content-Type` metadata only while detection is ON and the top-level and initiating origins match a site explicitly enabled by the user. Other sites are ignored even when broad host permission is granted. FrilSub does not maintain a general network log.
 
-Subtitle bodies are not captured by webRequest. The extension requests the registered URL only after the user selects an item or clicks its download button. Requests are sent directly from the browser to the original subtitle host, without cookies or credentials, with redirects rejected, no referrer, a 10-second timeout, a 2 MiB response limit and at most two concurrent content requests. Only successful GET subresource candidates with supported response media types are replayed; responses are checked again before use. The response and edits to a selected subtitle are held in popup memory for preview, copy or download and are not persisted. Original downloads preserve response bytes. Text preview uses local format-specific extraction from UTF-8 decoded content. Users can edit the extracted text; copy and the selected row's TXT export use the edited text. The parser never renders active markup or sends content elsewhere. Clicking the logo explicitly opens frillab.com in a new tab without passing subtitle data.
+Detected subtitle and media resource metadata (request URL, random ID, display label, inferred format, response `Content-Type`, detection timestamp, and top-level page origin) is stored strictly in `chrome.storage.session` (in-memory session storage, partitioned by tab and bounded in size). It is cleared automatically when the tab navigates or closes, detection is turned OFF, or permissions are revoked.
 
-FrilSub does not send data to a FrilSub server or any analytics, advertising, tracking, AI or other processing service. The only network destination for an extraction request is the URL the user selected, subject to Chrome's host permissions and the remote server's normal access controls. A site's own requests remain under that site's privacy policy.
+### 2. Authorized subtitle and recorded-media retrieval
 
-When no subtitle is selected, the same editor accepts manually typed or pasted text. Only this independent text is saved in `chrome.storage.session` (up to 65,536 UTF-16 code units), without a site URL or timestamp. It is available while detection is OFF, survives closing the popup, and is cleared on browser session end or by removing the text. Selecting a subtitle does not overwrite it. This text is never sent to any network destination.
+`webRequest` never exposes response bodies. FrilSub fetches a registered subtitle or recorded-media URL only after an explicit user action (selecting a subtitle, downloading it, or clicking **Generate subtitles** / **Resume subtitles** / **Export**). Requests are sent directly from Chrome to the original host without reproducing cookies or authentication headers, subject to Chrome's host permissions and server access controls. When a page holds a video as an in-memory `blob:` URL, FrilSub reads bounded slices from that selected player only after the user requests subtitles; to disambiguate multi-track streams, FrilSub compares resource URLs observed on the page in memory without persisting or transmitting them. DRM-protected media and encrypted streams are refused.
+
+### 3. Temporary decoded audio and selected-tab listening
+
+- **Direct recorded media:** Audio is decoded in bounded time windows in memory for local Whisper speech recognition, zeroed and released immediately after each window is transcribed, and never written to disk or sent over the network.
+- **Selected-tab listening (optional `tabCapture`):** When a video exposes no readable captions or media file (including supported live broadcasts), the user may initiate listening to that one active tab by clicking the disclosed **Generate subtitles** button. Captured tab audio is held only in short in-memory buffers (at most ~30 seconds) until recognized, never persisted, never sent remotely, and stopped immediately on Stop, overlay close, navigation, tab closure, OFF, failure, media replacement, permission revocation, or the 2-hour live-broadcast limit. FrilSub never accesses your microphone, screen capture, or other tabs.
+
+### 4. Generated transcripts, translations, export intents, and manual memo (session-only)
+
+Generated transcripts, derived edits, cached translations, tab-scoped complete export intents (`TabExportIntent`), and manually typed/pasted memo text (up to 65,536 UTF-16 code units) are kept in `chrome.storage.session` so they survive Chrome service-worker suspension without persisting across browser restarts. Tab-scoped subtitle, translation, and export intent state is cleared on navigation, tab close, OFF, or permission revocation. Manually entered memo text contains no site URL or timestamp and is cleared on browser session end or when deleted by the user.
+
+### 5. Persistent local preferences and cached models (`storage.local` and Cache Storage)
+
+The following items are stored locally on your device across browser sessions and contain **no** website URLs, video identifiers, subtitle text, or audio:
+
+- **User preferences (`chrome.storage.local`):** Default/per-source target language preferences, automatic source-language detection setting, optional bounded auto-reload recovery setting, and floating subtitle panel position/width/height.
+- **Speech recognition model (Cache Storage):** The Whisper Base Q8 model (~76 MiB) is downloaded **only** after explicit user action directly from Hugging Face (`https://huggingface.co/onnx-community/whisper-base/resolve/27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c/` and its CDN), verified against pinned SHA-256 checksums, and cached locally on-device for offline reuse until you delete it in **Settings**.
+- **Translation models (Chrome-managed):** When you use local translation, Chrome's built-in Translator API downloads and manages on-device language packs directly through Chrome's own browser infrastructure after explicit user activation.
+
+Network requests are limited strictly to (a) authorized subtitle/media resources on sites you enable after your request, and (b) user-initiated downloads of the pinned speech model files (or Chrome's own built-in translation packs). No subtitle content or audio is ever uploaded.
+
+### 6. User-initiated file downloads and clipboard
+
+Saving a subtitle file (TXT, SRT, VTT, or unchanged original bytes) uses a temporary local `Blob` URL and anchor click initiated from the popup; copying uses the clipboard only after an explicit click. Previously saved files on your device remain under your control. Clicking the FrilSub logo opens `https://frillab.com` in a new tab without passing any page or subtitle data.
 
 ## Permissions
 
-- Optional `webRequest` (requested together with host access on ON): inspect request URL and response Content-Type metadata to detect likely subtitles. Response bodies are not available through this API and are not collected passively.
-- `storage`: use `storage.session` for the ON/OFF preference, enabled sites, manually entered editor text and temporary tab-isolated detection entries so they survive a service worker restart but not a browser restart.
-- `activeTab`: temporarily read the active page URL when the user opens the popup to identify the site explicitly enabled with the ON switch. Tab navigation/removal events do not require the broader tabs permission.
-- Optional host access `http://*/*` and `https://*/*`: On first activation the ON switch requests both host patterns together for unknown cross-origin subtitle servers. Chrome requires explicit consent; the grant is not requested at installation. Chrome may expose request metadata across granted origins, but FrilSub records candidates only for explicitly enabled site origins with matching top-level and initiating origins. Existing grants are reused. Turning OFF pauses all capture without revoking Chrome-managed permissions. Restricted pages and access-controlled requests remain unsupported.
+| Permission | Type | Purpose |
+| --- | --- | --- |
+| `storage` | Required | Stores session-scoped tab state (`storage.session`) and local language/panel preferences (`storage.local`). |
+| `activeTab` | Required | Temporarily reads the active tab's URL when you open the popup to identify the site enabled with the ON switch. |
+| `offscreen` | Required | Runs local speech recognition and translation in a hidden extension document on Chrome 116+ without opening a tab; grants no access to websites, microphone, or screen. |
+| `webRequest` | Optional | Requested with HTTP/HTTPS host access on ON to observe subtitle/media URL and `Content-Type` metadata only (never response bodies). |
+| `scripting` | Optional | Requested on subtitle/overlay activation to discover video players, read playback time, and render the floating subtitle panel on enabled pages. |
+| `tabCapture` | Optional | Requested only on explicit subtitle generation to listen to the one selected tab when no readable captions or media source is exposed. |
+| `http://*/*`, `https://*/*` | Optional host access | Requested on ON so cross-origin subtitle/media servers can be detected and fetched after user action; monitoring stays strictly scoped to explicitly enabled site origins. |
 
-FrilSub does not request `downloads`, `clipboardWrite`, `clipboardRead`, `tabs`, `scripting`, `cookies`, `history`, `debugger`, `webRequestBlocking` or `unlimitedStorage`. Download uses a temporary Blob URL and anchor click; copy uses the clipboard after an explicit click.
+FrilSub does **not** request `downloads`, `clipboardWrite`, `clipboardRead`, `tabs`, `cookies`, `history`, `debugger`, `webRequestBlocking`, `unlimitedStorage`, microphone, or screen-capture permissions.
 
 ## User controls and retention
 
-Users grant optional host access using the ON switch and Chrome's native prompt and can revoke it in Chrome's extension site access settings. Detection starts OFF in a new browser session. Turning it OFF clears all capture metadata and badges and aborts in-flight requests, but retains the enabled-site list for that session. Any permission removal conservatively turns detection OFF and clears that list, capture metadata, badges and preview. If full HTTP/HTTPS host access is removed, FrilSub also releases the optional webRequest API permission. Chrome itself may retain previously granted host permissions across browser restarts; FrilSub checks and reuses those permissions instead of asking again. A short-lived activation intent (tab, origin, random ID and creation time) is held in session storage for up to two minutes of validity to complete native consent if the popup closes. It is cleared on completion, cancellation, navigation, OFF or revocation. No settings or subtitle data are written to storage.local. Previously saved copies/downloads cannot be revoked. No subtitle data is kept in persistent extension storage. Copies and files saved by a user remain under the user's control.
+- Detection starts OFF each browser session. Turning OFF stops all active capture/jobs and clears tab detection and subtitle session data.
+- Revoking any optional permission stops capture, turns detection OFF, and clears session data; revoking HTTP/HTTPS host access also releases optional `webRequest`.
+- You can delete the locally cached speech model at any time in **Settings**.
 
 ## Chrome Web Store Limited Use Compliance
 
-FrilSub's use of user data complies with the Chrome Web Store User Data Policy, including its Limited Use requirements.
-
-FrilSub does not sell user data, use it for advertising or creditworthiness assessments, or transfer it for purposes unrelated to its disclosed single purpose.
+FrilSub's use of user data complies with the Chrome Web Store User Data Policy, including its Limited Use requirements. FrilSub does not sell user data, use it for advertising or creditworthiness assessments, or transfer it for purposes unrelated to its single purpose of handling web-video subtitles.
 
 ## Contact
 
-For privacy questions, open an issue at [github.com/mors119/frilsub](https://github.com/mors119/frilsub/issues) without including private subtitle URLs or content. Report security issues using [SECURITY.md](SECURITY.md).
+For privacy questions, open an issue at [github.com/FrilLab/frilsub](https://github.com/FrilLab/frilsub/issues) without including private subtitle URLs or content. Report security issues via [SECURITY.md](SECURITY.md).

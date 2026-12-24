@@ -413,6 +413,55 @@ Google Chrome 159.0.8154.113 on macOS (arm64), production MV3 extension build (`
 
 Not tested interactively in Chrome without bypassing Chrome's native permission prompts (requires manual human QA in `#75` with real user clicks on Chrome's optional permission dialogs): granting/denying/revoking `webRequest`/`scripting`/`tabCapture`, live Whisper model download/delete/regeneration and STT inference on the updated two-action UI, live Chrome Translator model download and overlay rendering, live tab-listening fallback on YouTube or DRM/live pages, and interactive reload recovery on live websites. Do not claim YouTube direct-audio support from tab listening.
 
+### Playback experience and performance, 2026-12-24
+
+Commit `1f514af` (PR #157) against `main` at `7cf8a65`. Google Chrome 159.0.8154.113, macOS (arm64), Apple M2 with 8 GB, production build, version still `1.0.2`. Synthetic speech with known line times unless noted. The test copy's manifest had site access and permissions granted beforehand, the popup was opened by script, and a Chrome testing switch allowed tab sound without a toolbar click.
+
+Speed, with the speech model and language pair already on the computer:
+
+| Measured | Result | Target |
+| --- | --- | --- |
+| Captions, first translated line | median 0.16 s, slowest 0.44 s (7 videos in a row) | 1–2 s |
+| Same on `main` | 0.43–0.47 s in 3 of 5 videos; 2 of 5 were not translated within 15 s | |
+| MP4 without captions, first translated line | median 2.8 s, slowest 2.8 s (5 runs) | about 5 s |
+| Same on `main` | median 2.7 s, slowest 2.9 s (5 runs): no difference | |
+| HLS, DASH, MP4 in same-origin, cross-origin and nested frames | 2.9–3.0 s (one run each) | about 5 s |
+| Jump to a translated line | median 5–8 ms, P95 12–13 ms (30 jumps each in a caption and a speech job) | 100 ms |
+| Jump to a line not translated yet, 75-minute captions | 0.13–0.21 s (4 jumps) | |
+| Jump to speech not recognized yet, 30-minute MP4 | median 1.4 s, slowest 2.2 s (6 jumps) | |
+| Look-ahead after 14 s of playback | about 2 minutes of finished subtitles | 30–60 s |
+| Listening, first translated line | 5.7–8.0 s (4 runs) | |
+| Listening, how far lines are behind | median 3–4 s, P95 6 s; at 1.5x with a jump 6 s and 10 s of video time | |
+
+Timing error is separate from this delay. Cues from files start 0.12–0.15 s early at the median, at most 0.5 s at P95. While listening they start 0.3–0.5 s early at the median, because the model places a sentence in the pause before it; the captured sound itself was placed within 60 ms.
+
+Where the time goes for speech: loading the model 0.65 s, language detection 0.84 s, the first recognition 1.07 s, the first translation 0.05 s. In 16.7 s of translating 1,097 lines, the page used 0.2 s of processor time, the offscreen document 0.03 s and the service worker 1.4 s, part of it the measurement itself. Cue scans, sorting, native cues and drawing are therefore no bottleneck, and nothing was changed there. The service worker writes the whole state with each update (50 MB in that job); this delays nothing the viewer sees, so updates still carry the whole track.
+
+| Checked | Result | Evidence |
+| --- | --- | --- |
+| Fullscreen, 13 page layouts | PASS after fix | `main` showed nothing in 4 of them: hostile player styles, a player that removes unknown children, two shadow tree layouts |
+| Fullscreen before FrilSub was opened, in the page and in a frame | PASS | Subtitles in the fullscreen player, back in the page afterwards |
+| Six entries and exits | PASS | 1,702 frames during speech, none without its subtitle |
+| Fullscreen during speech recognition and listening | PASS | Same job, exactly one display in all 72 samples, also as a native track |
+| Quick changes; another frame fullscreen; service worker stopped meanwhile | PASS | No moment with two panels, no panel in the other frame, panel goes on |
+| 0.5x, 1x, 1.5x (listening), 2x | PASS | Subtitles during 99–100% of speech after the first translation without jumps |
+| English to Korean, Korean to English, found automatically | PASS | Also with an unknown source and the model ready |
+| Translation model needing a click | PASS | One control; the same job went on, first line 0.7 s after the click |
+| Video in the viewer's language | PASS after fix | Original shown, nothing translated |
+| Next video after a cancelled translation | PASS after fix | `main`: 0 of 15 lines. Now 15 of 15 |
+| MP4 of 75 minutes | PASS | 1,069 cues, all translated, in 391 s. Extension memory rose to about 850 MB in the first minutes, stayed there (peak 885 MB) and was 171 MB after the end. No long task on the page |
+| Offline after both downloads | PASS | Every other address blocked: 2.8–2.9 s to the first translated line |
+| Original caption file | PASS | Listed on its own; the download is byte for byte what the server sent |
+| Settings, language pair ahead of time | PASS | Japanese to English, 2.8 s after the click |
+| YouTube, listening and fullscreen | PARTIAL | 11 cues, first translated line after 13.4 s; the panel moved into YouTube's player and back. YouTube's player then stopped with "Something went wrong", as it did earlier without any extension |
+| YouTube with captions | BLOCKED | YouTube sent empty caption files to the automated browser again |
+
+`requestVideoFrameCallback` is not used: it fires once per video frame, 200 ms apart in the 5-frames-per-second test files, and not for sound alone, while drawing per screen frame already follows a jump within 13 ms.
+
+If detection is turned on only after a video in a frame has loaded, its file is not found and FrilSub offers to listen; reloading the page helps. `main` does the same.
+
+Not tested: Chrome's own permission prompts and a real toolbar click, YouTube with captions, a live broadcast, adverts and quality changes with this commit, listening for longer than a minute, other real sites with this commit, other computers and systems, and Chrome versions before 159.
+
 ## Maintainer decisions
 
 Approved on 2026-12-18:

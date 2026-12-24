@@ -43,6 +43,7 @@ import {
   rememberPartialTranslation,
   requiresSpeechRerecognition,
   resetTabPanelStateWriteCache,
+  resolveGeneratedAudioResourceId,
   saveTabPanelState,
   shouldAutoTranslateAfterLanguageChange,
   shouldStopJobOnOverlayClose,
@@ -681,6 +682,25 @@ describe("automatic language application, re-recognition rules, and rapid cache 
       selectedSourceKind: "detected",
     };
     expect(requiresSpeechRerecognition(detectedState, "ja")).toBe(false);
+
+    // Standalone translate job's sourceId is a subtitle ID, not the audio ID.
+    expect(
+      resolveGeneratedAudioResourceId({
+        activeJob: {
+          jobId: "tr:1:x",
+          kind: "translate",
+          tabRevision: 0,
+          documentId: "doc-1",
+          playerId: "p1",
+          sourceId: "gen-1",
+          sourceLanguage: "",
+          targetLanguage: "ko",
+          status: "translating",
+          updatedAt: 1,
+        },
+        recognizedOriginalTrack: genTrack,
+      }),
+    ).toBe("audio-1");
   });
 
   it("reuses cached translations cleanly across rapid target switches (KO -> JA -> KO)", () => {

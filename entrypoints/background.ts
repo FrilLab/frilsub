@@ -156,6 +156,7 @@ import {
   panelHostFrameId,
   rememberPartialTranslation,
   requiresSpeechRerecognition,
+  resolveGeneratedAudioResourceId,
   resolveRunnerUpdateTracks,
   returnPanelToPage,
   sameLanguageState,
@@ -1436,10 +1437,7 @@ async function applyLanguageChangeForTab(
   if (requiresSpeechRerecognition(existing, nextSource)) {
     const wasListening = isListening(existing);
     const oldSourceId = existing.selectedSourceId;
-    const oldAudioId =
-      existing.activeJob?.sourceId ??
-      existing.recognizedOriginalTrack?.generated?.sourceAudioId ??
-      null;
+    const oldAudioId = resolveGeneratedAudioResourceId(existing);
     const oldWasAuto =
       existing.recognizedOriginalTrack?.generated?.languageMode !== "manual";
     await cancelRunnerJob(tabId);

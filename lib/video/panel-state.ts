@@ -1005,6 +1005,20 @@ export function isTranslationIncomplete(state: TabPanelState): boolean {
   );
 }
 
+/**
+ * Resolves the underlying audio resource ID for a generated transcript without
+ * mistaking a standalone translation job's `sourceId` (a subtitle track ID)
+ * for an audio resource ID.
+ */
+export function resolveGeneratedAudioResourceId(
+  state: Pick<TabPanelState, "activeJob" | "recognizedOriginalTrack">,
+): string | null {
+  if (state.activeJob && state.activeJob.kind !== "translate") {
+    return state.activeJob.sourceId;
+  }
+  return state.recognizedOriginalTrack?.generated?.sourceAudioId ?? null;
+}
+
 export function findCachedTabTranslation(
   state: Pick<TabPanelState, "cachedTranslations"> &
     Partial<

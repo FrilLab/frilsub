@@ -2459,7 +2459,7 @@ export default function App() {
   return (
     <main className="popup">
       {/* 1. Header */}
-      <div ref={headerLanguagesRef}>
+      <div className="header-stack" ref={headerLanguagesRef}>
         <header className="header">
           <a
             href="https://frillab.com"

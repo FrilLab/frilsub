@@ -470,12 +470,6 @@
   "exportPartial": {
     "message": "完成済み字幕のみ保存"
   },
-  "exportCompletesAutomatically": {
-    "message": "不足部分を完成させてから保存します。"
-  },
-  "exportPartialOption": {
-    "message": "部分のみ"
-  },
   "exportWaiting": {
     "message": "完全な$1を準備中…"
   },

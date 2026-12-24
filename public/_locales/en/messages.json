@@ -470,12 +470,6 @@
   "exportPartial": {
     "message": "Ready subtitles only"
   },
-  "exportCompletesAutomatically": {
-    "message": "Missing parts will be completed before saving."
-  },
-  "exportPartialOption": {
-    "message": "Partial only"
-  },
   "exportWaiting": {
     "message": "Preparing complete $1…"
   },

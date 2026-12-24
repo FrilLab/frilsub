@@ -38,7 +38,6 @@ FrilSub is a local-first web-video subtitle downloader, generator, editor and tr
 ## Verification and release
 
 - For v2.0, export saves only currently available subtitles in the selected view. Do not start or resume transcription, translation, media fetching or model downloads from export. Completing missing ranges on export is deferred until after launch.
-
 - Retire standalone development-only PoC UI/builds. Retain reusable libraries, test fixtures, unit tests and historical evidence. Feature UI belongs to actual production workflows.
 - Implement one focused PR per feature issue; stack branches against their dependencies if awaiting human review. Do not automatically merge.
 

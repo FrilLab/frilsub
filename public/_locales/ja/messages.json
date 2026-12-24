@@ -272,6 +272,12 @@
   "resumeRemaining": {
     "message": "字幕を再開"
   },
+  "translationPartialNotice": {
+    "message": "翻訳が途中までです。"
+  },
+  "resumeTranslation": {
+    "message": "再開"
+  },
   "languageSettings": {
     "message": "言語設定"
   },

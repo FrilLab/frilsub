@@ -272,6 +272,12 @@
   "resumeRemaining": {
     "message": "자막 이어서 생성"
   },
+  "translationPartialNotice": {
+    "message": "번역이 일부만 완료되었습니다."
+  },
+  "resumeTranslation": {
+    "message": "이어하기"
+  },
   "languageSettings": {
     "message": "언어 설정"
   },

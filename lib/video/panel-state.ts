@@ -975,6 +975,36 @@ export function shouldStopJobOnOverlayClose(state: TabPanelState): boolean {
   return !keepsExport;
 }
 
+/**
+ * Distinguishes ready-to-display partial translations from fully translated
+ * tracks (for example after explicit cancellation or partial cue failures).
+ */
+export function isTranslationIncomplete(state: TabPanelState): boolean {
+  const effectiveOriginal =
+    state.editedOriginalTrack ??
+    state.originalTrack ??
+    state.recognizedOriginalTrack;
+  if (!effectiveOriginal || !state.translatedTrack) return false;
+  if (state.translationFailedIds.length > 0) return true;
+  if (
+    effectiveOriginal.timing === "timed" &&
+    state.translatedTrack.timing === "timed"
+  ) {
+    const done = new Set(
+      state.translatedTrack.cues
+        .filter((cue) => cue.text.trim())
+        .map((cue) => cue.id),
+    );
+    return effectiveOriginal.cues.some(
+      (cue) => cue.text.trim() && !done.has(cue.id),
+    );
+  }
+  return (
+    Boolean(effectiveOriginal.plainText.trim()) &&
+    !state.translatedTrack.plainText.trim()
+  );
+}
+
 export function findCachedTabTranslation(
   state: Pick<TabPanelState, "cachedTranslations"> &
     Partial<

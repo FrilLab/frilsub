@@ -272,6 +272,12 @@
   "resumeRemaining": {
     "message": "Resume subtitles"
   },
+  "translationPartialNotice": {
+    "message": "Translation incomplete."
+  },
+  "resumeTranslation": {
+    "message": "Resume"
+  },
   "languageSettings": {
     "message": "Language settings"
   },

@@ -149,6 +149,7 @@ import {
   isCurrentPanel,
   isExportIntentValidForState,
   isStaleJobUpdate,
+  isTranslationIncomplete,
   mediaSessionIdentityForState,
   type PanelGenerationStatus,
   type PanelTranslationStatus,
@@ -423,6 +424,8 @@ async function cancelJobKeepingProgress(
         },
       )
     : null;
+  const partialTranslation =
+    Boolean(existing.translatedTrack) && isTranslationIncomplete(existing);
   return {
     ...existing,
     ...(tracks
@@ -444,7 +447,17 @@ async function cancelJobKeepingProgress(
       ...(partial && !record ? { noticeKey: NOT_STORED } : {}),
     },
     translationStatus: existing.translatedTrack
-      ? { state: "ready" }
+      ? {
+          state: "ready",
+          ...(partialTranslation
+            ? {
+                progress: {
+                  stage: "partially_completed" as const,
+                  percent: null,
+                },
+              }
+            : {}),
+        }
       : { state: "idle" },
   };
 }
@@ -2360,11 +2373,11 @@ async function handlePanelPrimaryAction(
       existing.editedOriginalTrack ??
       existing.originalTrack ??
       existing.recognizedOriginalTrack;
-    await forgetChosenView(tabId);
     if (existingSource && existing.selectedSourceId && !request.resume) {
       const res = await startTranslationForTab(tabId, {
         allowTranslationDownload: false,
         focusRunnerForConsent: true,
+        preserveView: true,
       });
       if (!res.ok && typeof res.error === "string") {
         return {
@@ -2377,6 +2390,7 @@ async function handlePanelPrimaryAction(
       }
       return { done: true as const, reply: res };
     }
+    await forgetChosenView(tabId);
 
     const authOrigin = await authorizedOrigin(tabId);
     if (!authOrigin || authOrigin !== tabOrigin) {
@@ -4921,7 +4935,7 @@ async function handle(
         ...(message.targetManual !== undefined
           ? { targetManual: message.targetManual }
           : {}),
-        allowTranslationDownload: Boolean(message.allowTranslationDownload),
+        allowTranslationDownload: false,
         focusRunnerForConsent: false,
       });
     });
@@ -5234,10 +5248,13 @@ async function handle(
       if (message.revision !== revisionFor(message.tabId)) {
         return { ok: false, error: "staleRevision" };
       }
-      await forgetChosenView(message.tabId);
+      if (!message.preserveView) {
+        await forgetChosenView(message.tabId);
+      }
       return startTranslationForTab(message.tabId, {
         allowTranslationDownload: Boolean(message.allowTranslationDownload),
         focusRunnerForConsent: Boolean(message.focusRunnerForConsent),
+        preserveView: Boolean(message.preserveView),
       });
     });
   }

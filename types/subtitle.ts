@@ -216,7 +216,6 @@ export type ExtensionMessage =
       sourceLanguage: string;
       targetLanguage: string;
       targetManual?: boolean;
-      allowTranslationDownload?: boolean;
     }
   | {
       type: "SET_TAB_VIEW";
@@ -288,6 +287,7 @@ export type ExtensionMessage =
       revision: number;
       allowTranslationDownload?: boolean;
       focusRunnerForConsent?: boolean;
+      preserveView?: boolean;
     }
   | {
       type: "REQUEST_TAB_EXPORT";

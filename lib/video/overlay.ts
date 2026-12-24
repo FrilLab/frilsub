@@ -2409,15 +2409,20 @@ export function mountFloatingSubtitlePanel(
     translateBtn.disabled = !isBusy && !canTriggerPrimary;
     translateBtn.setAttribute("data-active", String(isBusy));
     // Translation runs automatically on language change. Keep the button only
-    // while active (stop), when generating without captions, or on failure (retry).
-    const showRetry =
+    // while active (stop), when generating without captions, on failure (retry),
+    // when an earlier cancelled/partial translation is incomplete (resume), or
+    // when viewing Translation with no translated cues yet.
+    const showRetryOrResume =
       payload.hasOriginalTrack &&
-      payload.translationStatus.state === "error" &&
-      !payload.sameLanguage;
+      !payload.sameLanguage &&
+      payload.translationStatus.state !== "needs_consent" &&
+      (payload.translationStatus.state === "error" ||
+        Boolean(payload.translationIncomplete) ||
+        (!payload.hasTranslatedTrack && payload.view === "translated"));
     const showGenerate =
       !payload.hasOriginalTrack && Boolean(payload.canGenerateAudio);
     translateBtn.style.display =
-      isBusy || showGenerate || showRetry ? "" : "none";
+      isBusy || showGenerate || showRetryOrResume ? "" : "none";
 
     resumeBtn.title = labels.resume;
     resumeBtn.setAttribute("aria-label", labels.resume);

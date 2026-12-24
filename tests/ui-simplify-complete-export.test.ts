@@ -30,9 +30,15 @@ import {
   readOriginalSubtitleBytes,
 } from "../lib/subtitles/parser";
 import {
+  buildFloatingPanelPayload,
+  shouldShowOverlayTranslateAction,
+} from "../lib/video/panel-payload";
+import {
   createEmptyTabPanelState,
+  DEFAULT_FLOATING_PANEL_POSITION,
   findCachedTabTranslation,
   isExportIntentValidForState,
+  isTranslationIncomplete,
   mediaSessionIdentityForState,
   rememberPartialTranslation,
   requiresSpeechRerecognition,
@@ -42,6 +48,7 @@ import {
   shouldStopJobOnOverlayClose,
   type TabExportIntent,
   type TabPanelState,
+  translatedTexts,
   upsertCachedTabTranslation,
 } from "../lib/video/panel-state";
 import type { LocalSttEngine } from "../types/stt";
@@ -1148,5 +1155,133 @@ describe("UI simplification, Settings layout, and single language control across
     expect(restored).not.toBeNull();
     if (!restored) return;
     expect(Buffer.from(restored)).toEqual(Buffer.from(bytes));
+  });
+});
+
+describe("PR #161 review regressions (P1 & P2)", () => {
+  it("P1: keeps language selection, view switching, and export free of undisclosed model preparation", () => {
+    // Initial language selection before subtitles exist never triggers translation.
+    const emptyBefore = createEmptyTabPanelState(
+      1,
+      0,
+      "https://example.test",
+      "ko",
+      "doc-1",
+    );
+    const emptyAfter: TabPanelState = {
+      ...emptyBefore,
+      sourceLanguage: "en",
+      targetLanguage: "ja",
+    };
+    expect(
+      shouldAutoTranslateAfterLanguageChange(
+        emptyBefore,
+        emptyAfter,
+        undefined,
+      ),
+    ).toBe(false);
+
+    // Audit App.tsx so only explicitly disclosed/consented handlers call prepareTranslationPair.
+    const popupSrc = readFileSync(
+      resolve(process.cwd(), "entrypoints/popup/App.tsx"),
+      "utf8",
+    );
+    const extractBlock = (marker: string) => {
+      const start = popupSrc.indexOf(marker);
+      expect(start).toBeGreaterThan(-1);
+      return popupSrc.slice(start, start + 1_200);
+    };
+    expect(extractBlock("const changeSourceLanguage =")).not.toContain(
+      "prepareTranslationPair",
+    );
+    expect(extractBlock("const changeTargetLanguage =")).not.toContain(
+      "prepareTranslationPair",
+    );
+    expect(extractBlock("const handleChangeView =")).not.toContain(
+      "prepareTranslationPair",
+    );
+    expect(extractBlock("const exportView =")).not.toContain(
+      "prepareTranslationPair",
+    );
+    expect(extractBlock("const exportView =")).toContain(
+      "allowTranslationDownload: false",
+    );
+    expect(extractBlock("const exportView =")).toContain(
+      "allowSttModelDownload: false",
+    );
+  });
+
+  it("P2: preserves contextual overlay resume for cancelled partial detected-subtitle translations and reuses finished cues", () => {
+    stubLocaleChrome("en");
+    const original = makeTimedTrack(
+      "det-1",
+      [
+        { startMs: 0, endMs: 1_000, text: "One" },
+        { startMs: 1_000, endMs: 2_000, text: "Two" },
+        { startMs: 2_000, endMs: 3_000, text: "Three" },
+      ],
+      { origin: "detected", language: "en" },
+    );
+    const partialTranslated = makeTimedTrack(
+      "det-1:translated:ko",
+      [
+        { startMs: 0, endMs: 1_000, text: "하나" },
+        { startMs: 1_000, endMs: 2_000, text: "" },
+        { startMs: 2_000, endMs: 3_000, text: "" },
+      ],
+      { origin: "translated", language: "ko", sourceTrackId: "det-1" },
+    );
+    const fullTranslated = makeTimedTrack(
+      "det-1:translated:ko",
+      [
+        { startMs: 0, endMs: 1_000, text: "하나" },
+        { startMs: 1_000, endMs: 2_000, text: "둘" },
+        { startMs: 2_000, endMs: 3_000, text: "셋" },
+      ],
+      { origin: "translated", language: "ko", sourceTrackId: "det-1" },
+    );
+
+    const partialState: TabPanelState = {
+      ...createEmptyTabPanelState(1, 0, "https://example.test", "ko", "doc-1"),
+      selectedSourceKind: "detected",
+      selectedSourceId: "det-1",
+      recognizedOriginalTrack: original,
+      originalTrack: original,
+      translatedTrack: partialTranslated,
+      view: "translated",
+      viewChosen: true,
+      translationStatus: {
+        state: "ready",
+        progress: { stage: "partially_completed", percent: null },
+      },
+    };
+
+    // Distinguishes ready-to-display partial cues from fully translated.
+    expect(isTranslationIncomplete(partialState)).toBe(true);
+    const partialPayload = buildFloatingPanelPayload(
+      partialState,
+      DEFAULT_FLOATING_PANEL_POSITION,
+    );
+    expect(partialPayload.translationIncomplete).toBe(true);
+    expect(shouldShowOverlayTranslateAction(partialPayload)).toBe(true);
+
+    // Resuming reuses previously translated cues without duplicating work.
+    expect(translatedTexts(partialTranslated, original, "ko")).toEqual({
+      "cue-0": "하나",
+    });
+
+    // Once all cues are translated, contextual button hides again.
+    const completeState: TabPanelState = {
+      ...partialState,
+      translatedTrack: fullTranslated,
+      translationStatus: { state: "ready" },
+    };
+    expect(isTranslationIncomplete(completeState)).toBe(false);
+    const completePayload = buildFloatingPanelPayload(
+      completeState,
+      DEFAULT_FLOATING_PANEL_POSITION,
+    );
+    expect(completePayload.translationIncomplete).toBe(false);
+    expect(shouldShowOverlayTranslateAction(completePayload)).toBe(false);
   });
 });

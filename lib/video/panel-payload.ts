@@ -19,6 +19,7 @@ import {
 import {
   type FloatingPanelPosition,
   isActiveJobRunning,
+  isTranslationIncomplete,
   panelHostFrameId,
   type TabPanelState,
 } from "./panel-state";
@@ -278,9 +279,7 @@ export function buildFloatingPanelPayload(
     hasOriginalTrack,
     hasOriginalTiming: originalCues.length > 0,
     hasTranslatedTrack: Boolean(state.translatedTrack),
-    translationIncomplete:
-      Boolean(state.translatedTrack) &&
-      translatedCues.length < originalCues.length,
+    translationIncomplete: isTranslationIncomplete(state),
     sameLanguage: foundErrorKey === "translationRouteSameLanguage",
     canGenerateAudio,
     primaryActionKind,
@@ -319,4 +318,45 @@ export function buildFloatingPanelPayload(
     position,
     labels: buildFloatingPanelLabels(),
   };
+}
+
+/**
+ * Whether the floating overlay exposes its contextual translation action button:
+ * visible while busy (stop), when generating without captions, when translation
+ * failed, when a partial/cancelled translation is incomplete, or when viewing
+ * Translation with no translated cues yet. Hidden once fully translated.
+ */
+export function shouldShowOverlayTranslateAction(
+  payload: Pick<
+    FloatingPanelPayload,
+    | "hasOriginalTrack"
+    | "hasTranslatedTrack"
+    | "translationIncomplete"
+    | "sameLanguage"
+    | "canGenerateAudio"
+    | "view"
+    | "generationStatus"
+    | "translationStatus"
+  >,
+): boolean {
+  const isBusy =
+    payload.generationStatus.state === "extracting" ||
+    payload.generationStatus.state === "downloading" ||
+    payload.generationStatus.state === "generating" ||
+    payload.translationStatus.state === "detecting" ||
+    payload.translationStatus.state === "downloading" ||
+    payload.translationStatus.state === "translating";
+  if (isBusy) return true;
+  if (!payload.hasOriginalTrack) return Boolean(payload.canGenerateAudio);
+  if (
+    payload.sameLanguage ||
+    payload.translationStatus.state === "needs_consent"
+  ) {
+    return false;
+  }
+  return (
+    payload.translationStatus.state === "error" ||
+    Boolean(payload.translationIncomplete) ||
+    (!payload.hasTranslatedTrack && payload.view === "translated")
+  );
 }

@@ -110,6 +110,7 @@ import {
   hydrateTabPanelState,
   isActiveJobRunning,
   isExportIntentValidForState,
+  isTranslationIncomplete,
   type SubtitleViewMode,
   type TabPanelState,
 } from "../../lib/video/panel-state";
@@ -1371,7 +1372,6 @@ export default function App() {
     nextSource: string,
     nextTarget: string,
     targetManual?: boolean,
-    allowTranslationDownload?: boolean,
   ) => {
     if (targetManual !== false) {
       setPreferredTarget(nextTarget);
@@ -1385,9 +1385,6 @@ export default function App() {
         sourceLanguage: nextSource,
         targetLanguage: nextTarget,
         ...(targetManual !== undefined ? { targetManual } : {}),
-        ...(allowTranslationDownload !== undefined
-          ? { allowTranslationDownload }
-          : {}),
       })
       .catch(() => null)) as Reply<{ panelState: TabPanelState }> | null;
     if (res?.ok && res.panelState) {
@@ -1398,19 +1395,6 @@ export default function App() {
 
   const handleChangeView = async (nextView: SubtitleViewMode) => {
     if (tabId === null) return;
-    if (nextView === "translated" && !panelState?.translatedTrack) {
-      const knownSrc =
-        sourceLanguage ||
-        detectedSourceLanguage ||
-        panelState?.originalTrack?.language ||
-        "";
-      const normSrc = knownSrc
-        ? (normalizeTranslationLanguageTag(knownSrc) ?? "")
-        : "";
-      if (normSrc && !areSameTranslationLanguage(normSrc, targetLanguage)) {
-        void prepareTranslationPair(normSrc, targetLanguage);
-      }
-    }
     const res = (await chrome.runtime
       .sendMessage({
         type: "SET_TAB_VIEW",
@@ -1633,7 +1617,13 @@ export default function App() {
         const sameLanguage =
           Boolean(effectiveChosenSource) &&
           areSameTranslationLanguage(effectiveChosenSource, targetLanguage);
-        if (!translatedTrack && !isTranslating && !sameLanguage) {
+        const incompleteTranslation =
+          panelState !== null && isTranslationIncomplete(panelState);
+        if (
+          (!translatedTrack || incompleteTranslation) &&
+          !isTranslating &&
+          !sameLanguage
+        ) {
           await handleStartTranslation(mayDownloadTranslation, true);
         }
         setCloseFor("start");
@@ -1665,6 +1655,7 @@ export default function App() {
     allowTranslationDownload = false,
     /** The original is as good when it is already in the viewer's language. */
     acceptsOriginal = false,
+    preserveView = false,
   ) => {
     if (tabId === null) return;
     const res = (await chrome.runtime
@@ -1674,6 +1665,7 @@ export default function App() {
         revision: tabRevisionRef.current,
         allowTranslationDownload,
         focusRunnerForConsent: false,
+        preserveView,
       })
       .catch(() => ({ ok: false, error: "translationFailed" }))) as Reply<{
       panelState?: TabPanelState;
@@ -1900,18 +1892,6 @@ export default function App() {
       exportTrack(format, view, true);
       return;
     }
-    const knownSrc =
-      sourceLanguage || detectedSourceLanguage || sourceTrack?.language || "";
-    const normSrc = knownSrc
-      ? (normalizeTranslationLanguageTag(knownSrc) ?? "")
-      : "";
-    const mayDownloadTranslation =
-      view === "translated" &&
-      Boolean(normSrc) &&
-      !areSameTranslationLanguage(normSrc, targetLanguage);
-    if (mayDownloadTranslation) {
-      void prepareTranslationPair(normSrc, targetLanguage);
-    }
     const res = (await chrome.runtime
       .sendMessage({
         type: "REQUEST_TAB_EXPORT",
@@ -1919,8 +1899,8 @@ export default function App() {
         revision: tabRevisionRef.current,
         format,
         view,
-        allowSttModelDownload: modelMissing !== null,
-        allowTranslationDownload: mayDownloadTranslation,
+        allowSttModelDownload: false,
+        allowTranslationDownload: false,
       })
       .catch(() => ({ ok: false, error: "exportUnfinished" }))) as Reply<{
       immediate?: boolean;
@@ -2321,14 +2301,11 @@ export default function App() {
     );
   };
 
+  // Language changes are strictly preference-only until processing is active
+  // (using already-available local models automatically; missing models prompt
+  // for explicit user-initiated download consent).
   const changeSourceLanguage = (lang: string) => {
-    const normSrc = lang ? (normalizeTranslationLanguageTag(lang) ?? "") : "";
-    const mayDownload =
-      Boolean(normSrc) && !areSameTranslationLanguage(normSrc, targetLanguage);
-    if (mayDownload) {
-      void prepareTranslationPair(normSrc, targetLanguage);
-    }
-    void handleChangeLanguages(lang, targetLanguage, false, mayDownload);
+    void handleChangeLanguages(lang, targetLanguage, false);
     if (!hasActiveSubtitle) {
       setMemoSourceLanguage(lang);
       invalidateMemoTranslation();
@@ -2336,24 +2313,12 @@ export default function App() {
     }
   };
   const changeTargetLanguage = (lang: string) => {
-    const knownSrc =
-      sourceLanguage ||
-      detectedSourceLanguage ||
-      panelState?.originalTrack?.language ||
-      "";
-    const normSrc = knownSrc
-      ? (normalizeTranslationLanguageTag(knownSrc) ?? "")
-      : "";
-    const mayDownload =
-      Boolean(normSrc) && !areSameTranslationLanguage(normSrc, lang);
-    if (mayDownload) {
-      void prepareTranslationPair(normSrc, lang);
-    }
-    void handleChangeLanguages(sourceLanguage, lang, true, mayDownload);
+    void handleChangeLanguages(sourceLanguage, lang, true);
     if (!hasActiveSubtitle) {
       invalidateMemoTranslation();
-      if (memo.trim())
+      if (memo.trim()) {
         void handleTranslateMemo(false, memoSourceLanguage, lang);
+      }
     }
   };
   // Enforce exactly one language settings trigger in the popup at any time:
@@ -2942,9 +2907,34 @@ export default function App() {
                       variant="ghost"
                       size="sm"
                       className="h-6 shrink-0 px-2 text-xs"
-                      onClick={() => void handleStartTranslation(false)}
+                      onClick={() =>
+                        void handleStartTranslation(false, false, true)
+                      }
                     >
                       {message("retry")}
+                    </Button>
+                  </div>
+                )}
+
+              {!isTranslating &&
+                !isGenerating &&
+                !needsTranslationConsent &&
+                !translationErrorKey &&
+                panelState !== null &&
+                isTranslationIncomplete(panelState) && (
+                  <div className="progress-meta" role="status">
+                    <span className="truncate">
+                      {message("translationPartialNotice")}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 shrink-0 px-2 text-xs"
+                      onClick={() =>
+                        void handleStartTranslation(false, false, true)
+                      }
+                    >
+                      {message("resumeTranslation")}
                     </Button>
                   </div>
                 )}

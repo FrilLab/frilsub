@@ -60,8 +60,7 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
         typeof message.targetLanguage === "string" &&
         message.targetLanguage.length > 0 &&
         message.targetLanguage.length <= 32 &&
-        isOptionalBoolean(message.targetManual) &&
-        isOptionalBoolean(message.allowTranslationDownload)
+        isOptionalBoolean(message.targetManual)
       );
     case "SET_TAB_VIEW":
       return (
@@ -108,7 +107,12 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
         isOptionalBoolean(message.allowSttModelDownload)
       );
     case "START_TAB_TRANSLATION":
-      return validRevision(message.revision);
+      return (
+        validRevision(message.revision) &&
+        isOptionalBoolean(message.allowTranslationDownload) &&
+        isOptionalBoolean(message.focusRunnerForConsent) &&
+        isOptionalBoolean(message.preserveView)
+      );
     case "REQUEST_TAB_EXPORT":
       return (
         validRevision(message.revision) &&

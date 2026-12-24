@@ -311,14 +311,18 @@ describe("translator sessions shared by jobs", () => {
 });
 
 describe("messages of the panel", () => {
-  it("accepts a frame ID only as a plain number", () => {
-    const message = { type: "PANEL_PLAYER_FULLSCREEN", active: true };
+  it("accepts a frame's place only as a plain number", () => {
+    const message = {
+      type: "PANEL_PLAYER_FULLSCREEN",
+      active: true,
+      handover: 1,
+    };
     expect(isPanelRuntimeMessage(message)).toBe(true);
-    expect(isPanelRuntimeMessage({ ...message, fullscreenFrameId: 7 })).toBe(
+    expect(isPanelRuntimeMessage({ ...message, fullscreenIndex: 7 })).toBe(
       true,
     );
-    for (const fullscreenFrameId of [-1, 1.5, "7", null]) {
-      expect(isPanelRuntimeMessage({ ...message, fullscreenFrameId })).toBe(
+    for (const fullscreenIndex of [-1, 1.5, "7", null]) {
+      expect(isPanelRuntimeMessage({ ...message, fullscreenIndex })).toBe(
         false,
       );
     }

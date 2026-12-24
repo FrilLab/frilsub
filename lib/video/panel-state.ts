@@ -1,5 +1,6 @@
 import type {
   CachedTranslationPayload,
+  PanelIdentity,
   SubtitleTrack,
 } from "../../types/subtitle";
 import {
@@ -205,6 +206,11 @@ export interface TabPanelState {
    * Kept here because Chrome may stop the service worker at any time.
    */
   readonly panelInPlayerFrame?: boolean;
+  /**
+   * Grows whenever the panel changes between the page and a frame, so that late
+   * answers, updates and clicks of an earlier change are told apart.
+   */
+  readonly panelHandover?: number;
   /** `""` means Auto; otherwise normalized BCP-47 tag. */
   readonly sourceLanguage: string;
   /** Detected or known source language hint when `sourceLanguage === ""`. */
@@ -766,6 +772,7 @@ export function computeTabPanelStateSignature(state: TabPanelState): string {
     view: state.view,
     viewChosen: Boolean(state.viewChosen),
     panelInPlayerFrame: Boolean(state.panelInPlayerFrame),
+    panelHandover: state.panelHandover ?? 0,
     sourceLanguage: state.sourceLanguage,
     detectedSourceLanguage: state.detectedSourceLanguage,
     targetLanguage: state.targetLanguage,
@@ -1004,6 +1011,58 @@ export async function getTabPanelState(
     return null;
   }
 }
+
+const playerFrameId = (state: TabPanelState): number =>
+  state.players.find(({ id }) => id === state.selectedPlayerId)?.frameId ?? 0;
+
+/** The one frame that may show the panel: the page itself is 0. */
+export const panelHostFrameId = (state: TabPanelState): number =>
+  state.panelInPlayerFrame ? playerFrameId(state) : 0;
+
+/**
+ * Keeps who shows the panel right when `next` was made from an older state, or
+ * another player is chosen: a fullscreen frame shows only its own player's.
+ */
+export function withPanelOwner(
+  previous: TabPanelState | null | undefined,
+  next: TabPanelState,
+): TabPanelState {
+  if (!previous) return next;
+  const handover = previous.panelHandover ?? 0;
+  const owned =
+    (next.panelHandover ?? 0) < handover
+      ? {
+          ...next,
+          panelInPlayerFrame: Boolean(previous.panelInPlayerFrame),
+          panelHandover: handover,
+        }
+      : next;
+  return previous.panelInPlayerFrame &&
+    owned.panelInPlayerFrame &&
+    playerFrameId(owned) !== playerFrameId(previous)
+    ? returnPanelToPage(owned)
+    : owned;
+}
+
+export const returnPanelToPage = (state: TabPanelState): TabPanelState =>
+  state.panelInPlayerFrame
+    ? {
+        ...state,
+        panelInPlayerFrame: false,
+        panelHandover: (state.panelHandover ?? 0) + 1,
+      }
+    : state;
+
+/** Whether a click comes from the panel the user is meant to see. */
+export const isCurrentPanel = (
+  state: TabPanelState,
+  senderFrameId: number,
+  panel: PanelIdentity | undefined,
+): boolean =>
+  senderFrameId === panelHostFrameId(state) &&
+  panel?.revision === state.revision &&
+  panel.closedEpoch === state.panelClosedEpoch &&
+  panel.handover === (state.panelHandover ?? 0);
 
 export interface SaveTabPanelStateResult {
   readonly ok: boolean;

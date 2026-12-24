@@ -55,7 +55,6 @@ export interface FloatingPanelLabels {
   readonly chooseSource: string;
   readonly resume: string;
   readonly openPopup: string;
-  readonly download: string;
   readonly downloadSpeechModel: string;
   /** How far a late caption is behind, with `{s}` for the seconds. */
   readonly secondsBehind: string;
@@ -71,6 +70,8 @@ export interface FloatingPanelPayload {
    * moved anywhere, or the player's frame while that player is fullscreen.
    */
   readonly hostFrameId: number;
+  /** Grows whenever another frame takes over, so older news is told apart. */
+  readonly handover: number;
   readonly tabRevision: number;
   readonly panelClosedEpoch: number;
   readonly playerId: string | null;
@@ -410,24 +411,26 @@ export function reportPanelClockInDocument(playerId: string | null): boolean {
 
 /**
  * Whether this frame is the one that fills the screen, or lies within it.
- * Serialized by Chrome, so it must stay self-contained.
+ * `fullscreenIndex` is the place of the fullscreen frame among the page's
+ * frames. Serialized by Chrome, so it must stay self-contained.
  */
 export function isFrameFullscreenInDocument(
-  fullscreenFrameId: number | null,
+  fullscreenIndex: number | null,
 ): boolean {
   if (document.fullscreenElement) return true;
-  // Since Chrome 106; not in the types yet.
-  const { getFrameId } = chrome.runtime as typeof chrome.runtime & {
-    getFrameId?: (target: Window) => number;
-  };
-  // The page may have made something around this frame fullscreen instead.
-  if (fullscreenFrameId === null) return false;
-  for (let frame: Window = window, depth = 0; depth < 20; depth += 1) {
-    if (getFrameId?.(frame) === fullscreenFrameId) return true;
-    if (frame === frame.parent) return false;
-    frame = frame.parent;
+  const page = window.top;
+  if (!page || page === window) return false;
+  // The page may have made the frame fullscreen itself; nothing in here says so.
+  if (fullscreenIndex === null) {
+    // A frame in a shadow tree has no place among the page's frames.
+    return (
+      Math.abs(window.innerWidth - screen.width) <= 2 &&
+      window.innerHeight >= screen.height * 0.9
+    );
   }
-  return false;
+  let frame: Window = window;
+  while (frame.parent !== page) frame = frame.parent;
+  return page[fullscreenIndex] === frame;
 }
 
 interface FloatingPanelController {
@@ -439,6 +442,7 @@ interface FloatingPanelController {
     view: SubtitleViewMode;
     tabRevision: number;
     panelClosedEpoch: number;
+    hostFrameId: number;
   };
 }
 
@@ -475,6 +479,25 @@ export function mountFloatingSubtitlePanel(
   }
 
   const HOST_ATTR = "data-frilsub-floating-panel";
+  /** Sent to the panel of an earlier FrilSub, which no message reaches. */
+  const RETIRE_EVENT = "frilsub-panel-retire";
+  const isExtensionAlive = () => {
+    try {
+      return Boolean(chrome.runtime?.id);
+    } catch {
+      return false;
+    }
+  };
+  /** Says which panel is speaking, so that an outdated one is not obeyed. */
+  const send = async (message: Record<string, unknown>): Promise<unknown> =>
+    chrome.runtime.sendMessage({
+      ...message,
+      panel: {
+        revision: payload.tabRevision,
+        closedEpoch: payload.panelClosedEpoch,
+        handover: payload.handover,
+      },
+    });
   const MARGIN = 8;
   const KEYBOARD_STEP = 16;
   const KEYBOARD_STEP_LARGE = 48;
@@ -583,12 +606,14 @@ export function mountFloatingSubtitlePanel(
   };
   let remote: ReturnType<typeof createRemotePlayer> | null = null;
   /**
-   * Whether the player's frame shows the panel while it is fullscreen:
-   * `asked` until that frame confirms, `refused` if another frame covers
-   * the page. This panel steps aside only for a confirmed one.
+   * Whether the player's frame shows the panel while it is fullscreen. This
+   * panel is covered then and stays hidden, and comes back only once the
+   * service worker has confirmed that the other one is gone.
    */
-  let handover: "none" | "asked" | "done" | "refused" = "none";
-  let handoverId = 0;
+  let handover: "none" | "asked" | "done" | "refused" | "returning" = "none";
+  /** A panel may exist in the frame, whatever became of the answer. */
+  let mayHaveFramePanel = false;
+  let handoverId = initialPayload.handover;
   let handoverTries = 0;
   let handoverTimer: number | undefined;
   /** This panel is the one inside the frame, and has seen it fullscreen. */
@@ -596,6 +621,8 @@ export function mountFloatingSubtitlePanel(
   let nativeTrackActive = false;
   let nativeTrack: TextTrack | null = null;
   const nativeCueMap = new Map<string, VTTCue>();
+  /** The frame's panel hides itself; this only covers a silent worker. */
+  const HANDOVER_TIMEOUT_MS = 2_000;
   let posXRatio = Math.min(1, Math.max(0, payload.position.xRatio));
   let posYRatio = Math.min(1, Math.max(0, payload.position.yRatio));
   let panelWidth =
@@ -610,6 +637,18 @@ export function mountFloatingSubtitlePanel(
       ? Math.min(MAX_H, Math.max(MIN_H, Math.round(payload.position.height)))
       : undefined;
   let panelFontSize = computeFontSize(panelWidth, panelHeight);
+  const restoreSavedLayout = () => {
+    const { xRatio, yRatio, width, height } = payload.position;
+    posXRatio = Math.min(1, Math.max(0, xRatio));
+    posYRatio = Math.min(1, Math.max(0, yRatio));
+    panelWidth = Math.min(
+      MAX_W,
+      Math.max(MIN_W, Math.round(width ?? DEFAULT_W)),
+    );
+    panelHeight = height
+      ? Math.min(MAX_H, Math.max(MIN_H, Math.round(height)))
+      : undefined;
+  };
   let destroyed = false;
 
   // Performance caches: avoid redundant DOM mutations & full-array scans per frame.
@@ -662,8 +701,13 @@ export function mountFloatingSubtitlePanel(
     return svg;
   };
 
-  for (const stale of Array.from(document.querySelectorAll(`[${HOST_ATTR}]`))) {
-    stale.remove();
+  // An update of FrilSub cuts the panels already shown off from it: no message
+  // reaches them, and they put themselves back when removed.
+  document.dispatchEvent(new Event(RETIRE_EVENT));
+  for (const left of Array.from(document.querySelectorAll(`[${HOST_ATTR}]`))) {
+    // One that does not know the event stays, but empty and out of sight.
+    left.shadowRoot?.replaceChildren();
+    left.removeAttribute(HOST_ATTR);
   }
 
   const host = document.createElement("div");
@@ -1213,12 +1257,7 @@ export function mountFloatingSubtitlePanel(
   resumeBtn.className = "icon-btn";
   resumeBtn.append(createSvg(["M5 4v16", "m10 4 10 8-10 8z"]));
 
-  const downloadBtn = document.createElement("button");
-  downloadBtn.type = "button";
-  downloadBtn.className = "icon-btn";
-  downloadBtn.append(createSvg(["M12 3v12", "m7 10 5 5 5-5", "M5 21h14"]));
-
-  actions.append(resumeBtn, translateBtn, downloadBtn, closeBtn);
+  actions.append(resumeBtn, translateBtn, closeBtn);
 
   const playerField = document.createElement("div");
   playerField.className = "player-control";
@@ -1437,17 +1476,15 @@ export function mountFloatingSubtitlePanel(
   };
 
   const persistPosition = () => {
-    void chrome.runtime
-      .sendMessage({
-        type: "PANEL_SET_POSITION",
-        position: {
-          xRatio: posXRatio,
-          yRatio: posYRatio,
-          width: panelWidth,
-          ...(panelHeight !== undefined ? { height: panelHeight } : {}),
-        },
-      })
-      .catch(() => undefined);
+    void send({
+      type: "PANEL_SET_POSITION",
+      position: {
+        xRatio: posXRatio,
+        yRatio: posYRatio,
+        width: panelWidth,
+        ...(panelHeight !== undefined ? { height: panelHeight } : {}),
+      },
+    }).catch(() => undefined);
   };
 
   const moveByDelta = (dx: number, dy: number, persist: boolean) => {
@@ -1744,75 +1781,107 @@ export function mountFloatingSubtitlePanel(
       cues.length > 0 && !timelineIsUncertain() ? "showing" : "hidden";
   };
 
-  /** Asks for the panel in the player's frame, which covers this page. */
-  const requestHandover = (frame: HTMLIFrameElement) => {
-    handover = "asked";
-    handoverId += 1;
-    const id = handoverId;
-    let fullscreenFrameId: number | undefined;
-    try {
-      const { getFrameId } = chrome.runtime as typeof chrome.runtime & {
-        getFrameId?: (target: HTMLIFrameElement) => number;
-      };
-      const found = getFrameId?.(frame);
-      if (typeof found === "number" && found >= 0) fullscreenFrameId = found;
-    } catch {
-      // Before Chrome 106; the player's frame is then asked itself.
-    }
-    const settle = (reply: { ok?: boolean; refused?: boolean } | null) => {
-      // The player left fullscreen meanwhile, or went there again.
-      if (destroyed || id !== handoverId) return;
-      if (reply?.ok) {
-        handover = "done";
-        handoverTries = 0;
-        panel.classList.add("hidden");
-      } else if (reply?.refused) {
-        handover = "refused";
-      } else {
-        handover = "none";
-        handoverTries += 1;
-        if (handoverTries > 5) return;
-        window.clearTimeout(handoverTimer);
-        handoverTimer = window.setTimeout(
-          syncFullscreenPresentation,
-          200 * handoverTries,
-        );
-      }
-    };
-    void chrome.runtime
-      .sendMessage({
-        type: "PANEL_PLAYER_FULLSCREEN",
-        active: true,
-        ...(fullscreenFrameId === undefined ? {} : { fullscreenFrameId }),
-      })
-      .then(settle, () => settle(null));
+  const retryHandover = (limit: number): boolean => {
+    handoverTries += 1;
+    if (handoverTries > limit) return false;
+    window.clearTimeout(handoverTimer);
+    handoverTimer = window.setTimeout(
+      syncFullscreenPresentation,
+      150 * handoverTries,
+    );
+    return true;
   };
 
-  const endHandover = () => {
-    window.clearTimeout(handoverTimer);
-    handoverTries = 0;
-    if (handover === "none") return;
-    const wasAsked = handover !== "refused";
+  const askHandover = async (
+    active: boolean,
+    details: Record<string, unknown> = {},
+  ) => {
+    handoverId = Math.max(handoverId, payload.handover) + 1;
+    const id = handoverId;
+    const reply = (await send({
+      type: "PANEL_PLAYER_FULLSCREEN",
+      active,
+      handover: id,
+      ...details,
+    }).catch(() => null)) as {
+      ok?: boolean;
+      refused?: boolean;
+      handover?: number;
+    } | null;
+    // The player entered or left fullscreen again meanwhile.
+    if (destroyed || id !== handoverId) return null;
+    // The service worker is ahead, so the next try starts from there.
+    if (reply?.handover) handoverId = Math.max(handoverId, reply.handover);
+    return reply ?? {};
+  };
+
+  /** Asks for the panel in the player's frame, which covers this page. */
+  const requestHandover = async (frame: HTMLIFrameElement) => {
+    handover = "asked";
+    mayHaveFramePanel = true;
+    // Frames of another site can be compared, but not looked into.
+    let index = 0;
+    while (index < window.length && window[index] !== frame.contentWindow) {
+      index += 1;
+    }
+    const reply = await askHandover(
+      true,
+      index < window.length ? { fullscreenIndex: index } : {},
+    );
+    if (!reply) return;
+    if (reply.ok) {
+      handover = "done";
+      handoverTries = 0;
+    } else if (reply.refused) {
+      handover = "refused";
+      mayHaveFramePanel = false;
+    } else {
+      handover = "none";
+      retryHandover(5);
+    }
+  };
+
+  /** Shows this panel again after the one in the frame is gone. */
+  const endHandover = async () => {
+    handover = "returning";
+    const reply = await Promise.race([
+      askHandover(false),
+      new Promise<{ ok?: boolean; silent?: boolean }>((resolve) =>
+        window.setTimeout(resolve, HANDOVER_TIMEOUT_MS, { silent: true }),
+      ),
+    ]);
+    if (!reply || destroyed || handover !== "returning") return;
     handover = "none";
-    handoverId += 1;
-    if (!wasAsked) return;
-    void chrome.runtime
-      .sendMessage({ type: "PANEL_PLAYER_FULLSCREEN", active: false })
-      .catch(() => undefined);
+    // Without any answer there is nobody left who could show another panel.
+    if (reply.ok || !retryHandover("silent" in reply ? 1 : 4)) {
+      handoverTries = 0;
+      mayHaveFramePanel = false;
+      syncFullscreenPresentation();
+    }
   };
 
   const syncFullscreenPresentation = () => {
     if (destroyed) return;
     const fsEl = getFullscreenElement();
-    if (isRemote()) {
+    if (payload.hostFrameId === 0) {
       if (fsEl instanceof HTMLIFrameElement) {
-        // Covered by the frame either way, so nothing is shown twice.
-        if (handover === "none") requestHandover(fsEl);
+        // The frame covers this page, so nothing shown here could be seen.
+        if (handover === "returning") handover = "none";
+        clearNativeTrack();
+        panel.classList.add("hidden");
+        if (isRemote() && handover === "none") void requestHandover(fsEl);
         return;
       }
-      endHandover();
-    } else if (payload.hostFrameId === 0) {
-      endHandover();
+      if (mayHaveFramePanel) {
+        panel.classList.add("hidden");
+        if (handover !== "returning") {
+          window.clearTimeout(handoverTimer);
+          if (handover !== "none") handoverTries = 0;
+          void endHandover();
+        }
+        return;
+      }
+      handover = "none";
     } else {
       if (fsEl) wasFrameFullscreen = true;
       else if (wasFrameFullscreen) {
@@ -1849,7 +1918,12 @@ export function mountFloatingSubtitlePanel(
   };
 
   const onFullscreenChange = () => {
+    if (!isExtensionAlive()) {
+      stop(false);
+      return;
+    }
     remounts = 0;
+    handoverTries = 0;
     syncFullscreenPresentation();
   };
 
@@ -2060,6 +2134,10 @@ export function mountFloatingSubtitlePanel(
   };
 
   const onVideoSyncEvent = (event?: Event) => {
+    if (!isExtensionAlive()) {
+      stop(false);
+      return;
+    }
     if (event?.type === "seeking" && boundVideo) {
       lastJumpMs = boundVideo.currentTime * 1000;
     }
@@ -2122,9 +2200,7 @@ export function mountFloatingSubtitlePanel(
     if (nativeTrackActive) syncNativeTrack();
     syncControls();
     renderSubtitle();
-    void chrome.runtime
-      .sendMessage({ type: "PANEL_VIDEO_REPLACED" })
-      .catch(() => undefined);
+    void send({ type: "PANEL_VIDEO_REPLACED" }).catch(() => undefined);
   };
 
   const onVideoSourceReplaced = () => {
@@ -2142,9 +2218,7 @@ export function mountFloatingSubtitlePanel(
       swapTimer = window.setTimeout(settleSourceSwap, 2_500);
     } else if (!boundVideoSrc && nextSrc) {
       boundVideoSrc = nextSrc;
-      void chrome.runtime
-        .sendMessage({ type: "PANEL_VIDEO_REPLACED" })
-        .catch(() => undefined);
+      void send({ type: "PANEL_VIDEO_REPLACED" }).catch(() => undefined);
     } else if (nextSrc) {
       boundVideoSrc = nextSrc;
     }
@@ -2244,9 +2318,9 @@ export function mountFloatingSubtitlePanel(
   /** Asks for the clock of a player in a frame; again if it went quiet. */
   const watchRemotePlayer = () => {
     if (!remote || boundVideo !== remote.media) return;
-    void chrome.runtime
-      .sendMessage({ type: "PANEL_WATCH_PLAYER", playerId: remote.playerId })
-      .catch(() => undefined);
+    void send({ type: "PANEL_WATCH_PLAYER", playerId: remote.playerId }).catch(
+      () => undefined,
+    );
   };
 
   const populateSelect = (
@@ -2346,15 +2420,6 @@ export function mountFloatingSubtitlePanel(
     resumeBtn.setAttribute("aria-label", labels.resume);
     resumeBtn.style.display = payload.canResume && !isBusy ? "" : "none";
     statusCancelBtn.textContent = labels.cancelJob;
-    downloadBtn.title = labels.download;
-    downloadBtn.setAttribute("aria-label", labels.download);
-    downloadBtn.style.display = (
-      payload.view === "translated"
-        ? payload.hasTranslatedTrack
-        : payload.hasOriginalTrack
-    )
-      ? ""
-      : "none";
 
     const sources = payload.sources ?? [];
     if (!sources.some(({ id }) => id === chosenMediaId)) chosenMediaId = "";
@@ -2442,9 +2507,9 @@ export function mountFloatingSubtitlePanel(
     syncControls();
     renderSubtitle();
     if (nativeTrackActive) syncNativeTrack();
-    void chrome.runtime
-      .sendMessage({ type: "PANEL_SET_VIEW", view: "original" })
-      .catch(() => undefined);
+    void send({ type: "PANEL_SET_VIEW", view: "original" }).catch(
+      () => undefined,
+    );
   });
 
   translationTab.addEventListener("click", () => {
@@ -2454,37 +2519,33 @@ export function mountFloatingSubtitlePanel(
     syncControls();
     renderSubtitle();
     if (nativeTrackActive) syncNativeTrack();
-    void chrome.runtime
-      .sendMessage({ type: "PANEL_SET_VIEW", view: "translated" })
-      .catch(() => undefined);
+    void send({ type: "PANEL_SET_VIEW", view: "translated" }).catch(
+      () => undefined,
+    );
   });
 
   srcSelect.addEventListener("change", () => {
     inlineNotice = null;
     const nextSource = srcSelect.value;
     payload = { ...payload, sourceLanguage: nextSource };
-    void chrome.runtime
-      .sendMessage({
-        type: "PANEL_SET_LANGUAGES",
-        sourceLanguage: nextSource,
-        targetLanguage: payload.targetLanguage,
-        targetManual: false,
-      })
-      .catch(() => undefined);
+    void send({
+      type: "PANEL_SET_LANGUAGES",
+      sourceLanguage: nextSource,
+      targetLanguage: payload.targetLanguage,
+      targetManual: false,
+    }).catch(() => undefined);
   });
 
   tgtSelect.addEventListener("change", () => {
     inlineNotice = null;
     const nextTarget = tgtSelect.value;
     payload = { ...payload, targetLanguage: nextTarget };
-    void chrome.runtime
-      .sendMessage({
-        type: "PANEL_SET_LANGUAGES",
-        sourceLanguage: payload.sourceLanguage,
-        targetLanguage: nextTarget,
-        targetManual: true,
-      })
-      .catch(() => undefined);
+    void send({
+      type: "PANEL_SET_LANGUAGES",
+      sourceLanguage: payload.sourceLanguage,
+      targetLanguage: nextTarget,
+      targetManual: true,
+    }).catch(() => undefined);
   });
 
   playerSelect.addEventListener("change", () => {
@@ -2502,22 +2563,21 @@ export function mountFloatingSubtitlePanel(
     bindVideo(nextPlayerId);
     syncControls();
     renderSubtitle();
-    void chrome.runtime
-      .sendMessage({
-        type: "PANEL_SELECT_PLAYER",
-        playerId: nextPlayerId,
-      })
-      .catch(() => undefined);
+    void send({
+      type: "PANEL_SELECT_PLAYER",
+      playerId: nextPlayerId,
+    }).catch(() => undefined);
   });
 
   /** Asks the service worker, and shows why if it could not be done. */
   const request = (message: Record<string, unknown>) => {
     inlineNotice = null;
     renderSubtitle();
-    void chrome.runtime
-      .sendMessage(message)
-      .then((res: { ok?: boolean; error?: string } | undefined) => {
-        if (!res?.ok && res?.error) {
+    void send(message)
+      .then((reply) => {
+        const res = reply as { ok?: boolean; error?: string } | undefined;
+        // An outdated panel is about to be closed and has nothing to say.
+        if (!res?.ok && res?.error && res.error !== "stalePanel") {
           inlineNotice = res.error;
           renderSubtitle();
         }
@@ -2553,37 +2613,6 @@ export function mountFloatingSubtitlePanel(
           : "PANEL_OPEN_POPUP",
     });
   });
-  downloadBtn.addEventListener("click", (event) => {
-    if (!event.isTrusted) return;
-    void chrome.runtime
-      .sendMessage({ type: "PANEL_EXPORT" })
-      .then(
-        (
-          res:
-            | {
-                ok?: boolean;
-                error?: string;
-                file?: { content: string; mimeType: string; filename: string };
-              }
-            | undefined,
-        ) => {
-          if (!res?.file) {
-            inlineNotice = res?.error ?? null;
-            renderSubtitle();
-            return;
-          }
-          const url = URL.createObjectURL(
-            new Blob([res.file.content], { type: res.file.mimeType }),
-          );
-          const link = document.createElement("a");
-          link.href = url;
-          link.download = res.file.filename;
-          link.click();
-          window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
-        },
-      )
-      .catch(() => undefined);
-  });
   statusCancelBtn.addEventListener("click", () =>
     request({ type: "PANEL_CANCEL_JOB" }),
   );
@@ -2597,9 +2626,7 @@ export function mountFloatingSubtitlePanel(
       payload.translationStatus.state === "downloading" ||
       payload.translationStatus.state === "translating";
     if (isBusy) {
-      void chrome.runtime
-        .sendMessage({ type: "PANEL_CANCEL_JOB" })
-        .catch(() => undefined);
+      void send({ type: "PANEL_CANCEL_JOB" }).catch(() => undefined);
       return;
     }
     if (!payload.hasOriginalTrack && !payload.canGenerateAudio) return;
@@ -2625,21 +2652,28 @@ export function mountFloatingSubtitlePanel(
     window.clearTimeout(focusTimer);
     document.removeEventListener("fullscreenchange", onFullscreenChange);
     document.removeEventListener("webkitfullscreenchange", onFullscreenChange);
-    chrome.runtime.onMessage.removeListener(onMessage);
+    document.removeEventListener(RETIRE_EVENT, onRetire);
     host.remove();
+    try {
+      chrome.runtime.onMessage.removeListener(onMessage);
+    } catch {
+      // FrilSub was updated or removed meanwhile.
+    }
     if (scope.__frilsubFloatingPanel?.stop === stop) {
       delete scope.__frilsubFloatingPanel;
     }
     if (notifyUserClose) {
-      void chrome.runtime
-        .sendMessage({ type: "PANEL_CLOSED_BY_USER" })
-        .catch(() => undefined);
+      void send({ type: "PANEL_CLOSED_BY_USER" }).catch(() => undefined);
     }
   };
 
   closeBtn.addEventListener("click", () => stop(true));
 
   const onPageHide = () => stop(false);
+  // The page can send this too, so a panel that still works ignores it.
+  const onRetire = () => {
+    if (!isExtensionAlive()) stop(false);
+  };
 
   const update = (nextPayload: FloatingPanelPayload): boolean => {
     if (
@@ -2649,10 +2683,29 @@ export function mountFloatingSubtitlePanel(
     ) {
       return false;
     }
-    if (nextPayload.panelClosedEpoch < payload.panelClosedEpoch) {
+    if (
+      nextPayload.panelClosedEpoch < payload.panelClosedEpoch ||
+      (nextPayload.tabRevision === payload.tabRevision &&
+        nextPayload.handover < payload.handover)
+    ) {
       return false;
     }
     payload = nextPayload;
+    // The service worker took the panel back from the frame. The user may have
+    // moved it there.
+    const isBack =
+      mayHaveFramePanel &&
+      payload.hostFrameId === 0 &&
+      (handover === "returning"
+        ? payload.handover >= handoverId
+        : payload.handover > handoverId);
+    if (isBack) {
+      handover = "none";
+      mayHaveFramePanel = false;
+      handoverId = payload.handover;
+      window.clearTimeout(handoverTimer);
+      restoreSavedLayout();
+    }
     inlineNotice = null;
     recomputeMaxCueDurations();
     const bound = boundVideo;
@@ -2661,9 +2714,6 @@ export function mountFloatingSubtitlePanel(
     syncControls();
     renderSubtitle();
     if (nativeTrackActive) syncNativeTrack();
-    // Only the panel that is meant to be seen gets updates. One for this page
-    // means that the frame's panel is gone, so it is asked for again.
-    if (handover === "done") handover = "none";
     syncFullscreenPresentation();
     return true;
   };
@@ -2679,11 +2729,13 @@ export function mountFloatingSubtitlePanel(
     const typed = msg as {
       type?: string;
       payload?: FloatingPanelPayload;
+      keepFrameIds?: readonly number[];
     };
     if (
       typed.type === "STOP_FRILSUB_OVERLAY" ||
       typed.type === "STOP_FRILSUB_PANEL"
     ) {
+      if (typed.keepFrameIds?.includes(payload.hostFrameId)) return;
       stop(false);
       sendResponse({ ok: true });
     } else if (typed.type === "UPDATE_FRILSUB_PANEL" && typed.payload) {
@@ -2760,6 +2812,7 @@ export function mountFloatingSubtitlePanel(
     window.addEventListener("resize", applyPosition);
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("focus", onFocus);
+    document.addEventListener(RETIRE_EVENT, onRetire);
     document.addEventListener("fullscreenchange", onFullscreenChange);
     document.addEventListener("webkitfullscreenchange", onFullscreenChange);
     chrome.runtime.onMessage.addListener(onMessage);
@@ -2772,6 +2825,7 @@ export function mountFloatingSubtitlePanel(
         view: payload.view,
         tabRevision: payload.tabRevision,
         panelClosedEpoch: payload.panelClosedEpoch,
+        hostFrameId: payload.hostFrameId,
       }),
     };
     return true;
@@ -2875,6 +2929,24 @@ export async function findFloatingPanel(
   const onPage = await getFloatingPanelStatus(tabId, 0);
   if (onPage.open || playerFrameId === 0) return onPage;
   return getFloatingPanelStatus(tabId, playerFrameId);
+}
+
+/**
+ * Closes every panel in the tab but those of `keepFrameIds`. The broadcast also
+ * reaches frames FrilSub no longer lists; `frameIds` are waited for.
+ */
+export async function stopOtherPanels(
+  tabId: number,
+  keepFrameIds: readonly number[],
+  frameIds: Iterable<number>,
+) {
+  const message = { type: "STOP_FRILSUB_PANEL", keepFrameIds };
+  await Promise.all([
+    chrome.tabs.sendMessage(tabId, message).catch(() => undefined),
+    ...[...new Set(frameIds)]
+      .filter((frameId) => !keepFrameIds.includes(frameId))
+      .map((frameId) => stopVideoOverlay(tabId, frameId)),
+  ]);
 }
 
 export async function stopVideoOverlay(tabId: number, frameId?: number) {

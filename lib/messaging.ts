@@ -238,6 +238,16 @@ export function isPanelRuntimeMessage(
 ): value is PanelRuntimeMessage {
   if (!value || typeof value !== "object") return false;
   const message = value as Record<string, unknown>;
+  if (message.panel !== undefined) {
+    const panel = message.panel as Record<string, unknown> | null;
+    if (
+      !validRevision(panel?.revision) ||
+      !validRevision(panel?.closedEpoch) ||
+      !validRevision(panel?.handover)
+    ) {
+      return false;
+    }
+  }
   switch (message.type) {
     case "PANEL_SET_VIEW":
       return message.view === "original" || message.view === "translated";
@@ -265,7 +275,6 @@ export function isPanelRuntimeMessage(
       );
     case "PANEL_CONFIRM_SPEECH_MODEL":
     case "PANEL_OPEN_POPUP":
-    case "PANEL_EXPORT":
     case "PANEL_CANCEL_JOB":
     case "PANEL_CLOSED_BY_USER":
     case "PANEL_VIDEO_REPLACED":
@@ -276,8 +285,9 @@ export function isPanelRuntimeMessage(
     case "PANEL_PLAYER_FULLSCREEN":
       return (
         typeof message.active === "boolean" &&
-        (message.fullscreenFrameId === undefined ||
-          validRevision(message.fullscreenFrameId))
+        validRevision(message.handover) &&
+        (message.fullscreenIndex === undefined ||
+          validRevision(message.fullscreenIndex))
       );
     case "PANEL_SET_POSITION": {
       const pos = message.position as Record<string, unknown> | undefined;

@@ -1144,6 +1144,8 @@ export default function App() {
       selectedPlayerId: nextPlayerId,
       players: foundPlayers,
       panelOpen: true,
+      // The page asks for it in a fullscreen frame by itself.
+      panelInPlayerFrame: false,
     };
     const latestSubtitles = latestState?.subtitles ?? items;
     const latestAudio = latestState?.audioResources ?? audioItems;

@@ -90,8 +90,6 @@ import {
 } from "../lib/stt/history";
 import { isAutoSpeechLanguage } from "../lib/stt/languages";
 import { detectSubtitle } from "../lib/subtitles/detector";
-import { exportCoverage } from "../lib/subtitles/export-coverage";
-import { buildExportFile } from "../lib/subtitles/export-file";
 import { fetchSubtitle } from "../lib/subtitles/fetcher";
 import { parseSubtitleTrack } from "../lib/subtitles/parser";
 import {
@@ -132,6 +130,7 @@ import {
   type PanelSource,
   pushFloatingPanelUpdate,
   reportPanelClockInDocument,
+  stopOtherPanels,
   stopVideoOverlay,
 } from "../lib/video/overlay";
 import { buildFloatingPanelPayload } from "../lib/video/panel-payload";
@@ -145,12 +144,15 @@ import {
   getFloatingPanelPosition,
   getTabPanelState,
   isActiveJobRunning,
+  isCurrentPanel,
   isStaleJobUpdate,
   mediaSessionIdentityForState,
   type PanelGenerationStatus,
   type PanelTranslationStatus,
+  panelHostFrameId,
   rememberPartialTranslation,
   resolveRunnerUpdateTracks,
+  returnPanelToPage,
   sameLanguageState,
   saveFloatingPanelPosition,
   saveTabPanelState,
@@ -159,6 +161,7 @@ import {
   translatedTexts,
   upsertCachedTabTranslation,
   viewDuringTranslation,
+  withPanelOwner,
 } from "../lib/video/panel-state";
 import { reportPlaybackInDocument } from "../lib/video/playback-clock";
 import {
@@ -184,6 +187,7 @@ import type {
   CancelledGeneration,
   ExtensionMessage,
   PanelClockMessage,
+  PanelIdentity,
   PanelRuntimeMessage,
   PopupStreamIdRequest,
   RunnerRuntimeMessage,
@@ -552,39 +556,39 @@ async function computePanelHintAndCapability(
   };
 }
 
+const playerFrameIds = (...states: readonly (TabPanelState | null)[]) =>
+  states.flatMap((state) => state?.players.map((p) => p.frameId ?? 0) ?? []);
+
 /**
- * Shows the panel in the frame of the chosen player. Returns false without a
- * panel in another frame: one that is closed is never opened again.
+ * Shows the panel where it belongs and closes every other one. Returns false
+ * without any panel: one that is closed is never opened again.
  */
 async function movePanel(
   tabId: number,
   payload: FloatingPanelPayload,
   state: TabPanelState,
 ): Promise<boolean> {
-  const frames = new Set([0, ...state.players.map((p) => p.frameId ?? 0)]);
-  frames.delete(payload.hostFrameId);
-  for (const frameId of frames) {
-    if (!(await getFloatingPanelStatus(tabId, frameId)).open) continue;
-    // The page's own panel notices when the player leaves fullscreen.
-    if (frameId !== 0 || payload.hostFrameId === 0) {
-      await stopVideoOverlay(tabId, frameId);
-    }
-    return openOrUpdateFloatingPanel(tabId, payload).catch(() => false);
-  }
-  return false;
+  const frames = [...new Set([0, ...playerFrameIds(state)])];
+  const found = await Promise.all(
+    frames.map((frameId) => getFloatingPanelStatus(tabId, frameId)),
+  );
+  if (!found.some(({ open }) => open)) return false;
+  // The page's own panel stays, hidden: it notices the end of fullscreen.
+  await stopOtherPanels(tabId, [0, payload.hostFrameId], frames);
+  return openOrUpdateFloatingPanel(tabId, payload).catch(() => false);
 }
 
 /** Whether the player's frame is what fills the screen, or is within it. */
 async function isPlayerFrameFullscreen(
   tabId: number,
   frameId: number,
-  fullscreenFrameId: number | undefined,
+  fullscreenIndex: number | undefined,
 ): Promise<boolean> {
   const [result] = await chrome.scripting
     .executeScript({
       target: { tabId, frameIds: [frameId] },
       func: isFrameFullscreenInDocument,
-      args: [fullscreenFrameId ?? null],
+      args: [fullscreenIndex ?? null],
     })
     .catch(() => []);
   return result?.result === true;
@@ -653,12 +657,26 @@ async function persistAndPushPanelState(
   panelState: TabPanelState;
   panelPushFailed?: boolean;
 }> {
-  const saved = await saveTabPanelState(tabId, nextState);
+  const previous = await getTabPanelState(tabId);
+  const saved = await saveTabPanelState(
+    tabId,
+    withPanelOwner(previous, nextState),
+  );
   if (!saved.ok) {
     return { ok: false, panelState: saved.state };
   }
   if (!saved.state.panelOpen) {
     return { ok: true, panelState: saved.state };
+  }
+  if (
+    previous &&
+    (previous.panelHandover ?? 0) !== (saved.state.panelHandover ?? 0)
+  ) {
+    await stopOtherPanels(
+      tabId,
+      [0, panelHostFrameId(saved.state)],
+      playerFrameIds(previous, saved.state),
+    );
   }
   const payload = await panelPayloadFor(tabId, saved.state);
   if (
@@ -668,6 +686,10 @@ async function persistAndPushPanelState(
     // Reconcile stored visibility with actual DOM controller status so we never
     // report the panel as active when it is not mounted.
     const live = await getFloatingPanelStatus(tabId, payload.hostFrameId);
+    if (!live.open && saved.state.panelInPlayerFrame) {
+      // The fullscreen frame is gone or was loaded again.
+      return persistAndPushPanelState(tabId, returnPanelToPage(saved.state));
+    }
     if (!live.open) {
       const reconciled: TabPanelState = {
         ...saved.state,
@@ -1943,6 +1965,8 @@ async function authorizePanelSender(
   tabId: number,
   senderOrigin: string,
   senderFrameId: number,
+  /** Left out only for what a covered or outdated panel may still say. */
+  action?: { readonly panel?: PanelIdentity | undefined },
 ): Promise<{ readonly tabOrigin: string; readonly existing: TabPanelState }> {
   const hasScripting = await chrome.permissions.contains({
     permissions: ["scripting"],
@@ -1977,7 +2001,21 @@ async function authorizePanelSender(
     !fromPage &&
     (senderFrameId !== selectedFrameId || senderOrigin !== selectedFrameOrigin)
   ) {
+    // Left over in the frame of a player that is no longer chosen.
+    await stopVideoOverlay(tabId, senderFrameId);
     throw new Error("permissionDenied");
+  }
+  if (action && !isCurrentPanel(existing, senderFrameId, action.panel)) {
+    const hostFrameId = panelHostFrameId(existing);
+    await stopOtherPanels(tabId, [0, hostFrameId], [senderFrameId]);
+    // It shows the user's choice already, which was not taken over.
+    if (existing.panelOpen) {
+      await pushFloatingPanelUpdate(
+        tabId,
+        await panelPayloadFor(tabId, existing),
+      );
+    }
+    throw new Error("stalePanel");
   }
   return { tabOrigin, existing };
 }
@@ -2005,13 +2043,18 @@ async function handlePanelPrimaryAction(
   tabId: number,
   senderOrigin: string,
   senderFrameId: number,
-  request: { readonly resourceId?: string; readonly resume?: boolean },
+  request: {
+    readonly resourceId?: string;
+    readonly resume?: boolean;
+    readonly panel?: PanelIdentity | undefined;
+  },
 ): Promise<Record<string, unknown>> {
   const init = await serial(async () => {
     const { tabOrigin, existing } = await authorizePanelSender(
       tabId,
       senderOrigin,
       senderFrameId,
+      request,
     );
     const existingSource =
       existing.editedOriginalTrack ??
@@ -2084,41 +2127,6 @@ async function handlePanelPrimaryAction(
 function localizedFailure(error: unknown) {
   const key = error instanceof Error ? error.message : "requestFailed";
   return { ok: false, error: i18nMessage(key, key) };
-}
-
-/** What the panel shows, as SRT, or as text when it has no times. */
-async function exportFileForTab(tabId: number, state: TabPanelState) {
-  const original =
-    state.editedOriginalTrack ??
-    state.originalTrack ??
-    state.recognizedOriginalTrack;
-  const translated =
-    state.view === "translated" ? state.translatedTrack : undefined;
-  if (!original || translated === null) return null;
-  const generated = state.selectedSourceKind === "generated";
-  const record = generated
-    ? (await getTabGeneratedTranscripts(tabId)).find(
-        ({ id }) => id === state.selectedSourceId,
-      )
-    : undefined;
-  const file = {
-    original,
-    ...(translated ? { translated } : {}),
-    sourceName: state.selectedFilename ?? "subtitle",
-    targetLanguage: state.targetLanguage,
-    generated,
-    edited: state.editedOriginalTrack !== null,
-    partial:
-      (generated && record?.status !== "complete") ||
-      !exportCoverage({
-        original,
-        ...(translated ? { translated } : {}),
-      }).complete,
-  } as const;
-  return (
-    buildExportFile({ ...file, format: "srt" }) ??
-    buildExportFile({ ...file, format: "txt" })
-  );
 }
 
 /** Shows the subtitles the user chose in the panel. */
@@ -4061,19 +4069,9 @@ async function handlePanelMessage(
     );
   }
 
-  if (message.type === "PANEL_EXPORT") {
-    const { existing } = await serial(() =>
-      authorizePanelSender(tabId, senderOrigin, senderFrameId),
-    );
-    const file = await exportFileForTab(tabId, existing);
-    return file
-      ? { ok: true, file }
-      : { ok: false, error: i18nMessage("timingUnavailable", "") };
-  }
-
   if (message.type === "PANEL_OPEN_POPUP") {
     await serial(() =>
-      authorizePanelSender(tabId, senderOrigin, senderFrameId),
+      authorizePanelSender(tabId, senderOrigin, senderFrameId, message),
     );
     return (await openPopup(tabId))
       ? { ok: true }
@@ -4082,7 +4080,7 @@ async function handlePanelMessage(
 
   if (message.type === "PANEL_SELECT_SOURCE") {
     await serial(() =>
-      authorizePanelSender(tabId, senderOrigin, senderFrameId),
+      authorizePanelSender(tabId, senderOrigin, senderFrameId, message),
     );
     return selectSourceFromPanel(tabId, message.kind, message.id).catch(
       localizedFailure,
@@ -4098,6 +4096,7 @@ async function handlePanelMessage(
         tabId,
         senderOrigin,
         senderFrameId,
+        message,
       );
       await cancelRunnerJob(tabId);
       const next: TabPanelState = {
@@ -4141,6 +4140,13 @@ async function handlePanelMessage(
       tabId,
       senderOrigin,
       senderFrameId,
+      // The page notices fullscreen while its panel is covered, and closing is
+      // what the user wants whichever panel it was.
+      message.type === "PANEL_PLAYER_FULLSCREEN" ||
+        message.type === "PANEL_WATCH_PLAYER" ||
+        message.type === "PANEL_CLOSED_BY_USER"
+        ? undefined
+        : message,
     );
 
     if (message.type === "PANEL_SET_POSITION") {
@@ -4149,15 +4155,17 @@ async function handlePanelMessage(
     }
 
     if (message.type === "PANEL_CLOSED_BY_USER") {
+      if ((message.panel?.closedEpoch ?? 0) < existing.panelClosedEpoch) {
+        return { ok: true, panelState: existing };
+      }
       const next: TabPanelState = {
-        ...existing,
+        ...returnPanelToPage(existing),
         panelOpen: false,
-        panelInPlayerFrame: false,
         panelClosedEpoch: existing.panelClosedEpoch + 1,
       };
       waitingStarts.delete(tabId);
       // Closed while fullscreen: the page's own panel waits for its return.
-      if (existing.panelInPlayerFrame) await stopVideoOverlay(tabId, 0);
+      await stopOtherPanels(tabId, [], [0, ...playerFrameIds(existing)]);
       const saved = await saveTabPanelState(tabId, next);
       return { ok: saved.ok, panelState: saved.state };
     }
@@ -4179,38 +4187,50 @@ async function handlePanelMessage(
     }
 
     if (message.type === "PANEL_PLAYER_FULLSCREEN") {
+      if (senderFrameId !== 0) return { ok: false };
+      const handover = existing.panelHandover ?? 0;
+      // Overtaken by a later change. The page goes on from the current number.
+      if (message.handover <= handover) return { ok: false, handover };
+      const closedEpoch = message.panel?.closedEpoch ?? 0;
+      if (closedEpoch < existing.panelClosedEpoch) {
+        await stopOtherPanels(tabId, [], [0, ...playerFrameIds(existing)]);
+        return { ok: false };
+      }
       const frameId =
         existing.players.find(({ id }) => id === existing.selectedPlayerId)
           ?.frameId ?? 0;
-      if (!existing.panelOpen || frameId === 0 || senderFrameId !== 0) {
-        return { ok: false };
+      const onPage: TabPanelState = {
+        ...existing,
+        panelOpen: true,
+        panelInPlayerFrame: false,
+        panelHandover: message.handover,
+      };
+      if (!message.active) {
+        // Whichever player is chosen by now, no frame keeps a panel.
+        const saved = await persistAndPushPanelState(tabId, onPage);
+        return { ok: saved.ok && !saved.panelPushFailed };
       }
+      if (!existing.panelOpen || frameId === 0) return { ok: false };
       if (
-        message.active &&
         !(await isPlayerFrameFullscreen(
           tabId,
           frameId,
-          message.fullscreenFrameId,
+          message.fullscreenIndex,
         ))
       ) {
-        // Another frame of the page, such as an advert, went fullscreen. Older
-        // Chrome does not say which one, and the player's may only be slow.
-        return {
-          ok: false,
-          refused: message.fullscreenFrameId !== undefined,
-        };
+        // Another frame of the page, such as an advert, went fullscreen, or
+        // the page cannot tell which one and the player's is only slow.
+        return { ok: false, refused: message.fullscreenIndex !== undefined };
       }
-      const next: TabPanelState = {
-        ...existing,
-        panelInPlayerFrame: message.active,
-      };
-      if (!message.active) await stopVideoOverlay(tabId, frameId);
+      const next: TabPanelState = { ...onPage, panelInPlayerFrame: true };
+      await stopOtherPanels(tabId, [0, frameId], playerFrameIds(existing));
       const shown = await openOrUpdateFloatingPanel(
         tabId,
         await panelPayloadFor(tabId, next),
       ).catch(() => false);
+      if (!shown) await stopVideoOverlay(tabId, frameId);
       // Later updates go to where the panel really is.
-      if (shown || !message.active) await saveTabPanelState(tabId, next);
+      await saveTabPanelState(tabId, shown ? next : onPage);
       return { ok: shown };
     }
 
@@ -4794,25 +4814,7 @@ async function handle(
               ? { players: message.players as unknown as VideoPlayer[] }
               : {}),
           };
-      // The page shows the panel, unless a player's frame is fullscreen.
-      const hostOf = (state: TabPanelState) =>
-        state.panelInPlayerFrame
-          ? (state.players.find(
-              (player) => player.id === state.selectedPlayerId,
-            )?.frameId ?? 0)
-          : 0;
-      const previousFrameId = hostOf(existing);
-      const nextFrameId = hostOf(next);
-      let finalNext = next;
-      if (existing.panelOpen && previousFrameId !== nextFrameId) {
-        await stopVideoOverlay(message.tabId, previousFrameId);
-        const mounted = await openOrUpdateFloatingPanel(
-          message.tabId,
-          await panelPayloadFor(message.tabId, next),
-        );
-        if (!mounted) finalNext = { ...next, panelOpen: false };
-      }
-      const res = await persistAndPushPanelState(message.tabId, finalNext);
+      const res = await persistAndPushPanelState(message.tabId, next);
       return { ok: res.ok, panelState: res.panelState };
     });
   }
@@ -4829,9 +4831,8 @@ async function handle(
       // Opened or closed from the popup, the panel starts on the page again;
       // it hands over by itself if the player's frame is still fullscreen.
       const next: TabPanelState = {
-        ...existing,
+        ...returnPanelToPage(existing),
         panelOpen: message.open,
-        panelInPlayerFrame: false,
         panelClosedEpoch: message.open
           ? existing.panelClosedEpoch
           : existing.panelClosedEpoch + 1,
@@ -4842,6 +4843,13 @@ async function handle(
           ? { players: message.players as unknown as VideoPlayer[] }
           : {}),
       };
+      if (!message.open) {
+        await stopOtherPanels(
+          message.tabId,
+          [],
+          [0, ...playerFrameIds(existing)],
+        );
+      }
       // The popup has just shown it; this adds what else it can offer.
       const saved = await persistAndPushPanelState(message.tabId, next);
       return { ok: saved.ok, panelState: saved.panelState };

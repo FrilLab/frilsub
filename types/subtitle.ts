@@ -437,7 +437,16 @@ export type RunnerRuntimeMessage =
       failedStage?: string;
     };
 
-export type PanelRuntimeMessage =
+/** The state a panel shows, sent along with everything it asks for. */
+export interface PanelIdentity {
+  readonly revision: number;
+  readonly closedEpoch: number;
+  readonly handover: number;
+}
+
+export type PanelRuntimeMessage = { panel?: PanelIdentity } & PanelRequest;
+
+type PanelRequest =
   | { type: "PANEL_SET_VIEW"; view: "original" | "translated" }
   | {
       type: "PANEL_SET_LANGUAGES";
@@ -456,7 +465,6 @@ export type PanelRuntimeMessage =
   | { type: "PANEL_SELECT_SOURCE"; kind: "subtitle" | "generated"; id: string }
   | { type: "PANEL_CONFIRM_SPEECH_MODEL" }
   | { type: "PANEL_OPEN_POPUP" }
-  | { type: "PANEL_EXPORT" }
   | { type: "PANEL_CANCEL_JOB" }
   | { type: "PANEL_CLOSED_BY_USER" }
   | { type: "PANEL_VIDEO_REPLACED" }
@@ -467,8 +475,10 @@ export type PanelRuntimeMessage =
   | {
       type: "PANEL_PLAYER_FULLSCREEN";
       active: boolean;
-      /** The frame that fills the screen, where Chrome tells it. */
-      fullscreenFrameId?: number;
+      /** Number of this change; see `TabPanelState.panelHandover`. */
+      handover: number;
+      /** Place of the frame that fills the screen among the page's frames. */
+      fullscreenIndex?: number;
     }
   | {
       type: "PANEL_SET_POSITION";

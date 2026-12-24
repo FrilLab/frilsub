@@ -28,10 +28,8 @@ export function SubtitleToolbar({
   onCopy,
   canExport,
   canExportTimed,
-  canExportPartial = false,
   onExport,
   exportNote,
-  canFinishExport = false,
   hasTimedCues,
   editorMode,
   onToggleEditorMode,
@@ -50,20 +48,16 @@ export function SubtitleToolbar({
   onChangeSourceLanguage: (lang: string) => void;
   onChangeTargetLanguage: (lang: string) => void;
   translating: boolean;
-  /** False while StartAction owns the sole language trigger in the popup. */
+  /** False when the popup header owns the language trigger. */
   showLanguageControl?: boolean;
   canCopy: boolean;
   onCopy: () => void;
   canExport: boolean;
   canExportTimed: boolean;
-  /** True when at least some cues are already ready for an explicit partial export. */
-  canExportPartial?: boolean;
-  /** `partialOnly === false` requests complete export (default); `true` exports ready cues only. */
-  onExport: (format: SubtitleExportFormat, partialOnly: boolean) => void;
-  /** Set while the export is incomplete (explains complete-by-default or partial tab coverage). */
+  /** Immediately export currently available cues. */
+  onExport: (format: SubtitleExportFormat) => void;
+  /** Optional short disclosure of incomplete coverage. */
   exportNote?: string;
-  /** The missing parts can be completed automatically before saving. */
-  canFinishExport?: boolean;
   hasTimedCues: boolean;
   editorMode: "text" | "cues";
   onToggleEditorMode: () => void;
@@ -94,10 +88,6 @@ export function SubtitleToolbar({
 
   const meaningfulPlayers = filterMeaningfulVideoPlayers(players);
   const formats: readonly SubtitleExportFormat[] = ["txt", "srt", "vtt"];
-  const partialOnlyDefault = Boolean(exportNote) && !canFinishExport;
-  const offerSecondaryPartial =
-    Boolean(exportNote) && canFinishExport && canExportPartial;
-
   return (
     <div className="subtitle-toolbar-wrap" ref={toolbarRef}>
       <div className="subtitle-toolbar">
@@ -261,7 +251,7 @@ export function SubtitleToolbar({
                   }
                   onClick={() => {
                     setOpenMenu(null);
-                    onExport(format, partialOnlyDefault);
+                    onExport(format);
                   }}
                 >
                   {format.toUpperCase()}
@@ -269,33 +259,6 @@ export function SubtitleToolbar({
               );
             })}
           </div>
-          {offerSecondaryPartial && (
-            <div className="export-partial-row">
-              <span className="export-partial-label">
-                {message("exportPartialOption")}
-              </span>
-              <div className="export-format-row">
-                {formats.map((format) => {
-                  const disabled =
-                    !canExportPartial || (format !== "txt" && !canExportTimed);
-                  return (
-                    <button
-                      key={`partial-${format}`}
-                      type="button"
-                      className="export-menu-item export-menu-item-secondary"
-                      disabled={disabled}
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onExport(format, true);
-                      }}
-                    >
-                      {format.toUpperCase()}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </div>
       )}
     </div>

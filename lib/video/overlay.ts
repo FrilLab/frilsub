@@ -779,6 +779,23 @@ export function mountFloatingSubtitlePanel(
     .panel.hidden {
       display: none;
     }
+    .panel-tooltip {
+      position: fixed;
+      z-index: 2147483647;
+      max-width: calc(100vw - 16px);
+      padding: 4px 8px;
+      border-radius: 5px;
+      background: #262626;
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      font-size: 11px;
+      line-height: 1.4;
+      pointer-events: none;
+      overflow-wrap: anywhere;
+    }
+    .panel-tooltip[hidden], .panel.hidden + .panel-tooltip {
+      display: none;
+    }
     .bar {
       display: flex;
       flex-wrap: wrap;
@@ -1306,7 +1323,72 @@ export function mountFloatingSubtitlePanel(
   body.append(subtitleTextEl, lateNote, statusEl, statusActions, resizeHandle);
 
   panel.append(bar, progressTrack, body);
-  shadow.append(panel);
+  // The panel clips its contents; a shadow-root sibling stays visible,
+  // including when the host is moved into the fullscreen element.
+  const tooltip = document.createElement("div");
+  tooltip.className = "panel-tooltip";
+  tooltip.hidden = true;
+  tooltip.setAttribute("aria-hidden", "true");
+  shadow.append(panel, tooltip);
+
+  let tooltipControl: HTMLElement | null = null;
+  const hideTooltip = () => {
+    tooltipControl = null;
+    tooltip.hidden = true;
+  };
+  const showTooltip = (control: HTMLElement) => {
+    const name = control.getAttribute("aria-label");
+    // A control that went away while pointed at sends no leave event.
+    if (!name || control.getClientRects().length === 0) {
+      hideTooltip();
+      return;
+    }
+    // The bar has room for a short code only, so the choice is written out.
+    const chosen =
+      control instanceof HTMLSelectElement
+        ? control.selectedOptions[0]?.textContent
+        : "";
+    tooltipControl = control;
+    tooltip.textContent =
+      chosen && chosen !== name ? `${name}: ${chosen}` : name;
+    tooltip.hidden = false;
+    const rect = control.getBoundingClientRect();
+    const width = tooltip.offsetWidth;
+    const height = tooltip.offsetHeight;
+    tooltip.style.left = `${Math.max(8, Math.min(rect.left + (rect.width - width) / 2, window.innerWidth - width - 8))}px`;
+    const above = rect.top - height - 6;
+    tooltip.style.top = `${above >= 8 ? above : Math.min(rect.bottom + 6, window.innerHeight - height - 8)}px`;
+  };
+  const refreshTooltip = () => {
+    if (tooltipControl) showTooltip(tooltipControl);
+  };
+  const tooltipControls: readonly HTMLElement[] = [
+    dragHandle,
+    resizeHandle,
+    translateBtn,
+    resumeBtn,
+    closeBtn,
+    srcSelect,
+    tgtSelect,
+    playerSelect,
+    sourceSelect,
+  ];
+  for (const control of tooltipControls) {
+    control.addEventListener("pointerenter", (event) => {
+      // Not while something is dragged across the panel.
+      if (event.buttons === 0) showTooltip(control);
+    });
+    control.addEventListener("pointerleave", hideTooltip);
+    control.addEventListener("focus", () => {
+      // A press focuses too, and would leave the tooltip behind a drag.
+      if (control.matches(":focus-visible")) showTooltip(control);
+    });
+    control.addEventListener("blur", hideTooltip);
+    control.addEventListener("pointerdown", hideTooltip);
+    // Arrow keys move and resize the panel under it.
+    control.addEventListener("keydown", hideTooltip);
+    control.addEventListener("click", hideTooltip);
+  }
 
   const stopBubble = (event: Event) => {
     event.stopPropagation();
@@ -1918,6 +2000,7 @@ export function mountFloatingSubtitlePanel(
   };
 
   const onFullscreenChange = () => {
+    hideTooltip();
     if (!isExtensionAlive()) {
       stop(false);
       return;
@@ -2340,9 +2423,7 @@ export function mountFloatingSubtitlePanel(
 
   const syncControls = () => {
     const { labels } = payload;
-    dragHandle.title = labels.dragHandle;
     dragHandle.setAttribute("aria-label", labels.dragHandle);
-    resizeHandle.title = labels.resizeHandle;
     resizeHandle.setAttribute("aria-label", labels.resizeHandle);
 
     const activeGenRunning =
@@ -2404,7 +2485,6 @@ export function mountFloatingSubtitlePanel(
       : payload.hasOriginalTrack
         ? labels.translate
         : labels.generateAndTranslate;
-    translateBtn.title = primaryLabel;
     translateBtn.setAttribute("aria-label", primaryLabel);
     translateBtn.disabled = !isBusy && !canTriggerPrimary;
     translateBtn.setAttribute("data-active", String(isBusy));
@@ -2424,7 +2504,6 @@ export function mountFloatingSubtitlePanel(
     translateBtn.style.display =
       isBusy || showGenerate || showRetryOrResume ? "" : "none";
 
-    resumeBtn.title = labels.resume;
     resumeBtn.setAttribute("aria-label", labels.resume);
     resumeBtn.style.display = payload.canResume && !isBusy ? "" : "none";
     statusCancelBtn.textContent = labels.cancelJob;
@@ -2445,10 +2524,7 @@ export function mountFloatingSubtitlePanel(
       ],
       isListed ? shownSource : "",
     );
-    sourceSelect.title =
-      sourceSelect.selectedOptions[0]?.textContent ?? labels.chooseSource;
 
-    closeBtn.title = labels.close;
     closeBtn.setAttribute("aria-label", labels.close);
 
     srcSelect.setAttribute("aria-label", labels.sourceLanguage);
@@ -2489,8 +2565,6 @@ export function mountFloatingSubtitlePanel(
         ? `${labels.autoLanguage} (${shortLanguage(payload.detectedSourceLanguage)})`
         : labels.autoLanguage;
     tgtShortLabel.textContent = shortLanguage(payload.targetLanguage);
-    srcSelect.title = srcSelect.selectedOptions[0]?.textContent ?? "";
-    tgtSelect.title = tgtSelect.selectedOptions[0]?.textContent ?? "";
 
     if (payload.showPlayerSelector && payload.players.length > 1) {
       playerField.style.display = "inline-flex";
@@ -2503,11 +2577,10 @@ export function mountFloatingSubtitlePanel(
         payload.playerId ?? "",
       );
       playerShortLabel.textContent = `${labels.videoPlayer} ${Math.max(1, payload.players.findIndex((p) => p.id === payload.playerId) + 1)}`;
-      playerSelect.title =
-        playerSelect.selectedOptions[0]?.textContent ?? labels.videoPlayer;
     } else {
       playerField.style.display = "none";
     }
+    refreshTooltip();
   };
 
   originalTab.addEventListener("click", () => {

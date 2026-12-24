@@ -1095,7 +1095,6 @@ describe("UI simplification, Settings layout, and single language control across
         onCopy: () => undefined,
         canExport: true,
         canExportTimed: true,
-        canExportPartial: true,
         onExport: () => undefined,
         hasTimedCues: true,
         editorMode: "text",
@@ -1223,12 +1222,29 @@ describe("PR #161 review regressions (P1 & P2)", () => {
     expect(extractBlock("const exportView =")).not.toContain(
       "prepareTranslationPair",
     );
-    expect(extractBlock("const exportView =")).toContain(
-      "allowTranslationDownload: false",
+    expect(extractBlock("const exportView =")).not.toContain(
+      "REQUEST_TAB_EXPORT",
     );
     expect(extractBlock("const exportView =")).toContain(
-      "allowSttModelDownload: false",
+      "exportTrack(format, view)",
     );
+    expect(popupSrc.match(/showLanguageControl=\{false\}/g)).toHaveLength(2);
+    expect(popupSrc).not.toContain("languages={jobLanguages}");
+  });
+
+  it("shows one tooltip per overlay control and never leaves it behind a moved panel", () => {
+    const overlaySrc = readFileSync(
+      resolve(process.cwd(), "lib/video/overlay.ts"),
+      "utf8",
+    );
+    // A native title would appear as a second tooltip next to FrilSub's own.
+    expect(overlaySrc).not.toMatch(/(?:Btn|Handle|Select)\.title\s*=/);
+    expect(overlaySrc).toContain('control.matches(":focus-visible")');
+    for (const type of ["pointerleave", "blur", "pointerdown", "keydown"]) {
+      expect(overlaySrc).toContain(
+        `control.addEventListener("${type}", hideTooltip)`,
+      );
+    }
   });
 
   it("P2: preserves contextual overlay resume for cancelled partial detected-subtitle translations and reuses finished cues", () => {

@@ -9,7 +9,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Simplified popup and Settings UI: left-aligned Settings header with far-right Back button, 3-group layout (Language, Local models, General) with group-only separators, compact icon actions, and accessible help popovers across EN/KO/JA and light/dark themes.
 - Unified single language control (`[Auto (EN)] → [Target]`) with automatic translation using ready local models, enforcing exactly one language trigger in the popup at any time and removing redundant manual Translate/Globe buttons.
 - Lightweight neutral outline `Generate subtitles` / `Resume subtitles` action preserving concise mandatory listening/privacy and first-use speech-model size disclosures.
-- Complete subtitle export by default for TXT, SRT, and VTT with recoverable tab-scoped `TabExportIntent` persisted in session storage, save-time completeness/identity validation, atomic anti-duplicate save claiming, compact Save recovery after popup closure, and explicit secondary partial export (with clear partial coverage for selected-tab listening).
+- Immediate TXT, SRT and VTT export of available original or translated cues, with incomplete coverage clearly marked. Completing missing ranges on export is deferred until after v2.0. The existing intent recovery code remains for legacy session state.
 - Documented deferred post-v2.0 mixed-language speech recognition and candidate source-language proposal in `docs/MULTILINGUAL_PROPOSAL.md`.
 - Generate subtitles on the device from recorded MP4, WebM, HLS and DASH video, read in parts instead of as whole files.
 - Generate subtitles for `<audio>` players, players inside open Shadow DOM, and MOV, MKV, OGV, MKA and M4B files.

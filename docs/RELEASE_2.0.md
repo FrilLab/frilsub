@@ -9,7 +9,7 @@
 - Translate existing or generated subtitles with Chrome's built-in translator, also on your device.
 - Show the original or the translation over the video in a panel you can move and resize.
 - When a recorded video shares no audio file, FrilSub can listen to the tab while you play it, after you allow it.
-- Edit cue text and times, undo edits, and export TXT, SRT or VTT. Unfinished subtitles can be exported as they are, or finished first.
+- Edit cue text and times, undo edits, and export TXT, SRT or VTT. Export saves the subtitles that are ready and marks an unfinished file as partial.
 - Subtitles appear near the current position first, and keep coming with the popup closed. You can cancel and resume.
 
 ### Known limits

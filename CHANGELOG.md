@@ -18,10 +18,18 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Translate while generating, change the target language mid-job, and cancel and resume without losing finished cues.
 - Bundle third-party licence notices.
 - Choose the shown subtitles, resume unfinished ones and allow the speech model download in the floating panel, without going back to the popup.
+- Get a language pair for offline use ahead of time in Settings, one button per pair.
 - Export what is ready of unfinished subtitles, marked as partial, or finish the missing parts first and export then.
 
 ### Fixed
 
+- Keep subtitles in fullscreen for players that hide or remove what they do not know, and for players in a shadow tree. They disappeared until fullscreen ended.
+- Hide the page's panel only once the fullscreen frame shows its own, and not for the fullscreen frame of an advert. The frame's panel also goes on after Chrome restarted the background worker.
+- Translate the next video after a translation was cancelled. Every one of its cues failed, and the job still called itself finished.
+- Show the panel at once while Chrome gets a translation model. It appeared only after the download.
+- Show the translation without a further click, also after the target language changed, and never switch back from the view the user picked.
+- Show the original when a video is already in the viewer's language, instead of an empty translation.
+- Mark subtitles that come late while listening, and remove them after 8 seconds. Lines up to 20 seconds old were shown as if they were current.
 - Write nothing where nobody speaks. On music, applause and noise the speech model invents sentences, such as a request to subscribe, and FrilSub showed them as subtitles.
 - Follow the language that is spoken. It was fixed by the first seconds, so opening music or an advert could turn the rest of the video into gibberish. Remarks in another language are translated from that language, if Chrome already has the translation model.
 - Stop the speech model when it repeats itself. Such a loop took up to 17 seconds, and the speech after it came too late or was lost.

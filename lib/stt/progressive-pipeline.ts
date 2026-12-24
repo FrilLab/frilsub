@@ -21,6 +21,10 @@ import {
   resolveTranslationRoute,
   type TranslationRoutePlan,
 } from "../ai/translation-route";
+import {
+  awaitPreparedRoute,
+  type TranslationPreparation,
+} from "../ai/translation-wait";
 import type { CapabilityStatus, ChromeAIGlobalScope } from "../ai/types";
 import {
   createPcmWindowedAudioSource,
@@ -155,6 +159,8 @@ export interface ProgressiveSubtitleJobOptions {
   readonly skipSilenceChunks?: boolean;
   /** Optional explicit download consent guard for translation legs. Defaults to true. */
   readonly allowTranslationDownload?: boolean;
+  /** Tells whether the user's click is getting a translation model elsewhere. */
+  readonly translationPreparation?: () => Promise<TranslationPreparation | null>;
   /** Optional playback timestamp (ms) to prioritize upcoming chunks before earlier audio. */
   readonly priorityStartMs?: number;
   /** Optional live playhead getter (ms) so seeks dynamically reprioritize unprocessed windows. */
@@ -1063,10 +1069,32 @@ export async function runProgressiveSubtitleJob(
         translationEnabled = false;
         translationStage = "skipped_same_language";
       } else {
-        const plan = await resolveTranslationRoute(
+        let plan = await resolveTranslationRoute(
           { sourceLanguage: outputLanguage, targetLanguage: normalizedTarget },
           options.scope,
         );
+        if (plan.requiresDownload && options.translationPreparation) {
+          const { translationPreparation: preparation } = options;
+          plan = await awaitPreparedRoute(plan, {
+            // Another target language makes this wait pointless.
+            preparation: async () =>
+              epoch === translationEpoch && !cancelled ? preparation() : null,
+            signal: options.signal,
+            scope: options.scope,
+            onWaiting: ({ progress }) => {
+              if (epoch !== translationEpoch) return;
+              if (translationStage !== "downloading") {
+                translationStage = "downloading";
+                emitSnapshot("processing");
+              }
+              options.onTranslationStateChange?.({
+                state: "downloading",
+                context: "document",
+                ...(progress === undefined ? {} : { progress }),
+              });
+            },
+          });
+        }
         if (epoch !== translationEpoch) return;
         options.onRouteResolved?.(plan);
         if (plan.kind === "direct" || plan.kind === "pivot-en") {

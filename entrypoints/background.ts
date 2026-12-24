@@ -126,6 +126,7 @@ import {
 import {
   type FloatingPanelPayload,
   getFloatingPanelStatus,
+  isFrameFullscreenInDocument,
   openOrUpdateFloatingPanel,
   type PanelEmptyHintKind,
   type PanelSource,
@@ -148,13 +149,16 @@ import {
   mediaSessionIdentityForState,
   type PanelGenerationStatus,
   type PanelTranslationStatus,
+  rememberPartialTranslation,
   resolveRunnerUpdateTracks,
   sameLanguageState,
   saveFloatingPanelPosition,
   saveTabPanelState,
   type TabActiveJob,
   type TabPanelState,
+  translatedTexts,
   upsertCachedTabTranslation,
+  viewDuringTranslation,
 } from "../lib/video/panel-state";
 import { reportPlaybackInDocument } from "../lib/video/playback-clock";
 import {
@@ -222,12 +226,6 @@ const mayListenInstead = new Map<
   { readonly jobId: unknown; readonly allowSttModelDownload: boolean }
 >();
 
-/**
- * Tabs whose chosen player, in a frame, is fullscreen. Its frame shows the
- * panel meanwhile; otherwise the page itself does, so it can go anywhere.
- */
-const panelInPlayerFrame = new Set<number>();
-
 function waitingStart(tabId: number, waitsFor: "video" | "popup") {
   const start = waitingStarts.get(tabId);
   return start?.waitsFor === waitsFor &&
@@ -257,6 +255,7 @@ const NO_SUBTITLES = {
   translationRouteKind: null,
   translationFailedIds: [],
   view: "original",
+  viewChosen: false,
   detectedSourceLanguage: "",
 } as const satisfies Partial<TabPanelState>;
 
@@ -566,10 +565,29 @@ async function movePanel(
   frames.delete(payload.hostFrameId);
   for (const frameId of frames) {
     if (!(await getFloatingPanelStatus(tabId, frameId)).open) continue;
-    await stopVideoOverlay(tabId, frameId);
+    // The page's own panel notices when the player leaves fullscreen.
+    if (frameId !== 0 || payload.hostFrameId === 0) {
+      await stopVideoOverlay(tabId, frameId);
+    }
     return openOrUpdateFloatingPanel(tabId, payload).catch(() => false);
   }
   return false;
+}
+
+/** Whether the player's frame is what fills the screen, or is within it. */
+async function isPlayerFrameFullscreen(
+  tabId: number,
+  frameId: number,
+  fullscreenFrameId: number | undefined,
+): Promise<boolean> {
+  const [result] = await chrome.scripting
+    .executeScript({
+      target: { tabId, frameIds: [frameId] },
+      func: isFrameFullscreenInDocument,
+      args: [fullscreenFrameId ?? null],
+    })
+    .catch(() => []);
+  return result?.result === true;
 }
 
 /**
@@ -619,10 +637,12 @@ async function panelPayloadFor(
     getFloatingPanelPosition(),
     computePanelHintAndCapability(tabId, state),
   ]);
-  return buildFloatingPanelPayload(state, position, hintInfo.hintKind, {
-    ...hintInfo,
-    inPlayerFrame: panelInPlayerFrame.has(tabId),
-  });
+  return buildFloatingPanelPayload(
+    state,
+    position,
+    hintInfo.hintKind,
+    hintInfo,
+  );
 }
 
 async function persistAndPushPanelState(
@@ -1030,13 +1050,20 @@ async function startTranslationForTab(
       );
     }
   }
+  // What is translated already is shown at once and not translated again.
+  const known = [existing.translatedTrack, cached?.translatedTrack].find(
+    (track) =>
+      Object.keys(
+        translatedTexts(track, effectiveSourceTrack, existing.targetLanguage),
+      ).length > 0,
+  );
   if (cached && cached.status === "complete") {
     const next: TabPanelState = {
       ...existing,
       translatedTrack: cached.translatedTrack,
       translationRouteKind: cached.routeKind,
       translationFailedIds: [...cached.failedIds],
-      view: "translated",
+      view: existing.viewChosen ? existing.view : "translated",
       activeJob: null,
       translationStatus: { state: "ready" },
     };
@@ -1073,6 +1100,7 @@ async function startTranslationForTab(
       translatedTrack: null,
       translationRouteKind: null,
       translationFailedIds: [],
+      view: existing.viewChosen ? existing.view : "translated",
       translationStatus: {
         state: "translating",
         progress: { stage: "preparing", percent: null },
@@ -1137,6 +1165,9 @@ async function startTranslationForTab(
     ...existing,
     revision: rev,
     activeJob: job,
+    translatedTrack: known ?? null,
+    translationFailedIds: [],
+    view: existing.viewChosen ? existing.view : "translated",
     translationStatus: { state: "translating" },
   };
   await persistAndPushPanelState(tabId, startingState);
@@ -1177,11 +1208,47 @@ async function startTranslationForTab(
       detectedSourceLanguage: existing.detectedSourceLanguage,
       targetLanguage: existing.targetLanguage,
       allowTranslationDownload: Boolean(options.allowTranslationDownload),
+      ...(known
+        ? {
+            initialTranslations: translatedTexts(
+              known,
+              effectiveSourceTrack,
+              existing.targetLanguage,
+            ),
+          }
+        : {}),
       ...(priorityStartMs !== undefined ? { priorityStartMs } : {}),
     })
     .catch(() => undefined);
 
   return { ok: true, jobId, panelState: startingState };
+}
+
+/** Another language is a wish to read it, so no further click is needed. */
+function translatesAfterLanguageChange(
+  before: TabPanelState,
+  after: TabPanelState,
+  cached: CachedTranslationPayload["status"] | undefined,
+): boolean {
+  const targetChanged = after.targetLanguage !== before.targetLanguage;
+  const { activeJob } = before;
+  if (isActiveJobRunning(activeJob) && activeJob?.kind !== "translate") {
+    return targetChanged && activeJob?.kind === "generate-and-translate";
+  }
+  return (
+    after.originalTrack !== null &&
+    cached !== "complete" &&
+    (targetChanged || after.sourceLanguage !== before.sourceLanguage) &&
+    (before.panelOpen || before.translatedTrack !== null)
+  );
+}
+
+/** A start is a wish for the translation, whatever was looked at before. */
+async function forgetChosenView(tabId: number): Promise<void> {
+  const state = await getTabPanelState(tabId);
+  if (state?.viewChosen) {
+    await saveTabPanelState(tabId, { ...state, viewChosen: false });
+  }
 }
 
 function isListening(state: TabPanelState): boolean {
@@ -1858,6 +1925,7 @@ async function registerDiscoveredMediaForTab(
           translationRouteKind: null,
           translationFailedIds: [],
           view: "original" as const,
+          viewChosen: false,
           activeJob: null,
           translationStatus: { state: "idle" as const },
           generationStatus: { state: "idle" as const },
@@ -1949,6 +2017,7 @@ async function handlePanelPrimaryAction(
       existing.editedOriginalTrack ??
       existing.originalTrack ??
       existing.recognizedOriginalTrack;
+    await forgetChosenView(tabId);
     if (existingSource && existing.selectedSourceId && !request.resume) {
       const res = await startTranslationForTab(tabId, {
         allowTranslationDownload: false,
@@ -3410,6 +3479,8 @@ async function handleRunnerMessage(
             message.translationErrorKey ?? "translationUnsupportedBrowser",
           progress: { stage: "unsupported", percent: null },
         };
+      } else if (message.translationStage === "skipped_same_language") {
+        nextTrStatus = { state: "idle" };
       } else if (message.translationStage === "failed") {
         nextTrStatus = {
           state: "error",
@@ -3480,8 +3551,7 @@ async function handleRunnerMessage(
         };
       } else if (
         message.status === "generating" &&
-        message.translationStage !== "idle" &&
-        message.translationStage !== "skipped_same_language"
+        message.translationStage !== "idle"
       ) {
         // Translation follows recognition, so it has no end point of its own yet.
         nextTrStatus = {
@@ -3511,7 +3581,9 @@ async function handleRunnerMessage(
         };
       } else if (
         message.status === "cancelled" ||
-        message.status === "completed"
+        message.status === "completed" ||
+        // No subtitles were made, so none are being translated either.
+        message.status === "error"
       ) {
         nextTrStatus = { state: "idle" };
       }
@@ -3624,15 +3696,10 @@ async function handleRunnerMessage(
       }
     }
 
-    // Auto-switch to translated view when translation completes or first translated cues arrive.
-    const nextView =
-      translatedTrack &&
-      (activeJob.kind === "translate" ||
-        (activeJob.kind === "generate-and-translate" &&
-          existing.view === "original" &&
-          !existing.translatedTrack))
-        ? "translated"
-        : existing.view;
+    const nextView = viewDuringTranslation(existing, {
+      translatedTrack,
+      translationStatus: nextTrStatus,
+    });
 
     // When speech/text language is newly detected and user didn't manually pin a
     // target language, recalculate targetLanguage using per-source preferences.
@@ -3785,7 +3852,6 @@ export default defineBackground(() => {
     }
     if (changeInfo.status !== "loading" && !changeInfo.url) return;
     invalidate(tabId);
-    panelInPlayerFrame.delete(tabId);
     void serial(async () => {
       await cancelRunnerJob(tabId);
       await stopVideoOverlay(tabId);
@@ -3841,7 +3907,6 @@ export default defineBackground(() => {
       return;
     }
     invalidate(tabId);
-    panelInPlayerFrame.delete(tabId);
     void serial(async () => {
       await cancelRunnerJob(tabId);
       await clearTab(tabId);
@@ -4087,11 +4152,12 @@ async function handlePanelMessage(
       const next: TabPanelState = {
         ...existing,
         panelOpen: false,
+        panelInPlayerFrame: false,
         panelClosedEpoch: existing.panelClosedEpoch + 1,
       };
       waitingStarts.delete(tabId);
       // Closed while fullscreen: the page's own panel waits for its return.
-      if (panelInPlayerFrame.delete(tabId)) await stopVideoOverlay(tabId, 0);
+      if (existing.panelInPlayerFrame) await stopVideoOverlay(tabId, 0);
       const saved = await saveTabPanelState(tabId, next);
       return { ok: saved.ok, panelState: saved.state };
     }
@@ -4119,21 +4185,41 @@ async function handlePanelMessage(
       if (!existing.panelOpen || frameId === 0 || senderFrameId !== 0) {
         return { ok: false };
       }
-      if (message.active) {
-        panelInPlayerFrame.add(tabId);
-      } else {
-        panelInPlayerFrame.delete(tabId);
-        await stopVideoOverlay(tabId, frameId);
+      if (
+        message.active &&
+        !(await isPlayerFrameFullscreen(
+          tabId,
+          frameId,
+          message.fullscreenFrameId,
+        ))
+      ) {
+        // Another frame of the page, such as an advert, went fullscreen. Older
+        // Chrome does not say which one, and the player's may only be slow.
+        return {
+          ok: false,
+          refused: message.fullscreenFrameId !== undefined,
+        };
       }
+      const next: TabPanelState = {
+        ...existing,
+        panelInPlayerFrame: message.active,
+      };
+      if (!message.active) await stopVideoOverlay(tabId, frameId);
       const shown = await openOrUpdateFloatingPanel(
         tabId,
-        await panelPayloadFor(tabId, existing),
+        await panelPayloadFor(tabId, next),
       ).catch(() => false);
+      // Later updates go to where the panel really is.
+      if (shown || !message.active) await saveTabPanelState(tabId, next);
       return { ok: shown };
     }
 
     if (message.type === "PANEL_SET_VIEW") {
-      const next: TabPanelState = { ...existing, view: message.view };
+      const next: TabPanelState = {
+        ...existing,
+        view: message.view,
+        viewChosen: true,
+      };
       const saved = await saveTabPanelState(tabId, next);
       return { ok: saved.ok, panelState: saved.state };
     }
@@ -4174,6 +4260,7 @@ async function handlePanelMessage(
             translationRouteKind: null,
             translationFailedIds: [],
             view: "original",
+            viewChosen: false,
             activeJob: null,
             translationStatus: { state: "idle" },
             generationStatus: { state: "idle" },
@@ -4272,21 +4359,27 @@ async function handlePanelMessage(
         translatedTrack: cached ? cached.translatedTrack : null,
         translationRouteKind: cached ? cached.routeKind : null,
         translationFailedIds: cached ? [...cached.failedIds] : [],
+        view:
+          cached && !existing.viewChosen
+            ? ("translated" as const)
+            : existing.view,
         activeJob:
           existing.activeJob?.kind === "translate" ? null : existing.activeJob,
+        cachedTranslations: rememberPartialTranslation(existing),
         translationStatus: cached ? { state: "ready" } : { state: "idle" },
       };
       const res = await persistAndPushPanelState(tabId, next);
       if (
         res.ok &&
-        nextTarget !== existing.targetLanguage &&
-        existing.activeJob?.kind === "generate-and-translate" &&
-        isActiveJobRunning(existing.activeJob)
+        translatesAfterLanguageChange(existing, next, cached?.status)
       ) {
-        return startTranslationForTab(tabId, {
+        const started = await startTranslationForTab(tabId, {
           allowTranslationDownload: false,
           focusRunnerForConsent: true,
         });
+        return started.error === "translationRouteSameLanguage"
+          ? { ok: true, panelState: started.panelState }
+          : started;
       }
       return { ok: res.ok, panelState: res.panelState };
     }
@@ -4417,7 +4510,12 @@ async function handle(
         targetLanguageManual: sourceSwitched
           ? false
           : Boolean(existing.targetLanguageManual),
-        view: "original",
+        ...(sourceSwitched
+          ? {
+              view: cached ? ("translated" as const) : ("original" as const),
+              viewChosen: false,
+            }
+          : {}),
         ...(message.playerId !== undefined
           ? { selectedPlayerId: message.playerId }
           : {}),
@@ -4457,6 +4555,7 @@ async function handle(
         translationFailedIds: [],
         detectedSourceLanguage: "",
         view: "original",
+        viewChosen: false,
         activeJob:
           existing.activeJob?.kind === "translate" ? null : existing.activeJob,
         translationStatus: { state: "idle" },
@@ -4609,22 +4708,27 @@ async function handle(
         translatedTrack: cached ? cached.translatedTrack : null,
         translationRouteKind: cached ? cached.routeKind : null,
         translationFailedIds: cached ? [...cached.failedIds] : [],
-        view: cached ? "translated" : existing.view,
+        view:
+          cached && !existing.viewChosen
+            ? ("translated" as const)
+            : existing.view,
         activeJob:
           existing.activeJob?.kind === "translate" ? null : existing.activeJob,
+        cachedTranslations: rememberPartialTranslation(existing),
         translationStatus: cached ? { state: "ready" } : { state: "idle" },
       };
       const res = await persistAndPushPanelState(message.tabId, next);
       if (
         res.ok &&
-        nextTarget !== existing.targetLanguage &&
-        existing.activeJob?.kind === "generate-and-translate" &&
-        isActiveJobRunning(existing.activeJob)
+        translatesAfterLanguageChange(existing, next, cached?.status)
       ) {
-        return startTranslationForTab(message.tabId, {
+        const started = await startTranslationForTab(message.tabId, {
           allowTranslationDownload: false,
           focusRunnerForConsent: false,
         });
+        return started.error === "translationRouteSameLanguage"
+          ? { ok: true, panelState: started.panelState }
+          : started;
       }
       return { ok: res.ok, panelState: res.panelState };
     });
@@ -4640,6 +4744,7 @@ async function handle(
       const res = await persistAndPushPanelState(message.tabId, {
         ...existing,
         view: message.view,
+        viewChosen: true,
       });
       return { ok: res.ok, panelState: res.panelState };
     });
@@ -4676,6 +4781,7 @@ async function handle(
             translationRouteKind: null,
             translationFailedIds: [],
             view: "original",
+            viewChosen: false,
             activeJob: null,
             translationStatus: { state: "idle" },
             generationStatus: { state: "idle" },
@@ -4690,7 +4796,7 @@ async function handle(
           };
       // The page shows the panel, unless a player's frame is fullscreen.
       const hostOf = (state: TabPanelState) =>
-        panelInPlayerFrame.has(message.tabId)
+        state.panelInPlayerFrame
           ? (state.players.find(
               (player) => player.id === state.selectedPlayerId,
             )?.frameId ?? 0)
@@ -4722,10 +4828,10 @@ async function handle(
       const existing = await getOrCreatePanelState(message.tabId, origin);
       // Opened or closed from the popup, the panel starts on the page again;
       // it hands over by itself if the player's frame is still fullscreen.
-      panelInPlayerFrame.delete(message.tabId);
       const next: TabPanelState = {
         ...existing,
         panelOpen: message.open,
+        panelInPlayerFrame: false,
         panelClosedEpoch: message.open
           ? existing.panelClosedEpoch
           : existing.panelClosedEpoch + 1,
@@ -4791,7 +4897,8 @@ async function handle(
     if (message.revision !== revisionFor(message.tabId)) {
       return { ok: false, error: "staleRevision" };
     }
-    // The popup closes by then, so it opens again for a translation model.
+    await serial(() => forgetChosenView(message.tabId));
+    // The popup may close by then, so it opens again for a translation model.
     const allowSttModelDownload = message.allowSttModelDownload === true;
     const allowTranslationDownload = message.allowTranslationDownload === true;
     const reply = await runPrimaryActionForTab(
@@ -4928,6 +5035,7 @@ async function handle(
       if (message.revision !== revisionFor(message.tabId)) {
         return { ok: false, error: "staleRevision" };
       }
+      await forgetChosenView(message.tabId);
       return startTranslationForTab(message.tabId, {
         allowTranslationDownload: Boolean(message.allowTranslationDownload),
         focusRunnerForConsent: Boolean(message.focusRunnerForConsent),

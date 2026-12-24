@@ -1,4 +1,4 @@
-import { ArrowLeft, Trash2 } from "lucide-react";
+import { ArrowLeft, Download, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { inspectAIEnvironment } from "../lib/ai/capability";
 import {
@@ -33,6 +33,7 @@ export function SettingsView({
   isGenerating,
   onUpdatePreferences,
   onDeleteModel,
+  onPreparePair,
   onClose,
 }: {
   preferences: TranslationLanguagePreferences;
@@ -48,12 +49,15 @@ export function SettingsView({
     readonly autoReloadRecovery?: boolean;
   }) => void;
   onDeleteModel: () => void;
+  /** Gets a language pair ahead of time; runs within the user's click. */
+  onPreparePair: (source: string, target: string) => Promise<boolean>;
   onClose: () => void;
 }) {
   const [hasTranslatorApi, setHasTranslatorApi] = useState<boolean | null>(
     null,
   );
   const [pairRows, setPairRows] = useState<readonly PairAvailabilityRow[]>([]);
+  const [preparing, setPreparing] = useState<string | null>(null);
 
   const effectiveTarget =
     preferences.fixedTarget ||
@@ -263,7 +267,39 @@ export function SettingsView({
                   {formatTranslationLanguageLabel(source)} →{" "}
                   {formatTranslationLanguageLabel(target)}
                 </span>
-                <span className="settings-value">{routeStatusLabel(plan)}</span>
+                {plan.requiresDownload && preparing === null ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 shrink-0 gap-1 px-2 text-xs"
+                    onClick={() => {
+                      setPreparing(source);
+                      void onPreparePair(source, target).then(async () => {
+                        const refreshed = await resolveTranslationRoute({
+                          sourceLanguage: source,
+                          targetLanguage: target,
+                        });
+                        setPairRows((rows) =>
+                          rows.map((row) =>
+                            row.source === source && row.target === target
+                              ? { ...row, plan: refreshed }
+                              : row,
+                          ),
+                        );
+                        setPreparing(null);
+                      });
+                    }}
+                  >
+                    <Download size={12} aria-hidden="true" />
+                    {message("download")}
+                  </Button>
+                ) : (
+                  <span className="settings-value">
+                    {preparing === source
+                      ? message("aiState_downloading")
+                      : routeStatusLabel(plan)}
+                  </span>
+                )}
               </li>
             ))}
           </ul>

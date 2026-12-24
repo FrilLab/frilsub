@@ -274,7 +274,11 @@ export function isPanelRuntimeMessage(
     case "PANEL_WATCH_PLAYER":
       return validId(message.playerId);
     case "PANEL_PLAYER_FULLSCREEN":
-      return typeof message.active === "boolean";
+      return (
+        typeof message.active === "boolean" &&
+        (message.fullscreenFrameId === undefined ||
+          validRevision(message.fullscreenFrameId))
+      );
     case "PANEL_SET_POSITION": {
       const pos = message.position as Record<string, unknown> | undefined;
       return (
@@ -317,6 +321,7 @@ export function isPanelClockMessage(
       (PANEL_CLOCK_EVENTS as readonly unknown[]).includes(message.event)) &&
     typeof clock === "object" &&
     clock !== null &&
+    (clock.at === undefined || isTime(clock.at)) &&
     isTime(clock.timeMs) &&
     (clock.durationMs === null || isTime(clock.durationMs)) &&
     isTime(clock.rate) &&

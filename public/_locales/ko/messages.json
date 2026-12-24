@@ -347,6 +347,9 @@
   "panelConsentNeeded": {
     "message": "로컬 모델을 내려받아야 합니다. 도구 모음에서 FrilSub를 열어 허용하세요."
   },
+  "panelSecondsBehind": {
+    "message": "{s}초 늦음"
+  },
   "runnerActiveSubtitle": {
     "message": "로컬에서 자막을 처리하고 있습니다. 동영상 탭으로 돌아가셔도 계속 진행됩니다."
   },

@@ -113,6 +113,7 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     download: i18n("download", "Download"),
     openPopup: i18n("panelOpenPopup", "Open FrilSub"),
     downloadSpeechModel: i18n("downloadAndGenerate", "Download & generate"),
+    secondsBehind: i18n("panelSecondsBehind", "{s} s behind"),
   };
 }
 
@@ -177,8 +178,6 @@ export function buildFloatingPanelPayload(
     readonly canOpenPopup?: boolean;
     readonly waitsForVideo?: boolean;
     readonly sources?: readonly PanelSource[];
-    /** The player's frame is fullscreen, so the panel must be shown there. */
-    readonly inPlayerFrame?: boolean;
   },
 ): FloatingPanelPayload {
   const selectedPlayer = state.players.find(
@@ -258,7 +257,7 @@ export function buildFloatingPanelPayload(
     origin: state.pageOrigin,
     frameId,
     frameOrigin,
-    hostFrameId: options?.inPlayerFrame ? frameId : 0,
+    hostFrameId: state.panelInPlayerFrame ? frameId : 0,
     tabRevision: state.revision,
     panelClosedEpoch: state.panelClosedEpoch,
     playerId: state.selectedPlayerId,
@@ -272,11 +271,16 @@ export function buildFloatingPanelPayload(
     })),
     showPlayerSelector: requiresManualPlayerSelection(framePlayers),
     view: state.view,
+    viewChosen: Boolean(state.viewChosen),
     originalCues,
     translatedCues,
     hasOriginalTrack,
     hasOriginalTiming: originalCues.length > 0,
     hasTranslatedTrack: Boolean(state.translatedTrack),
+    translationIncomplete:
+      Boolean(state.translatedTrack) &&
+      translatedCues.length < originalCues.length,
+    sameLanguage: foundErrorKey === "translationRouteSameLanguage",
     canGenerateAudio,
     primaryActionKind,
     canResume: options?.canResume ?? false,

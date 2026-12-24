@@ -8,53 +8,76 @@
   <a href="https://chromewebstore.google.com/detail/frilsub/nnakjafaekccmdndoalljpedkmcmkhfe">Install from the Chrome Web Store</a>
 </p>
 
-<p align="center"><strong>Detect, extract, and edit video subtitles.</strong></p>
+<p align="center"><strong>Local-first web-video subtitle downloader, generator, editor, and translator.</strong></p>
 
 <p align="center">
   <a href="README.md">English</a> · <a href="README.ko.md">한국어</a> · <a href="README.ja.md">日本語</a>
 </p>
 
-FrilSub is a lightweight Chrome extension for working with subtitles from web videos. Detect multiple subtitle resources on enabled websites, extract readable text locally, and copy or download the result without an account or backend.
+FrilSub is an open-source Chrome extension for working with subtitles from web videos on your device—with no account, backend, telemetry, or paid AI APIs.
+
+> **Release status:** The currently published Chrome Web Store release is **1.0.2** (subtitle detection, extraction, editing, copy, TXT export, and original-byte download). This repository prepares the **2.0.0 release candidate** (local speech recognition, local translation, floating overlay, and complete export), pending final QA (#75) and maintainer approval (#85).
 
 <p align="center">
-  <img src="docs/assets/project.gif" alt="FrilSub product demonstration" width="720" />
+  <img src="docs/assets/v2-popup-main.png" alt="FrilSub popup interface" width="320" />
+  &nbsp;&nbsp;
+  <img src="docs/assets/v2-popup-settings.png" alt="FrilSub Settings interface" width="320" />
 </p>
+
+## Workflow
+
+1. Open a supported web video.
+2. Turn FrilSub **ON** for the site.
+3. Click **Generate subtitles**.
+4. Watch automatically translated subtitles in the floating overlay where supported.
+5. Optionally edit text or timestamps, copy, or export TXT, SRT, VTT, or the unchanged original subtitle file.
 
 ## Features
 
-- Automatically detect subtitle requests on explicitly enabled websites.
-- Keep detected resources and badge counts separate for each tab.
-- Extract, edit, and copy subtitle text; download edited TXT or the unchanged original file.
-- Type or paste text in the same editor even when detection is OFF. Manual text remains available for the browser session.
-- English, Korean, and Japanese interfaces with system light/dark themes.
+- **Existing-caption detection:** Detects native `<track>` captions and subtitle requests on enabled sites; downloads original subtitle files byte-for-byte without modification.
+- **Direct audio acquisition:** Reads authorized recorded MP4, WebM, MOV, MKV, standalone audio, page-held Blob media, and unencrypted HLS/DASH VOD directly in bounded windows without waiting for real-time playback.
+- **Selected-tab listening fallback:** When a video exposes no readable captions or media file—including supported live broadcasts—listens to that one selected tab while it plays (up to 2 hours per broadcast session, with visible status and Stop control).
+- **Local speech recognition and translation:** Runs multilingual Whisper Base Q8 locally on-device (WebGPU or WASM) and translates locally using Chrome's built-in Translator API when supported.
+- **Fullscreen subtitle overlay:** Draggable, resizable subtitle panel synchronized to video playback, moving into fullscreen elements and frames with a native `<track>` fallback when the `<video>` element itself enters fullscreen.
+- **Unified language preferences:** Compact single-row `[Source] → [Target]` selector with automatic translation when models are ready, plus default target and source preferences in Settings.
+- **Complete and partial export:** Default TXT, SRT, and VTT exports complete missing directly-readable ranges and translations before saving; explicit partial export is available when needed (and clearly marked for tab-listening sessions).
+- **Local speech model management:** Inspect installed model status and size, pre-download Chrome translation pairs, or delete the cached speech model in Settings.
+- **Offline session memo:** Edit, copy, and translate pasted text in the popup even when site detection is OFF.
+- **Localized UI:** English, Korean, and Japanese interfaces with automatic light and dark themes.
 
 [Supported subtitle formats and limitations](docs/SUBTITLE_FORMATS.md)
 
-## Getting started
+## Compatibility and limitations
 
-1. Open FrilSub on a video page and switch detection ON.
-2. Approve Chrome's optional site access if requested.
-3. Play a video with subtitles enabled, or reload the page. Switching caption languages may reveal additional resources.
-4. Select a detected subtitle to view and edit its text. Use the copy button or download TXT or the original file.
+| Capability | Requirements and behavior |
+| --- | --- |
+| Extension installation & 1.0.2 downloader/editor | Chrome **102+** (manifest minimum unchanged). Existing detection, preview, editing, copy, TXT export, and original-byte downloads work even when newer AI APIs are unavailable. |
+| Background execution host | Chrome **116+** runs jobs in an offscreen document (`offscreen` permission, no background tab). Chrome **102–115** falls back to a background extension tab (`runner.html`). |
+| Local speech recognition (Whisper Base Q8) | Requires an explicit user action for the initial ~76 MiB model download (verified by SHA-256). Uses WebGPU when available, falling back to multi-threaded or single-threaded WASM. On Chrome 102–105, direct decoding is limited to files up to 50 MiB without segmented HLS/DASH. |
+| Local translation | Uses Chrome's built-in Translator API where supported by the browser, device, and language pair. Chrome manages its own on-device language packs and requires explicit user activation for downloads. |
 
-FrilSub detects subtitle network requests, not every track advertised by a player. Compatibility depends on the site's delivery method and Chrome permissions. Restricted content, unsupported formats and embedded captions may not be extractable. FrilSub does not bypass access restrictions.
+**Important limitations:**
+
+- **No universal site support or guaranteed accuracy:** Compatibility depends on site delivery methods and permissions. Speech recognition accuracy varies by audio quality and language, and generated cue timestamps are approximate.
+- **DRM and encrypted media:** DRM-protected videos and encrypted HLS/DASH streams are refused for both direct reading and tab listening. FrilSub never bypasses access controls.
+- **Selected-tab listening:** Operates at playback speed only while the video plays with audio unmuted, introduces several seconds of delivery latency, covers only played segments (producing partial exports for unplayed audio), and stops after 2 hours on live broadcasts.
 
 ## Install from source
 
 Requirements: Node.js 22 or newer and pnpm 12.21.0.
 
 ```sh
-pnpm install
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-For a production build, run `pnpm build`, then open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select `.output/chrome-mv3`. `pnpm zip` creates the Chrome Web Store submission package in `.output`.
+For a production build, run `pnpm build`, open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select `.output/chrome-mv3`. `pnpm zip` creates the Chrome Web Store submission archive in `.output`.
 
 ## Privacy
 
-Detection starts OFF in each browser session. Optional HTTP/HTTPS host access is requested on ON for unknown cross-origin subtitle servers, but only explicitly enabled origins are monitored for subtitle candidates. Subtitle metadata and manually entered text stay in browser session storage; subtitle bodies are requested directly from their original host only on selection or download. Selected subtitle edits are temporary to the current selection. No account, backend, analytics or tracking is used.
+Detection starts **OFF** in every browser session. Audio and subtitles stay on your device; FrilSub uses no accounts, backends, telemetry, or remote AI inference APIs. Raw audio is never saved, and tab-scoped subtitle/export session data clears on navigation, OFF, permission revocation, or tab closure. Local language preferences, panel geometry, and user-requested cached speech model files remain stored locally until you change or delete them.
 
-See [Privacy Policy](PRIVACY.md) and [permission justifications](docs/STORE_LISTING.md).
+See the [Privacy Policy](PRIVACY.md) and [Chrome Web Store permission justifications](docs/STORE_LISTING.md).
 
 ## Development
 
@@ -66,11 +89,9 @@ pnpm build
 pnpm zip
 ```
 
-Serve the synthetic test page with `python3 -m http.server 4173 --directory tests/fixtures`, open `http://localhost:4173/demo.html`, enable FrilSub on localhost, and play the clip to issue a local VTT request.
-
 ## Project
 
-Current version: **1.0.2**. See the [changelog](CHANGELOG.md) and [release checklist](docs/RELEASE.md).
+Published Chrome Web Store version: **1.0.2** (2.0.0 release candidate in preparation). See [CHANGELOG.md](CHANGELOG.md), [docs/RELEASE.md](docs/RELEASE.md), and [public/THIRD_PARTY_NOTICES.txt](public/THIRD_PARTY_NOTICES.txt).
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Issues](https://github.com/FrilLab/frilsub/issues) · [FrilLab](https://frillab.com)
 

@@ -21,7 +21,10 @@ export interface FloatingPanelLanguageOption {
 }
 
 export type PanelEmptyHintKind =
-  "detection_off" | "can_generate" | "unsupported_stream" | "no_subtitles";
+  | "detection_off"
+  | "can_generate"
+  | "unsupported_stream"
+  | "no_subtitles";
 
 /** Something the panel can show, or make subtitles from. */
 export interface PanelSource {
@@ -779,6 +782,23 @@ export function mountFloatingSubtitlePanel(
     .panel.hidden {
       display: none;
     }
+    .panel-tooltip {
+      position: fixed;
+      z-index: 2147483647;
+      max-width: calc(100vw - 16px);
+      padding: 4px 8px;
+      border-radius: 5px;
+      background: #262626;
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      font-size: 11px;
+      line-height: 1.4;
+      pointer-events: none;
+      overflow-wrap: anywhere;
+    }
+    .panel-tooltip[hidden], .panel.hidden + .panel-tooltip {
+      display: none;
+    }
     .bar {
       display: flex;
       flex-wrap: wrap;
@@ -1306,7 +1326,47 @@ export function mountFloatingSubtitlePanel(
   body.append(subtitleTextEl, lateNote, statusEl, statusActions, resizeHandle);
 
   panel.append(bar, progressTrack, body);
-  shadow.append(panel);
+  // The panel clips its contents; a shadow-root sibling stays visible,
+  // including when the host is moved into the fullscreen element.
+  const tooltip = document.createElement("div");
+  tooltip.className = "panel-tooltip";
+  tooltip.hidden = true;
+  tooltip.setAttribute("aria-hidden", "true");
+  shadow.append(panel, tooltip);
+
+  const hideTooltip = () => {
+    tooltip.hidden = true;
+  };
+  const showTooltip = (control: HTMLElement) => {
+    const label = control.getAttribute("aria-label") || control.title;
+    if (!label || panel.classList.contains("hidden")) return;
+    tooltip.textContent = label;
+    tooltip.hidden = false;
+    const rect = control.getBoundingClientRect();
+    const width = tooltip.offsetWidth;
+    const height = tooltip.offsetHeight;
+    tooltip.style.left = `${Math.max(8, Math.min(rect.left + (rect.width - width) / 2, window.innerWidth - width - 8))}px`;
+    const above = rect.top - height - 6;
+    tooltip.style.top = `${above >= 8 ? above : Math.min(rect.bottom + 6, window.innerHeight - height - 8)}px`;
+  };
+  for (const control of [
+    dragHandle,
+    resizeHandle,
+    translateBtn,
+    resumeBtn,
+    closeBtn,
+    srcSelect,
+    tgtSelect,
+    playerSelect,
+    sourceSelect,
+  ]) {
+    control.addEventListener("pointerenter", () => showTooltip(control));
+    control.addEventListener("pointerleave", hideTooltip);
+    control.addEventListener("focus", () => showTooltip(control));
+    control.addEventListener("blur", hideTooltip);
+    control.addEventListener("pointerdown", hideTooltip);
+    control.addEventListener("click", hideTooltip);
+  }
 
   const stopBubble = (event: Event) => {
     event.stopPropagation();

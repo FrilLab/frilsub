@@ -15,7 +15,7 @@ Through v2.0, audio work is authorized resource discovery/extraction and file/bu
 1. Completed foundation: #53, #54, #55. Historical #70 concluded native Prompt API audio NO-GO. Standalone test pages/builds retired.
 2. Implemented translation & export: #57–#60.
 3. Implemented overlay & timed editing: #62–#64, #67.
-4. Implemented recorded-media acquisition, local Whisper Base Q8 STT engine (#91), progressive generation/translation/overlay, complete export, and UI simplification: #71–#74, #91.
+4. Implemented recorded-media acquisition, local Whisper Base Q8 STT engine (#91), progressive generation/translation/overlay, available-cue export, and UI simplification: #71–#74, #91. Completing missing ranges automatically when exporting is deferred until after v2.0.
 5. **Scope frozen (2026-12-24):** Final integrated real-Chrome QA gate in #75 (consolidating retired standalone gates #56/#61/#65/#69) and exact-package approval/publication in #85. Publish only the exact reviewed 2.0.0 package after explicit maintainer approval.
 
 ## Verification and evidence

@@ -2,6 +2,7 @@ import {
   Check,
   CircleAlert,
   Download,
+  Languages,
   RotateCw,
   Settings,
   X,
@@ -10,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
 import { CueEditor } from "../../components/cue-editor";
 import { JobProgress } from "../../components/job-progress";
+import { LanguageFields } from "../../components/language-fields";
 import { SettingsView } from "../../components/settings-view";
 import { StartAction } from "../../components/start-action";
 import { SubtitleList } from "../../components/subtitle-list";
@@ -19,6 +21,7 @@ import { Button } from "../../components/ui/button";
 import { Separator } from "../../components/ui/separator";
 import { Spinner } from "../../components/ui/spinner";
 import { Switch } from "../../components/ui/switch";
+import { useDismiss } from "../../components/use-dismiss";
 import { CAPTURE_ACCESS } from "../../lib/activation";
 import { checkLanguageDetectorCapability } from "../../lib/ai/capability";
 import {
@@ -55,7 +58,6 @@ import {
   type GeneratedTranscriptRecord,
   isBroadcastRecord,
 } from "../../lib/stt/history";
-import { formatDuration } from "../../lib/stt/job-progress";
 import {
   deleteWhisperModelCache,
   isWhisperModelCached,
@@ -303,6 +305,13 @@ export default function App() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [permissionPending, setPermissionPending] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [headerLanguagesOpen, setHeaderLanguagesOpen] = useState(false);
+  const headerLanguagesRef = useRef<HTMLDivElement | null>(null);
+  const closeHeaderLanguages = useCallback(
+    () => setHeaderLanguagesOpen(false),
+    [],
+  );
+  useDismiss(headerLanguagesRef, headerLanguagesOpen, closeHeaderLanguages);
   const [reloadPending, setReloadPending] = useState(false);
   const [preferredTarget, setPreferredTarget] = useState<string>(
     DEFAULT_TARGET_LANGUAGE,
@@ -1860,13 +1869,11 @@ export default function App() {
   const exportTrack = (
     format: SubtitleExportFormat,
     exported: SubtitleViewMode,
-    forcePartial?: boolean,
   ): boolean => {
     if (!sourceTrack || hasCueTimingErrors) return false;
     if (exported === "translated" && !translatedTrack) return false;
     const cov = coverageOf(exported).coverage;
-    // Never force partial=false unless actual coverage is verified complete.
-    const isPartial = forcePartial === true ? true : !cov.complete;
+    const isPartial = !cov.complete;
     const file = buildExportFile({
       original: sourceTrack,
       ...(exported === "translated" ? { translated: translatedTrack } : {}),
@@ -1891,54 +1898,9 @@ export default function App() {
     return initiated;
   };
 
-  const exportView = async (
-    format: SubtitleExportFormat,
-    partialOnly = false,
-  ) => {
-    if (partialOnly) {
-      exportTrack(format, view, true);
-      return;
-    }
-    const { coverage: viewCov, isTabListening: tabListening } =
-      coverageOf(view);
-    if (viewCov.complete) {
-      exportTrack(format, view, false);
-      return;
-    }
-    if (tabListening || tabId === null) {
-      exportTrack(format, view, true);
-      return;
-    }
-    const res = (await chrome.runtime
-      .sendMessage({
-        type: "REQUEST_TAB_EXPORT",
-        tabId,
-        revision: tabRevisionRef.current,
-        format,
-        view,
-        allowSttModelDownload: false,
-        allowTranslationDownload: false,
-      })
-      .catch(() => ({ ok: false, error: "exportUnfinished" }))) as Reply<{
-      immediate?: boolean;
-      intentId?: string;
-      partialOnly?: boolean;
-      panelState?: TabPanelState;
-    }>;
-    if (res.ok && res.panelState) {
-      setPanelState(res.panelState);
-    }
-    if (!res.ok) {
-      toast.error(localizedError(new Error(res.error ?? "exportUnfinished")));
-      return;
-    }
-    if (res.immediate) {
-      exportTrack(format, view, false);
-      return;
-    }
-    if (res.intentId) {
-      seenPreparingIntentIdsRef.current.add(res.intentId);
-    }
+  // Export a snapshot of available cues without scheduling more processing.
+  const exportView = (format: SubtitleExportFormat) => {
+    exportTrack(format, view);
   };
 
   const rawExportIntent = panelState?.exportIntent ?? null;
@@ -2117,38 +2079,13 @@ export default function App() {
       sourceTrack.cues.length > 0 &&
       sourceTrack.cues.every((cue) => cue.endMs !== null),
   );
-  const { coverage, isTabListening: listened } = coverageOf(view);
-  const effectiveSourceForExport =
-    sourceLanguage || detectedSourceLanguage || sourceTrack?.language || "";
-  const exportIsSameLanguage =
-    view === "translated" &&
-    Boolean(effectiveSourceForExport) &&
-    areSameTranslationLanguage(effectiveSourceForExport, targetLanguage);
-  const canExportPartial = Boolean(
+  const { coverage } = coverageOf(view);
+  const canExport = Boolean(
     sourceTrack &&
       !loading &&
       !hasCueTimingErrors &&
       displayText.trim() &&
       (view === "original" || Boolean(translatedTrack?.plainText.trim())),
-  );
-  // What a tab has not played yet cannot be made, so it is never promised.
-  // Existing subtitle files only need translation of their actual cues.
-  const canFinishExport =
-    !listened &&
-    !exportIsSameLanguage &&
-    (isGenerated
-      ? isGenerating ||
-        isTranslating ||
-        Boolean(partialRecord) ||
-        (view === "translated" && !coverage.complete) ||
-        audioAction.kind === "generate"
-      : view === "translated" && !coverage.complete);
-  const canExport = Boolean(
-    sourceTrack &&
-      !loading &&
-      !hasCueTimingErrors &&
-      sourceTrack.plainText.trim() &&
-      (canExportPartial || canFinishExport),
   );
   const hasActiveSubtitle = Boolean(draft || loading || isGenerating);
   /** A broadcast goes on, so the start button listens again. */
@@ -2393,9 +2330,7 @@ export default function App() {
       }
     }
   };
-  // Enforce exactly one language settings trigger in the popup at any time:
-  // StartAction owns it only before subtitles exist and while StartAction is
-  // shown; otherwise the SubtitleToolbar is the sole language control.
+  // Keep one language control in a stable location regardless of job state.
   const showStartAction = Boolean(
     state &&
       active &&
@@ -2403,16 +2338,7 @@ export default function App() {
       !needsSttConsent &&
       (offersStart || offersAudio),
   );
-  const startOwnsLanguages = !hasActiveSubtitle && showStartAction;
-  const jobLanguages = startOwnsLanguages
-    ? {
-        sourceLanguage,
-        detectedSourceLanguage,
-        targetLanguage,
-        onChangeSourceLanguage: changeSourceLanguage,
-        onChangeTargetLanguage: changeTargetLanguage,
-      }
-    : undefined;
+  const useSubtitleLanguages = hasActiveSubtitle || showStartAction;
 
   const isModelDownloading =
     activeJob?.status === "downloading_stt" ||
@@ -2533,39 +2459,106 @@ export default function App() {
   return (
     <main className="popup">
       {/* 1. Header */}
-      <header className="header">
-        <a
-          href="https://frillab.com"
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="FrilLab"
-          className="inline-flex items-center"
-        >
-          <img src="/frilsub.svg" alt="FrilSub" className="h-6 w-auto" />
-        </a>
-        <div className="header-controls">
-          <Button
-            variant="ghost"
-            size="icon"
-            className={`panel-toggle-btn ${settingsOpen ? "active" : ""}`}
-            aria-label={message("settingsTitle")}
-            aria-pressed={settingsOpen}
-            title={message("settingsTitle")}
-            onClick={() => setSettingsOpen((prev) => !prev)}
+      <div ref={headerLanguagesRef}>
+        <header className="header">
+          <a
+            href="https://frillab.com"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="FrilLab"
+            className="inline-flex items-center"
           >
-            <Settings size={16} aria-hidden="true" />
-          </Button>
-          <div className="flex items-center gap-2">
-            <span>{message(active ? "detectionOn" : "detectionOff")}</span>
-            <Switch
-              aria-label={message("detectionToggle")}
-              checked={active}
-              disabled={permissionPending || !state?.origin}
-              onCheckedChange={(enabled) => void toggleDetection(enabled)}
-            />
+            <img src="/frilsub.svg" alt="FrilSub" className="h-6 w-auto" />
+          </a>
+          <div className="header-controls">
+            {!settingsOpen && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className={`panel-toggle-btn ${headerLanguagesOpen ? "active" : ""}`}
+                aria-label={message("languageSettings")}
+                aria-expanded={headerLanguagesOpen}
+                aria-haspopup="dialog"
+                title={message("languageSettings")}
+                onClick={() => setHeaderLanguagesOpen((prev) => !prev)}
+              >
+                <Languages size={16} aria-hidden="true" />
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="icon"
+              className={`panel-toggle-btn ${settingsOpen ? "active" : ""}`}
+              aria-label={message("settingsTitle")}
+              aria-pressed={settingsOpen}
+              title={message("settingsTitle")}
+              onClick={() => {
+                closeHeaderLanguages();
+                setSettingsOpen((prev) => !prev);
+              }}
+            >
+              <Settings size={16} aria-hidden="true" />
+            </Button>
+            <div className="flex items-center gap-2">
+              <span>{message(active ? "detectionOn" : "detectionOff")}</span>
+              <Switch
+                aria-label={message("detectionToggle")}
+                checked={active}
+                disabled={permissionPending || !state?.origin}
+                onCheckedChange={(enabled) => void toggleDetection(enabled)}
+              />
+            </div>
           </div>
-        </div>
-      </header>
+        </header>
+        {!settingsOpen && headerLanguagesOpen && (
+          <div
+            className="toolbar-popover"
+            role="dialog"
+            aria-label={message("languageSettings")}
+          >
+            <LanguageFields
+              sourceLanguage={
+                useSubtitleLanguages ? sourceLanguage : memoSourceLanguage
+              }
+              detectedSourceLanguage={
+                useSubtitleLanguages
+                  ? detectedSourceLanguage
+                  : memoDetectedLanguage
+              }
+              targetLanguage={targetLanguage}
+              onChangeSourceLanguage={
+                useSubtitleLanguages
+                  ? changeSourceLanguage
+                  : (lang) => void handleChangeMemoSourceLanguage(lang)
+              }
+              onChangeTargetLanguage={
+                useSubtitleLanguages
+                  ? changeTargetLanguage
+                  : (lang) => void handleChangeMemoTargetLanguage(lang)
+              }
+              onCommit={closeHeaderLanguages}
+            />
+            {players.length > 1 && (
+              <label className="popover-field">
+                <span>{message("videoPlayer")}</span>
+                <select
+                  value={playerId ?? ""}
+                  onChange={(event) => {
+                    void handleSelectPlayer(event.target.value);
+                    closeHeaderLanguages();
+                  }}
+                >
+                  {players.map((player, index) => (
+                    <option key={player.id} value={player.id}>
+                      {`${index + 1}. ${player.width}×${player.height}${player.duration !== null ? ` (${Math.round(player.duration)}s)` : ""}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+      </div>
 
       {settingsOpen ? (
         <SettingsView
@@ -2754,7 +2747,6 @@ export default function App() {
                           }
                         : undefined
                     }
-                    languages={jobLanguages}
                   >
                     {audioAction.kind === "select" && (
                       <select
@@ -2832,35 +2824,15 @@ export default function App() {
                 onChangeSourceLanguage={changeSourceLanguage}
                 onChangeTargetLanguage={changeTargetLanguage}
                 translating={isTranslating}
-                showLanguageControl={true}
+                showLanguageControl={false}
                 canCopy={Boolean(displayText)}
                 onCopy={() => void copy()}
                 canExport={canExport}
                 canExportTimed={canExportTimed}
-                canExportPartial={canExportPartial}
-                onExport={(format, partialOnly) =>
-                  void exportView(format, partialOnly)
-                }
-                {...(coverage.complete
-                  ? {}
-                  : {
-                      exportNote: [
-                        message(
-                          canFinishExport
-                            ? "exportCompletesAutomatically"
-                            : "exportPartial",
-                        ),
-                        coverage.readyMs !== null &&
-                        coverage.readyMs !== coverage.totalMs
-                          ? coverage.totalMs
-                            ? `(${formatDuration(coverage.readyMs)} / ${formatDuration(coverage.totalMs)})`
-                            : `(${formatDuration(coverage.readyMs)})`
-                          : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" "),
-                    })}
-                canFinishExport={canFinishExport}
+                onExport={exportView}
+                {...(!coverage.complete
+                  ? { exportNote: message("exportPartial") }
+                  : {})}
                 hasTimedCues={Boolean(cueSession)}
                 editorMode={editorMode}
                 onToggleEditorMode={() =>
@@ -3097,12 +3069,11 @@ export default function App() {
                   void handleChangeMemoTargetLanguage(lang)
                 }
                 translating={memoTranslating}
-                showLanguageControl={!startOwnsLanguages}
+                showLanguageControl={false}
                 canCopy={Boolean(memoDisplayText)}
                 onCopy={() => void copyMemo()}
                 canExport={Boolean(memoDisplayText.trim())}
                 canExportTimed={false}
-                canExportPartial={false}
                 onExport={(format) => exportMemo(format)}
                 hasTimedCues={false}
                 editorMode="text"

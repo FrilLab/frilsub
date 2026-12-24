@@ -1,6 +1,6 @@
 # FrilSub development instructions
 
-FrilSub is a local-first web-video subtitle downloader, generator, editor and translator, with transcription for recorded/on-demand sources. The currently published Chrome Web Store release is v1.0.2 (detect subtitle resources, fetch only on user request, extract and edit supported text locally, and preserve original downloads). The v2.0.0 feature set (local Whisper speech recognition, local Chrome translation, floating overlay, timed editing, complete export, and approved selected-tab listening) is implemented and feature-frozen as an unpublished release candidate pending #75 QA sign-off and #85 maintainer approval; do not describe v2.0.0 as publicly released until approved and published.
+FrilSub is a local-first web-video subtitle downloader, generator, editor and translator, with transcription for recorded/on-demand sources. The currently published Chrome Web Store release is v1.0.2 (detect subtitle resources, fetch only on user request, extract and edit supported text locally, and preserve original downloads). The v2.0.0 feature set (local Whisper speech recognition, local Chrome translation, floating overlay, timed editing, export of available cues, and approved selected-tab listening) is implemented and feature-frozen as an unpublished release candidate pending #75 QA sign-off and #85 maintainer approval; do not describe v2.0.0 as publicly released until approved and published.
 
 ## Product scope and design
 
@@ -36,6 +36,8 @@ FrilSub is a local-first web-video subtitle downloader, generator, editor and tr
 - Use synthetic fixtures. Keep documentation, README and store claims accurate to the feature behavior actually verified.
 
 ## Verification and release
+
+- For v2.0, export saves only currently available subtitles in the selected view. Do not start or resume transcription, translation, media fetching or model downloads from export. Completing missing ranges on export is deferred until after launch.
 
 - Retire standalone development-only PoC UI/builds. Retain reusable libraries, test fixtures, unit tests and historical evidence. Feature UI belongs to actual production workflows.
 - Implement one focused PR per feature issue; stack branches against their dependencies if awaiting human review. Do not automatically merge.

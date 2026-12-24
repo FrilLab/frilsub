@@ -21,7 +21,7 @@ Features:
 - Generate subtitles locally on your device using Whisper speech recognition for authorized recorded videos without captions (or by listening to the selected tab when no readable media file is exposed, including supported live broadcasts).
 - Translate existing or generated subtitles locally with Chrome's built-in Translator API where supported.
 - Watch original or translated subtitles in a movable, resizable floating overlay synchronized to playback, including fullscreen.
-- Edit subtitle text and timestamps, copy text, or export complete or partial TXT, SRT, and VTT files.
+- Edit subtitle text and timestamps, copy text, or export available subtitles as TXT, SRT, and VTT files.
 - Manage the local speech model and language preferences in Settings, and use the offline text editor even when site detection is OFF.
 - English, Korean, and Japanese interfaces with light and dark themes.
 
@@ -51,7 +51,7 @@ Source code: https://github.com/FrilLab/frilsub
 - 자막이 없는 녹화 동영상에서 로컬 Whisper 음성 인식으로 자막을 생성합니다(읽을 수 있는 오디오 파일이 없을 때는 지원하는 생방송을 포함해 선택한 탭 하나의 소리를 들어 생성할 수 있습니다).
 - 지원하는 환경에서 Chrome 내장 번역 API로 기존 자막과 생성 자막을 기기 내에서 번역합니다.
 - 이동·크기 조절이 가능한 플로팅 자막 오버레이로 전체화면을 포함해 재생 위치에 맞춘 원문·번역 자막을 시청합니다.
-- 자막 텍스트와 타임스탬프를 편집·복사하거나 전체·부분 TXT, SRT, VTT 파일로 저장합니다.
+- 자막 텍스트와 타임스탬프를 편집·복사하거나 현재 이용 가능한 자막을 TXT, SRT, VTT 파일로 저장합니다.
 - 설정에서 로컬 음성 모델과 언어 기본값을 관리하고, 감지가 OFF여도 로컬 텍스트 편집기를 사용할 수 있습니다.
 - 한국어, 영어, 일본어 및 라이트·다크 테마를 지원합니다.
 
@@ -81,7 +81,7 @@ Source code: https://github.com/FrilLab/frilsub
 - 字幕のない録画動画からローカル Whisper 音声認識で字幕を生成します（直接読める音声がない場合は、対応するライブ配信を含め選択したタブの音声を聞き取って生成できます）。
 - 対応環境では Chrome 組み込みの Translator API を使い、既存・生成字幕を端末内でローカル翻訳します。
 - 移動・リサイズ可能なフローティング字幕オーバーレイで、フルスクリーンを含めて再生位置に同期した原文・翻訳字幕を表示します。
-- テキストやタイムスタンプの編集・コピー、完全または部分的な TXT・SRT・VTT エクスポートに対応しています。
+- テキストやタイムスタンプの編集・コピー、利用可能な字幕の TXT・SRT・VTT エクスポートに対応しています。
 - 設定画面でローカル音声モデルと言語設定を管理でき、検出が OFF でもローカルテキストエディターを利用できます。
 - 日本語・英語・韓国語とライト／ダークテーマに対応しています。
 

@@ -16,7 +16,7 @@
 
 FrilSub is an open-source Chrome extension for working with subtitles from web videos on your device—with no account, backend, telemetry, or paid AI APIs.
 
-> **Release status:** The currently published Chrome Web Store release is **1.0.2** (subtitle detection, extraction, editing, copy, TXT export, and original-byte download). This repository prepares the **2.0.0 release candidate** (local speech recognition, local translation, floating overlay, and complete export), pending final QA (#75) and maintainer approval (#85).
+> **Release status:** The currently published Chrome Web Store release is **1.0.2** (subtitle detection, extraction, editing, copy, TXT export, and original-byte download). This repository prepares the **2.0.0 release candidate** (local speech recognition, local translation, floating overlay, and export of available subtitles), pending final QA (#75) and maintainer approval (#85).
 
 <p align="center">
   <img src="docs/assets/v2-popup-main.png" alt="FrilSub popup interface" width="320" />
@@ -40,7 +40,7 @@ FrilSub is an open-source Chrome extension for working with subtitles from web v
 - **Local speech recognition and translation:** Runs multilingual Whisper Base Q8 locally on-device (WebGPU or WASM) and translates locally using Chrome's built-in Translator API when supported.
 - **Fullscreen subtitle overlay:** Draggable, resizable subtitle panel synchronized to video playback, moving into fullscreen elements and frames with a native `<track>` fallback when the `<video>` element itself enters fullscreen.
 - **Unified language preferences:** Compact single-row `[Source] → [Target]` selector with automatic translation when models are ready, plus default target and source preferences in Settings.
-- **Complete and partial export:** Default TXT, SRT, and VTT exports complete missing directly-readable ranges and translations before saving; explicit partial export is available when needed (and clearly marked for tab-listening sessions).
+- **Subtitle export:** Instantly save available original or translated subtitles as TXT, SRT, or VTT (timed formats require valid timestamps). Incomplete coverage is marked; saving does not start or resume processing.
 - **Local speech model management:** Inspect installed model status and size, pre-download Chrome translation pairs, or delete the cached speech model in Settings.
 - **Offline session memo:** Edit, copy, and translate pasted text in the popup even when site detection is OFF.
 - **Localized UI:** English, Korean, and Japanese interfaces with automatic light and dark themes.

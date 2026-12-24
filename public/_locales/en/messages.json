@@ -468,7 +468,7 @@
     "message": "Translating"
   },
   "exportPartial": {
-    "message": "Only played or finished parts are available."
+    "message": "Ready subtitles only"
   },
   "exportCompletesAutomatically": {
     "message": "Missing parts will be completed before saving."
@@ -507,7 +507,7 @@
     "message": "Generate subtitles"
   },
   "startNotice": {
-    "message": "May listen to this tab if needed. Sound stays on this device and is never saved."
+    "message": "May listen to this tab · Sound stays local"
   },
   "startModelNotice": {
     "message": "First local generation downloads the speech model ($1)."

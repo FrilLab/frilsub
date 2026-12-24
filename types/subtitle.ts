@@ -323,6 +323,11 @@ export interface RunnerProgressText {
   readonly detail?: string;
 }
 
+/** The engine asks an open popup whether it is getting a translation model. */
+export interface PopupTranslationPreparationRequest {
+  readonly type: "POPUP_TRANSLATION_PREPARATION";
+}
+
 /**
  * The service worker asks an open popup for a tab's sound. Chrome ties the ID
  * to the process that asks, and only FrilSub's pages share the isolated one.
@@ -459,7 +464,12 @@ export type PanelRuntimeMessage =
   /** The panel on the page itself needs the clock of a player in a frame. */
   | { type: "PANEL_WATCH_PLAYER"; playerId: string }
   /** That player is fullscreen, so the panel must be shown in its frame. */
-  | { type: "PANEL_PLAYER_FULLSCREEN"; active: boolean }
+  | {
+      type: "PANEL_PLAYER_FULLSCREEN";
+      active: boolean;
+      /** The frame that fills the screen, where Chrome tells it. */
+      fullscreenFrameId?: number;
+    }
   | {
       type: "PANEL_SET_POSITION";
       position: {
@@ -477,6 +487,8 @@ export type PanelRuntimeMessage =
  * carries no address and no subtitle text.
  */
 export interface PanelClock {
+  /** `Date.now()` when it was read; the same clock in every page. */
+  readonly at?: number;
   readonly timeMs: number;
   /** `null` while unknown; broadcasts are `live`. */
   readonly durationMs: number | null;

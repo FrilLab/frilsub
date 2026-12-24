@@ -18,6 +18,11 @@ import {
   resolveTranslationRoute,
   type TranslationRoutePlan,
 } from "../ai/translation-route";
+import {
+  askPopupForPreparation,
+  awaitPreparedRoute,
+  QUIET_START_MS,
+} from "../ai/translation-wait";
 import type { BroadcastEnd, LiveAudioState } from "../audio/live-window-source";
 import { openPageBlobReader, type PageBlobPart } from "../audio/page-blob";
 import {
@@ -103,6 +108,8 @@ type StartTranslationCommand = {
   detectedSourceLanguage: string;
   targetLanguage: string;
   allowTranslationDownload: boolean;
+  /** Cues translated earlier, by their ID. */
+  initialTranslations?: Readonly<Record<string, string>>;
   priorityStartMs?: number;
 };
 
@@ -1230,6 +1237,7 @@ async function executeGenerationInsideTask(
         task.onJump = () => controls.playheadJumped();
       },
       allowTranslationDownload: cmd.allowTranslationDownload,
+      translationPreparation: askPopupForPreparation,
       getPriorityStartMs: () => playheadOf(task),
       ...(resumePartial
         ? {
@@ -1441,8 +1449,37 @@ async function executeTranslationInsideTask(
     scheduleIdleCloseCheck();
   };
 
+  let resolvedSource = "";
+  let downloadSince: number | null = null;
+  const reportDownload = (share: number | undefined) => {
+    downloadSince ??= performance.now();
+    if (performance.now() - downloadSince < QUIET_START_MS) return;
+    const downloadPercent =
+      share === undefined
+        ? undefined
+        : Math.max(0, Math.min(100, Math.round(share * 100)));
+    const progress: RunnerProgressText = {
+      key: "aiState_downloading",
+      ...(downloadPercent !== undefined
+        ? { detail: `${downloadPercent}%` }
+        : {}),
+    };
+    task.status = progress;
+    showTasks();
+    sendUpdate({
+      tabId: cmd.tabId,
+      tabRevision: cmd.tabRevision,
+      jobId: cmd.jobId,
+      playerId: cmd.playerId,
+      status: "downloading_translation",
+      detectedSourceLanguage: resolvedSource,
+      progress,
+      ...(downloadPercent !== undefined ? { downloadPercent } : {}),
+    });
+  };
+
   try {
-    let resolvedSource =
+    resolvedSource =
       extra?.resolvedSourceOverride ||
       cmd.sourceLanguage ||
       cmd.detectedSourceLanguage ||
@@ -1500,12 +1537,21 @@ async function executeTranslationInsideTask(
       return;
     }
 
-    const plan =
+    let plan =
       extra?.resolvedPlan ??
       (await resolveTranslationRoute({
         sourceLanguage: resolvedSource,
         targetLanguage: resolvedTarget,
       }));
+    if (plan.requiresDownload && !navigator.userActivation?.isActive) {
+      plan = await awaitPreparedRoute(plan, {
+        preparation: askPopupForPreparation,
+        signal: controller.signal,
+        onWaiting: ({ progress }) => {
+          if (isCurrent()) reportDownload(progress);
+        },
+      });
+    }
     if (!isCurrent()) return;
 
     if (plan.kind !== "direct" && plan.kind !== "pivot-en") {
@@ -1597,34 +1643,18 @@ async function executeTranslationInsideTask(
         sessionPool: translatorPool,
         contextAwareBatching: true,
         getPriorityStartMs: () => playheadOf(task),
+        ...(cmd.initialTranslations
+          ? {
+              initialTranslations: new Map(
+                Object.entries(cmd.initialTranslations),
+              ),
+            }
+          : {}),
         batchSize: 6,
         throttleMs: 220,
         onStateChange: (status) => {
           if (!isCurrent()) return;
-          if (status.state === "downloading") {
-            const downloadPercent =
-              status.progress !== undefined
-                ? Math.max(0, Math.min(100, Math.round(status.progress * 100)))
-                : undefined;
-            const progress: RunnerProgressText = {
-              key: "aiState_downloading",
-              ...(downloadPercent !== undefined
-                ? { detail: `${downloadPercent}%` }
-                : {}),
-            };
-            task.status = progress;
-            showTasks();
-            sendUpdate({
-              tabId: cmd.tabId,
-              tabRevision: cmd.tabRevision,
-              jobId: cmd.jobId,
-              playerId: cmd.playerId,
-              status: "downloading_translation",
-              detectedSourceLanguage: resolvedSource,
-              progress,
-              ...(downloadPercent !== undefined ? { downloadPercent } : {}),
-            });
-          }
+          if (status.state === "downloading") reportDownload(status.progress);
         },
         onIncrementalBatch: (batch) => {
           if (!isCurrent()) return;
@@ -1668,6 +1698,10 @@ async function executeTranslationInsideTask(
 
     const totalCues =
       cmd.sourceTrack.timing === "timed" ? cmd.sourceTrack.cues.length : 1;
+    if (!result.cancelled && result.failedIds.length >= totalCues) {
+      // Nothing was translated, so this is no finished translation.
+      throw new Error("translationFailed");
+    }
     sendUpdate({
       tabId: cmd.tabId,
       tabRevision: cmd.tabRevision,

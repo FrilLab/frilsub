@@ -57,6 +57,8 @@ export interface FloatingPanelLabels {
   readonly openPopup: string;
   readonly download: string;
   readonly downloadSpeechModel: string;
+  /** How far a late caption is behind, with `{s}` for the seconds. */
+  readonly secondsBehind: string;
 }
 
 export interface FloatingPanelPayload {
@@ -78,11 +80,17 @@ export interface FloatingPanelPayload {
   >[];
   readonly showPlayerSelector?: boolean;
   readonly view: SubtitleViewMode;
+  /** The user picked this view, so nothing but another click changes it. */
+  readonly viewChosen?: boolean;
   readonly originalCues: readonly OverlayCue[];
   readonly translatedCues: readonly OverlayCue[];
   readonly hasOriginalTrack: boolean;
   readonly hasOriginalTiming: boolean;
   readonly hasTranslatedTrack: boolean;
+  /** Some cues are still without a translation. */
+  readonly translationIncomplete?: boolean;
+  /** The subtitles are already in the viewer's language. */
+  readonly sameLanguage?: boolean;
   readonly canGenerateAudio?: boolean;
   readonly primaryActionKind?: "translate" | "generate" | "none";
   /** The shown subtitles are unfinished and the rest can be made. */
@@ -348,6 +356,7 @@ export function reportPanelClockInDocument(playerId: string | null): boolean {
         playerId,
         event,
         clock: {
+          at: Date.now(),
           timeMs: Math.max(0, media.currentTime * 1000) || 0,
           durationMs:
             Number.isFinite(duration) && duration > 0 ? duration * 1000 : null,
@@ -397,6 +406,28 @@ export function reportPanelClockInDocument(playerId: string | null): boolean {
   scope.__frilsubPanelClock = { playerId, media, stop, send };
   send("check");
   return true;
+}
+
+/**
+ * Whether this frame is the one that fills the screen, or lies within it.
+ * Serialized by Chrome, so it must stay self-contained.
+ */
+export function isFrameFullscreenInDocument(
+  fullscreenFrameId: number | null,
+): boolean {
+  if (document.fullscreenElement) return true;
+  // Since Chrome 106; not in the types yet.
+  const { getFrameId } = chrome.runtime as typeof chrome.runtime & {
+    getFrameId?: (target: Window) => number;
+  };
+  // The page may have made something around this frame fullscreen instead.
+  if (fullscreenFrameId === null) return false;
+  for (let frame: Window = window, depth = 0; depth < 20; depth += 1) {
+    if (getFrameId?.(frame) === fullscreenFrameId) return true;
+    if (frame === frame.parent) return false;
+    frame = frame.parent;
+  }
+  return false;
 }
 
 interface FloatingPanelController {
@@ -484,6 +515,8 @@ export function mountFloatingSubtitlePanel(
   const createRemotePlayer = (playerId: string) => {
     const target = new EventTarget();
     let clock: PanelClock | null = null;
+    /** When the clock was read, so a slow delivery does not turn it back. */
+    let readAt = 0;
     let receivedAt = 0;
     const source = () =>
       clock && clock.source > 0 ? `frilsub-source:${clock.source}` : "";
@@ -491,7 +524,7 @@ export function mountFloatingSubtitlePanel(
       get currentTime() {
         if (!clock) return 0;
         const sinceMs = clock.advancing
-          ? Math.min(MAX_REMOTE_DRIFT_MS, performance.now() - receivedAt)
+          ? Math.min(MAX_REMOTE_DRIFT_MS, performance.now() - readAt)
           : 0;
         return (clock.timeMs + sinceMs * clock.rate) / 1000;
       },
@@ -499,6 +532,9 @@ export function mountFloatingSubtitlePanel(
         if (!clock) return Number.NaN;
         if (clock.live) return Number.POSITIVE_INFINITY;
         return clock.durationMs === null ? Number.NaN : clock.durationMs / 1000;
+      },
+      get playbackRate() {
+        return clock?.rate ?? 1;
       },
       get paused() {
         return clock?.paused ?? true;
@@ -525,10 +561,15 @@ export function mountFloatingSubtitlePanel(
       /** A playing player reports several times a second. */
       isQuiet: () => !clock || performance.now() - receivedAt > 5_000,
       receive(event: string, next: PanelClock) {
+        // Overtaken on the way by a newer report.
+        if (clock?.at && next.at && next.at < clock.at) return;
         const first = clock === null;
         const wasConnected = clock?.connected ?? true;
         clock = next;
         receivedAt = performance.now();
+        const deliveryMs = next.at ? Date.now() - next.at : 0;
+        readAt =
+          receivedAt - Math.min(MAX_REMOTE_DRIFT_MS, Math.max(0, deliveryMs));
         // Its source is known only now; that is no replacement.
         if (first && boundVideo === element && !boundVideoSrc) {
           boundVideoSrc = source();
@@ -541,8 +582,17 @@ export function mountFloatingSubtitlePanel(
     };
   };
   let remote: ReturnType<typeof createRemotePlayer> | null = null;
-  /** The player's frame is fullscreen and shows the panel meanwhile. */
-  let handedOver = false;
+  /**
+   * Whether the player's frame shows the panel while it is fullscreen:
+   * `asked` until that frame confirms, `refused` if another frame covers
+   * the page. This panel steps aside only for a confirmed one.
+   */
+  let handover: "none" | "asked" | "done" | "refused" = "none";
+  let handoverId = 0;
+  let handoverTries = 0;
+  let handoverTimer: number | undefined;
+  /** This panel is the one inside the frame, and has seen it fullscreen. */
+  let wasFrameFullscreen = false;
   let nativeTrackActive = false;
   let nativeTrack: TextTrack | null = null;
   const nativeCueMap = new Map<string, VTTCue>();
@@ -567,6 +617,7 @@ export function mountFloatingSubtitlePanel(
   let maxTranslatedDurMs = 0;
   let lastRenderedSubtitle = "\u0000";
   let lastRenderedStatus = "\u0000";
+  let lastRenderedLateSeconds = 0;
   let statusAction: "speech" | "popup" | null = null;
   /** The media file the user chose to make subtitles from. */
   let chosenMediaId = "";
@@ -617,14 +668,30 @@ export function mountFloatingSubtitlePanel(
 
   const host = document.createElement("div");
   host.setAttribute(HOST_ATTR, "true");
-  host.style.position = "fixed";
-  host.style.left = "0";
-  host.style.top = "0";
-  host.style.zIndex = "2147483647";
-  host.style.pointerEvents = "none";
-  host.style.margin = "0";
-  host.style.padding = "0";
-  host.style.border = "0";
+  // Players style, hide or move children they do not know, above all while
+  // fullscreen. Only inline `!important` wins against their own `!important`.
+  for (const [property, value] of [
+    ["display", "block"],
+    ["position", "fixed"],
+    ["left", "0"],
+    ["top", "0"],
+    ["width", "0"],
+    ["height", "0"],
+    ["margin", "0"],
+    ["padding", "0"],
+    ["border", "0"],
+    ["overflow", "visible"],
+    ["visibility", "visible"],
+    ["opacity", "1"],
+    ["transform", "none"],
+    ["filter", "none"],
+    ["clip-path", "none"],
+    ["contain", "none"],
+    ["z-index", "2147483647"],
+    ["pointer-events", "none"],
+  ] as const) {
+    host.style.setProperty(property, value, "important");
+  }
 
   const shadow = host.attachShadow({ mode: "open" });
 
@@ -992,13 +1059,22 @@ export function mountFloatingSubtitlePanel(
       outline: 2px solid #1186ce;
       outline-offset: 1px;
     }
+    .subtitle-text[data-late="true"] {
+      opacity: 0.78;
+    }
+    .late-note {
+      display: none;
+      margin: 0;
+      font-size: 11px;
+      color: #a3a3a3;
+    }
     .subtitle-status {
       margin: 0;
       font-size: 12px;
       color: #a3a3a3;
     }
     @media (prefers-color-scheme: light) {
-      .subtitle-status {
+      .subtitle-status, .late-note {
         color: #737373;
       }
     }
@@ -1169,6 +1245,9 @@ export function mountFloatingSubtitlePanel(
   body.className = "body";
   const subtitleTextEl = document.createElement("p");
   subtitleTextEl.className = "subtitle-text";
+  // Not a live region: it changes every second.
+  const lateNote = document.createElement("p");
+  lateNote.className = "late-note";
   const statusEl = document.createElement("p");
   statusEl.className = "subtitle-status";
   statusEl.setAttribute("role", "status");
@@ -1185,7 +1264,7 @@ export function mountFloatingSubtitlePanel(
   resizeHandle.type = "button";
   resizeHandle.className = "resize-handle";
   resizeHandle.append(createSvg(["M21 15 15 21", "M21 9 9 21"], 11));
-  body.append(subtitleTextEl, statusEl, statusActions, resizeHandle);
+  body.append(subtitleTextEl, lateNote, statusEl, statusActions, resizeHandle);
 
   panel.append(bar, progressTrack, body);
   shadow.append(panel);
@@ -1246,32 +1325,70 @@ export function mountFloatingSubtitlePanel(
     return active.join("\n");
   };
 
-  const getMountContainer = (): Element => {
-    const fsEl = document.fullscreenElement;
-    // Nothing appended to a frame's element is shown.
-    if (
-      fsEl &&
-      fsEl !== boundVideo &&
-      fsEl instanceof HTMLElement &&
-      !(fsEl instanceof HTMLIFrameElement)
-    ) {
-      return fsEl;
+  const shadowOf = (element: Element): ShadowRoot | null => {
+    if (element.shadowRoot) return element.shadowRoot;
+    if (!(element instanceof HTMLElement)) return null;
+    try {
+      return chrome.dom?.openOrClosedShadowRoot?.(element) ?? null;
+    } catch {
+      return null;
     }
-    return document.documentElement;
   };
 
-  const getViewportDims = () => {
-    const container = getMountContainer();
-    const vw =
-      container === document.documentElement
-        ? window.innerWidth || document.documentElement.clientWidth || 640
-        : (container as HTMLElement).clientWidth || window.innerWidth;
-    const vh =
-      container === document.documentElement
-        ? window.innerHeight || document.documentElement.clientHeight || 480
-        : (container as HTMLElement).clientHeight || window.innerHeight;
-    return { vw, vh };
+  /** What really fills the screen: the document names only the shadow host. */
+  const getFullscreenElement = (): Element | null => {
+    let element = document.fullscreenElement;
+    for (let depth = 0; element && depth < 20; depth += 1) {
+      const inner: Element | null =
+        shadowOf(element)?.fullscreenElement ?? null;
+      if (!inner || inner === element) break;
+      element = inner;
+    }
+    return element;
   };
+
+  const getMountContainer = (): Element | ShadowRoot => {
+    const fsEl = getFullscreenElement();
+    // Nothing appended to a player's or a frame's element is shown.
+    if (
+      !(fsEl instanceof HTMLElement) ||
+      fsEl instanceof HTMLMediaElement ||
+      fsEl instanceof HTMLIFrameElement
+    ) {
+      return document.documentElement;
+    }
+    // Children of an element with a shadow tree show only where it has a slot.
+    return shadowOf(fsEl) ?? fsEl;
+  };
+
+  // The panel is placed in the window, which a fullscreen element fills.
+  const getViewportDims = () => ({
+    vw: window.innerWidth || document.documentElement.clientWidth || 640,
+    vh: window.innerHeight || document.documentElement.clientHeight || 480,
+  });
+
+  // A player may build its content anew, in the page or in a shadow tree.
+  const MAX_REMOUNTS = 12;
+  let remounts = 0;
+  let remountsSince = 0;
+  const mountHost = () => {
+    const target = getMountContainer();
+    if (host.parentNode === target) return;
+    const now = performance.now();
+    if (now - remountsSince > 3_000) {
+      remountsSince = now;
+      remounts = 0;
+    }
+    // A page that removes it every time must not end in a race with it.
+    remounts += 1;
+    if (remounts > MAX_REMOUNTS) return;
+    target.append(host);
+    hostObserver.disconnect();
+    hostObserver.observe(target, { childList: true });
+  };
+  const hostObserver = new MutationObserver(() => {
+    if (!destroyed && !host.isConnected) syncFullscreenPresentation();
+  });
 
   const applyDimensions = () => {
     const { vw, vh } = getViewportDims();
@@ -1335,15 +1452,7 @@ export function mountFloatingSubtitlePanel(
 
   const moveByDelta = (dx: number, dy: number, persist: boolean) => {
     const rect = panel.getBoundingClientRect();
-    const container = getMountContainer();
-    const vw =
-      container === document.documentElement
-        ? window.innerWidth || document.documentElement.clientWidth || 640
-        : (container as HTMLElement).clientWidth || window.innerWidth;
-    const vh =
-      container === document.documentElement
-        ? window.innerHeight || document.documentElement.clientHeight || 480
-        : (container as HTMLElement).clientHeight || window.innerHeight;
+    const { vw, vh } = getViewportDims();
     const maxLeft = Math.max(MARGIN, vw - rect.width - MARGIN);
     const maxTop = Math.max(MARGIN, vh - rect.height - MARGIN);
     const nextLeft = Math.min(maxLeft, Math.max(MARGIN, rect.left + dx));
@@ -1541,8 +1650,42 @@ export function mountFloatingSubtitlePanel(
       }
       nativeCueMap.clear();
     }
+    dropLateNativeCue();
     nativeTrackActive = false;
   };
+
+  /** A caption that arrived late, shown by Chrome from now on. */
+  let lateNativeCue: VTTCue | null = null;
+  const dropLateNativeCue = () => {
+    if (!lateNativeCue) return;
+    try {
+      nativeTrack?.removeCue(lateNativeCue);
+    } catch {
+      // Already detached.
+    }
+    lateNativeCue = null;
+  };
+  const syncLateNativeCue = (
+    late: { text: string; endMs: number } | null,
+    timeMs: number,
+  ) => {
+    if (!nativeTrack || !late || typeof VTTCue !== "function") {
+      dropLateNativeCue();
+      return;
+    }
+    const text = encodeCueText(late.text);
+    if (lateNativeCue?.text === text) return;
+    dropLateNativeCue();
+    const cue = new VTTCue(
+      timeMs / 1000,
+      (late.endMs + lateLimitMs()) / 1000,
+      text,
+    );
+    nativeTrack.addCue(cue);
+    lateNativeCue = cue;
+  };
+  const encodeCueText = (text: string) =>
+    text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
   const syncNativeTrack = () => {
     if (!nativeTrackActive || !boundVideo || typeof VTTCue !== "function") {
@@ -1570,8 +1713,6 @@ export function mountFloatingSubtitlePanel(
     nativeTrack = track;
     const cues = activeCuesForView();
     const nextKeys = new Set<string>();
-    const encodeText = (text: string) =>
-      text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     for (const item of cues) {
       const key = `${item.startMs}:${item.endMs}:${item.text}`;
       nextKeys.add(key);
@@ -1580,7 +1721,7 @@ export function mountFloatingSubtitlePanel(
           const cue = new VTTCue(
             item.startMs / 1000,
             item.endMs / 1000,
-            encodeText(item.text),
+            encodeCueText(item.text),
           );
           nativeTrack.addCue(cue);
           nativeCueMap.set(key, cue);
@@ -1599,24 +1740,84 @@ export function mountFloatingSubtitlePanel(
         nativeCueMap.delete(key);
       }
     }
-    nativeTrack.mode = cues.length > 0 ? "showing" : "hidden";
+    nativeTrack.mode =
+      cues.length > 0 && !timelineIsUncertain() ? "showing" : "hidden";
+  };
+
+  /** Asks for the panel in the player's frame, which covers this page. */
+  const requestHandover = (frame: HTMLIFrameElement) => {
+    handover = "asked";
+    handoverId += 1;
+    const id = handoverId;
+    let fullscreenFrameId: number | undefined;
+    try {
+      const { getFrameId } = chrome.runtime as typeof chrome.runtime & {
+        getFrameId?: (target: HTMLIFrameElement) => number;
+      };
+      const found = getFrameId?.(frame);
+      if (typeof found === "number" && found >= 0) fullscreenFrameId = found;
+    } catch {
+      // Before Chrome 106; the player's frame is then asked itself.
+    }
+    const settle = (reply: { ok?: boolean; refused?: boolean } | null) => {
+      // The player left fullscreen meanwhile, or went there again.
+      if (destroyed || id !== handoverId) return;
+      if (reply?.ok) {
+        handover = "done";
+        handoverTries = 0;
+        panel.classList.add("hidden");
+      } else if (reply?.refused) {
+        handover = "refused";
+      } else {
+        handover = "none";
+        handoverTries += 1;
+        if (handoverTries > 5) return;
+        window.clearTimeout(handoverTimer);
+        handoverTimer = window.setTimeout(
+          syncFullscreenPresentation,
+          200 * handoverTries,
+        );
+      }
+    };
+    void chrome.runtime
+      .sendMessage({
+        type: "PANEL_PLAYER_FULLSCREEN",
+        active: true,
+        ...(fullscreenFrameId === undefined ? {} : { fullscreenFrameId }),
+      })
+      .then(settle, () => settle(null));
+  };
+
+  const endHandover = () => {
+    window.clearTimeout(handoverTimer);
+    handoverTries = 0;
+    if (handover === "none") return;
+    const wasAsked = handover !== "refused";
+    handover = "none";
+    handoverId += 1;
+    if (!wasAsked) return;
+    void chrome.runtime
+      .sendMessage({ type: "PANEL_PLAYER_FULLSCREEN", active: false })
+      .catch(() => undefined);
   };
 
   const syncFullscreenPresentation = () => {
-    const fsEl = document.fullscreenElement;
+    if (destroyed) return;
+    const fsEl = getFullscreenElement();
     if (isRemote()) {
-      // A fullscreen frame covers the page, so its own panel takes over.
-      const frameFullscreen = fsEl instanceof HTMLIFrameElement;
-      if (frameFullscreen !== handedOver) {
-        handedOver = frameFullscreen;
-        void chrome.runtime
-          .sendMessage({
-            type: "PANEL_PLAYER_FULLSCREEN",
-            active: frameFullscreen,
-          })
-          .catch(() => undefined);
+      if (fsEl instanceof HTMLIFrameElement) {
+        // Covered by the frame either way, so nothing is shown twice.
+        if (handover === "none") requestHandover(fsEl);
+        return;
       }
-      if (frameFullscreen) {
+      endHandover();
+    } else if (payload.hostFrameId === 0) {
+      endHandover();
+    } else {
+      if (fsEl) wasFrameFullscreen = true;
+      else if (wasFrameFullscreen) {
+        // The page shows its own panel again; this one is about to be closed.
+        clearNativeTrack();
         panel.classList.add("hidden");
         return;
       }
@@ -1643,11 +1844,13 @@ export function mountFloatingSubtitlePanel(
       clearNativeTrack();
     }
     panel.classList.remove("hidden");
-    const targetContainer = getMountContainer();
-    if (host.parentElement !== targetContainer) {
-      targetContainer.append(host);
-    }
+    mountHost();
     applyPosition();
+  };
+
+  const onFullscreenChange = () => {
+    remounts = 0;
+    syncFullscreenPresentation();
   };
 
   // An advert in the same player has another length than the heard video.
@@ -1657,51 +1860,64 @@ export function mountFloatingSubtitlePanel(
       (boundVideo?.duration ?? 0) * 1000 - (payload.listeningDurationMs ?? 0),
     ) > 1_500;
 
-  // Recognition of a playing tab runs a few seconds behind it. At that edge,
-  // keep showing the newest lines instead of an empty panel.
-  const justHeardText = (
+  /** The cues may belong to other media than what is on the screen. */
+  const timelineIsUncertain = (): boolean =>
+    sourceBeforeSwap !== null || showsOtherMediaWhileListening();
+
+  // A playing tab is heard first and recognized afterwards, so its captions
+  // come late. The newest one is then shown, marked as late, for this long at
+  // most. Its times stay as they are.
+  const LATE_LIMIT_MS = 8_000;
+  /** In media time, which passes faster at a higher speed. */
+  const lateLimitMs = (): number => {
+    const rate = boundVideo?.playbackRate ?? 1;
+    return LATE_LIMIT_MS * Math.min(2, Math.max(1, rate));
+  };
+  const lateCaption = (
     cues: readonly OverlayCue[],
     timeMs: number,
-  ): string => {
-    if (payload.listeningDurationMs === undefined) return "";
-    let next = cues.findIndex((cue) => cue.startMs > timeMs);
-    if (next === -1) next = cues.length;
-    const last = cues[next - 1];
-    const upcoming = cues[next];
+  ): { text: string; endMs: number } | null => {
+    if (payload.listeningDurationMs === undefined) return null;
+    let lo = 0;
+    let hi = cues.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if ((cues[mid]?.startMs ?? 0) <= timeMs) lo = mid + 1;
+      else hi = mid;
+    }
+    const last = cues[lo - 1];
     if (
       !last ||
-      // Heard before a jump, so not what led up to this moment.
-      last.endMs <= lastJumpMs ||
-      timeMs - last.endMs > 20_000 ||
-      (upcoming && upcoming.startMs - timeMs < 10_000)
-    ) {
-      return "";
-    }
-    return cues
-      .slice(Math.max(0, next - 3), next)
-      .filter(
-        (cue) => cue.startMs > last.endMs - 8_000 && cue.endMs > lastJumpMs,
+      // Heard before the viewer jumped, so not what led up to this moment.
+      last.startMs < lastJumpMs - 250 ||
+      timeMs - last.endMs > lateLimitMs() ||
+      // This moment was heard already, and nobody spoke.
+      payload.processedRanges?.some(
+        ([start, end]) => timeMs >= start && timeMs < end,
       )
-      .map((cue) => cue.text)
-      .join("\n");
+    ) {
+      return null;
+    }
+    return { text: last.text, endMs: last.endMs };
   };
 
   /** What is still being made for this moment, or "" if nothing is missing. */
   const pendingText = (timeMs: number): string => {
     const { processedRanges, labels } = payload;
-    if (!processedRanges || showsOtherMediaWhileListening()) return "";
+    if (timelineIsUncertain()) return "";
+    const waitsForTranslation =
+      payload.view === "translated" &&
+      payload.translationStatus.state === "translating" &&
+      Boolean(lookupCueText(payload.originalCues, timeMs, maxOriginalDurMs));
+    if (!processedRanges) return waitsForTranslation ? labels.translating : "";
     // Listening always runs behind what plays; only a longer gap is news.
-    const lagMs = payload.listeningDurationMs === undefined ? 0 : 15_000;
+    const lagMs = payload.listeningDurationMs === undefined ? 0 : lateLimitMs();
     const processed = processedRanges.some(
       ([start, end]) =>
         timeMs >= start && timeMs < end + (end > lastJumpMs ? lagMs : 0),
     );
     if (!processed) return labels.generatingSubtitles;
-    return payload.view === "translated" &&
-      payload.translationStatus.state === "translating" &&
-      lookupCueText(payload.originalCues, timeMs, maxOriginalDurMs)
-      ? labels.translating
-      : "";
+    return waitsForTranslation ? labels.translating : "";
   };
 
   const renderSubtitle = () => {
@@ -1712,11 +1928,24 @@ export function mountFloatingSubtitlePanel(
         ? Math.round(boundVideo.currentTime * 1000)
         : 0;
     // While a source swap is undecided, the cues may belong to other media.
-    const activeText =
-      boundVideo && !sourceBeforeSwap && !showsOtherMediaWhileListening()
-        ? lookupCueText(cues, timeMs, activeMaxDurForView()) ||
-          justHeardText(cues, timeMs)
+    const isShowable = boundVideo !== null && !timelineIsUncertain();
+    const onTime = isShowable
+      ? lookupCueText(cues, timeMs, activeMaxDurForView())
+      : "";
+    const late = isShowable && !onTime ? lateCaption(cues, timeMs) : null;
+    const activeText = onTime || (late?.text ?? "");
+    const lateSeconds = late
+      ? Math.max(1, Math.round((timeMs - late.endMs) / 1000))
+      : 0;
+    if (lateSeconds !== lastRenderedLateSeconds) {
+      lastRenderedLateSeconds = lateSeconds;
+      subtitleTextEl.dataset.late = String(lateSeconds > 0);
+      lateNote.textContent = lateSeconds
+        ? payload.labels.secondsBehind.replace("{s}", String(lateSeconds))
         : "";
+      lateNote.style.display = lateSeconds ? "block" : "none";
+    }
+    if (nativeTrackActive) syncLateNativeCue(late, timeMs);
 
     if (activeText !== lastRenderedSubtitle) {
       lastRenderedSubtitle = activeText;
@@ -1739,7 +1968,8 @@ export function mountFloatingSubtitlePanel(
     const waitsForConsent =
       payload.generationStatus.state === "needs_consent" ||
       (payload.translationStatus.state === "needs_consent" &&
-        (payload.view === "translated" || !payload.hasOriginalTrack));
+        // Not in the way of someone who asked for the original.
+        !(payload.viewChosen && payload.view === "original"));
     if (inlineNotice) {
       statusText = inlineNotice;
     } else if (payload.errorMessage) {
@@ -1870,6 +2100,7 @@ export function mountFloatingSubtitlePanel(
       Math.abs(boundVideo.currentTime * 1000 - before.timeMs) < 5_000;
     if (sameRecording || payload.listeningDurationMs !== undefined) {
       renderSubtitle();
+      if (nativeTrackActive) syncNativeTrack();
     } else clearSubtitlesForVideoReplacement();
   };
 
@@ -1906,6 +2137,7 @@ export function mountFloatingSubtitlePanel(
         timeMs: lastKnownTimeMs,
       };
       renderSubtitle();
+      if (nativeTrackActive) syncNativeTrack();
       if (swapTimer !== null) window.clearTimeout(swapTimer);
       swapTimer = window.setTimeout(settleSourceSwap, 2_500);
     } else if (!boundVideoSrc && nextSrc) {
@@ -2102,6 +2334,13 @@ export function mountFloatingSubtitlePanel(
     translateBtn.setAttribute("aria-label", primaryLabel);
     translateBtn.disabled = !isBusy && !canTriggerPrimary;
     translateBtn.setAttribute("data-active", String(isBusy));
+    // Translation starts by itself. The button cancels, generates or retries.
+    const nothingToStart =
+      payload.hasOriginalTrack &&
+      ((payload.hasTranslatedTrack && !payload.translationIncomplete) ||
+        payload.translationStatus.state === "needs_consent" ||
+        payload.sameLanguage);
+    translateBtn.style.display = !isBusy && nothingToStart ? "none" : "";
 
     resumeBtn.title = labels.resume;
     resumeBtn.setAttribute("aria-label", labels.resume);
@@ -2199,7 +2438,7 @@ export function mountFloatingSubtitlePanel(
   originalTab.addEventListener("click", () => {
     inlineNotice = null;
     if (payload.view === "original") return;
-    payload = { ...payload, view: "original" };
+    payload = { ...payload, view: "original", viewChosen: true };
     syncControls();
     renderSubtitle();
     if (nativeTrackActive) syncNativeTrack();
@@ -2211,7 +2450,7 @@ export function mountFloatingSubtitlePanel(
   translationTab.addEventListener("click", () => {
     inlineNotice = null;
     if (payload.view === "translated") return;
-    payload = { ...payload, view: "translated" };
+    payload = { ...payload, view: "translated", viewChosen: true };
     syncControls();
     renderSubtitle();
     if (nativeTrackActive) syncNativeTrack();
@@ -2378,18 +2617,14 @@ export function mountFloatingSubtitlePanel(
     detachVideo();
     resizeObserver.disconnect();
     mutationObserver.disconnect();
+    hostObserver.disconnect();
+    window.clearTimeout(handoverTimer);
     window.removeEventListener("resize", applyPosition);
     window.removeEventListener("pagehide", onPageHide);
     window.removeEventListener("focus", onFocus);
     window.clearTimeout(focusTimer);
-    document.removeEventListener(
-      "fullscreenchange",
-      syncFullscreenPresentation,
-    );
-    document.removeEventListener(
-      "webkitfullscreenchange",
-      syncFullscreenPresentation,
-    );
+    document.removeEventListener("fullscreenchange", onFullscreenChange);
+    document.removeEventListener("webkitfullscreenchange", onFullscreenChange);
     chrome.runtime.onMessage.removeListener(onMessage);
     host.remove();
     if (scope.__frilsubFloatingPanel?.stop === stop) {
@@ -2426,7 +2661,10 @@ export function mountFloatingSubtitlePanel(
     syncControls();
     renderSubtitle();
     if (nativeTrackActive) syncNativeTrack();
-    applyPosition();
+    // Only the panel that is meant to be seen gets updates. One for this page
+    // means that the frame's panel is gone, so it is asked for again.
+    if (handover === "done") handover = "none";
+    syncFullscreenPresentation();
     return true;
   };
 
@@ -2492,7 +2730,11 @@ export function mountFloatingSubtitlePanel(
       clearSubtitlesForVideoReplacement();
     }
   };
-  const mutationObserver = new MutationObserver(checkVideoIsThere);
+  const mutationObserver = new MutationObserver(() => {
+    checkVideoIsThere();
+    // Its container was taken away, not just the panel.
+    if (!destroyed && !host.isConnected) syncFullscreenPresentation();
+  });
   let focusTimer: number | undefined;
   const onFocus = () => {
     window.clearTimeout(focusTimer);
@@ -2504,7 +2746,7 @@ export function mountFloatingSubtitlePanel(
   });
 
   try {
-    getMountContainer().append(host);
+    mountHost();
     bindVideo(payload.playerId);
     syncControls();
     renderSubtitle();
@@ -2518,11 +2760,8 @@ export function mountFloatingSubtitlePanel(
     window.addEventListener("resize", applyPosition);
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("focus", onFocus);
-    document.addEventListener("fullscreenchange", syncFullscreenPresentation);
-    document.addEventListener(
-      "webkitfullscreenchange",
-      syncFullscreenPresentation,
-    );
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", onFullscreenChange);
     chrome.runtime.onMessage.addListener(onMessage);
     scope.__frilsubFloatingPanel = {
       stop,

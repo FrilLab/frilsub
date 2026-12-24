@@ -94,7 +94,18 @@ export class TranslatorSessionPool {
     }
 
     this.misses += 1;
-    const prepared = await prepareRouteTranslator(plan, options);
+    // Chrome also ends a finished session when the signal it was created with
+    // aborts. A job may cancel its preparation, but not a session that the next
+    // job is going to reuse.
+    const { signal } = options;
+    const preparing = new AbortController();
+    const cancel = () => preparing.abort(signal?.reason);
+    if (signal?.aborted) cancel();
+    signal?.addEventListener("abort", cancel, { once: true });
+    const prepared = await prepareRouteTranslator(plan, {
+      ...options,
+      signal: preparing.signal,
+    }).finally(() => signal?.removeEventListener("abort", cancel));
     if (!prepared.ok) return prepared;
 
     this.evictIfNeeded();

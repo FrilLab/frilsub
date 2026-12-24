@@ -35,6 +35,7 @@ export interface TranslationRoutePlan {
   readonly pivotLanguage?: "en";
   readonly legs: readonly TranslationRouteLeg[];
   readonly state: CapabilityState;
+  /** Chrome wants a click, also while a download it began is running. */
   readonly requiresDownload: boolean;
   readonly errorCode?: CapabilityErrorCode;
   readonly errorMessage?: string;
@@ -113,7 +114,7 @@ export async function resolveTranslationRoute(
       targetLanguage,
       legs: [directLeg],
       state: directStatus.state,
-      requiresDownload: directStatus.state === "downloadable",
+      requiresDownload: directStatus.state !== "ready",
     };
   }
 
@@ -171,9 +172,7 @@ export async function resolveTranslationRoute(
       pivotLanguage: "en",
       legs: [leg1, leg2],
       state: combined,
-      requiresDownload:
-        leg1Status.state === "downloadable" ||
-        leg2Status.state === "downloadable",
+      requiresDownload: combined !== "ready",
     };
   }
 

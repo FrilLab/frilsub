@@ -206,10 +206,9 @@ describe("floating subtitle panel helpers and shared state", () => {
     // The page shows the panel, so it can be moved beyond the player's frame.
     expect(payload.hostFrameId).toBe(0);
     const fullscreen = buildFloatingPanelPayload(
-      state,
+      { ...state, panelInPlayerFrame: true },
       DEFAULT_FLOATING_PANEL_POSITION,
       "no_subtitles",
-      { inPlayerFrame: true },
     );
     expect(fullscreen.hostFrameId).toBe(4);
   });

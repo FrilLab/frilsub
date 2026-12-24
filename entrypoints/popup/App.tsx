@@ -121,6 +121,7 @@ import { evaluateReloadRecoveryEligibility } from "../../lib/video/reload-recove
 import type { AudioResourceSummary } from "../../types/audio";
 import type {
   PopupStreamIdRequest,
+  PopupTranslationPreparationRequest,
   SubtitleEntry,
   SubtitleExportFormat,
   SubtitlePreviewContent,
@@ -290,6 +291,9 @@ export default function App() {
   // Explicit user selection only for ambiguous media — never auto-selected.
   const [selectedMediaId, setSelectedMediaId] = useState<string>("");
   const [consentBusy, setConsentBusy] = useState(false);
+  /** Translation models that this popup is getting after a click. */
+  const [preparations, setPreparations] = useState(0);
+  const preparationRef = useRef({ running: 0, progress: 0 });
   const [primaryPending, setPrimaryPending] = useState(false);
   /** An export that waits for the missing parts. */
   const [pendingExport, setPendingExport] = useState<{
@@ -981,6 +985,63 @@ export default function App() {
     return () => chrome.runtime.onMessage.removeListener(onRequest);
   }, [tabId]);
 
+  // A job waits for a model only as long as this popup is getting it.
+  useEffect(() => {
+    const onRequest = (
+      request: unknown,
+      sender: chrome.runtime.MessageSender,
+      reply: (value: { preparing: boolean; progress: number }) => void,
+    ) => {
+      const { type } = request as PopupTranslationPreparationRequest;
+      const { running, progress } = preparationRef.current;
+      if (
+        sender.id !== chrome.runtime.id ||
+        type !== "POPUP_TRANSLATION_PREPARATION" ||
+        running === 0
+      ) {
+        return;
+      }
+      reply({ preparing: true, progress });
+    };
+    chrome.runtime.onMessage.addListener(onRequest);
+    return () => chrome.runtime.onMessage.removeListener(onRequest);
+  }, []);
+
+  /**
+   * Gets the translation model of a known language pair, if it is missing.
+   * Must be called within a click, but nothing has to wait for it.
+   */
+  const prepareTranslationPair = async (
+    source: string,
+    target = targetLanguage,
+  ): Promise<boolean> => {
+    const preparation = preparationRef.current;
+    if (preparation.running === 0) preparation.progress = 0;
+    preparation.running += 1;
+    setPreparations((count) => count + 1);
+    try {
+      const plan = await resolveTranslationRoute({
+        sourceLanguage: source,
+        targetLanguage: target,
+      });
+      if (plan.kind !== "direct" && plan.kind !== "pivot-en") return false;
+      if (!plan.requiresDownload) return true;
+      const prepared = await prepareRouteTranslator(plan, {
+        allowDownload: true,
+        onStateChange: ({ progress }) => {
+          if (progress !== undefined) preparation.progress = progress;
+        },
+      });
+      if (prepared.ok) prepared.translator.destroy();
+      return prepared.ok;
+    } catch {
+      return false;
+    } finally {
+      preparation.running -= 1;
+      setPreparations((count) => count - 1);
+    }
+  };
+
   const toggleDetection = async (enabled: boolean) => {
     if (tabId === null || !state) return;
     setPermissionPending(true);
@@ -1511,9 +1572,8 @@ export default function App() {
       });
       if (!granted) throw new Error("permissionDenied");
 
-      // Prepare missing Chrome Translator model synchronously under this click
-      // activation when source language is already known and differs from target.
-      let preparedTranslation = false;
+      // Chrome gets a missing translation model only within this click. The panel
+      // and the job do not wait for it: the job goes on by itself once it is here.
       const knownSource =
         sourceLanguage ||
         detectedSourceLanguage ||
@@ -1527,27 +1587,12 @@ export default function App() {
       const normalizedKnownSource = knownSource
         ? (normalizeTranslationLanguageTag(knownSource) ?? "")
         : "";
-      if (
+      const mayDownloadTranslation = Boolean(
         normalizedKnownSource &&
-        !areSameTranslationLanguage(normalizedKnownSource, targetLanguage)
-      ) {
-        const plan = await resolveTranslationRoute({
-          sourceLanguage: normalizedKnownSource,
-          targetLanguage,
-        }).catch(() => null);
-        if (plan && (plan.kind === "direct" || plan.kind === "pivot-en")) {
-          if (plan.requiresDownload) {
-            const prep = await prepareRouteTranslator(plan, {
-              allowDownload: true,
-            }).catch(() => null);
-            if (prep?.ok) {
-              prep.translator.destroy();
-              preparedTranslation = true;
-            }
-          } else {
-            preparedTranslation = true;
-          }
-        }
+          !areSameTranslationLanguage(normalizedKnownSource, targetLanguage),
+      );
+      if (mayDownloadTranslation) {
+        void prepareTranslationPair(normalizedKnownSource);
       }
 
       if (!panelOpen) await openFloatingPanel();
@@ -1564,7 +1609,7 @@ export default function App() {
           Boolean(effectiveChosenSource) &&
           areSameTranslationLanguage(effectiveChosenSource, targetLanguage);
         if (!translatedTrack && !isTranslating && !sameLanguage) {
-          await handleStartTranslation(preparedTranslation, true);
+          await handleStartTranslation(mayDownloadTranslation, true);
         }
         setCloseFor("start");
         return;
@@ -1583,7 +1628,10 @@ export default function App() {
           ? (await handleStartGeneration(selectedAmbiguousResource))
             ? "started"
             : "failed"
-          : await startFromVideo(preferAudio || resumes, preparedTranslation);
+          : await startFromVideo(
+              preferAudio || resumes,
+              mayDownloadTranslation,
+            );
       if (started === "listen") await startListening();
       else if (started === "started") setCloseFor("start");
     });
@@ -1627,22 +1675,9 @@ export default function App() {
         detectedSourceLanguage ||
         panelState?.originalTrack?.language ||
         "";
-      if (resolvedSrc) {
-        const plan = await resolveTranslationRoute({
-          sourceLanguage: resolvedSrc,
-          targetLanguage,
-        });
-        if (plan.kind === "direct" || plan.kind === "pivot-en") {
-          const prep = await prepareRouteTranslator(plan, {
-            allowDownload: true,
-          });
-          if (prep.ok) {
-            prep.translator.destroy();
-          } else {
-            toast.error(message("translationFailed"));
-            return;
-          }
-        }
+      if (resolvedSrc && !(await prepareTranslationPair(resolvedSrc))) {
+        toast.error(message("translationFailed"));
+        return;
       }
       await handleStartTranslation(true);
       if (panelOpen) setCloseFor("panel");
@@ -1850,6 +1885,8 @@ export default function App() {
     reloadPending ||
     settingsOpen ||
     consentBusy ||
+    // Chrome drops the download when the page that asked for it closes.
+    preparations > 0 ||
     memoTranslating ||
     pendingExport !== null ||
     needsTranslationConsent;
@@ -2290,6 +2327,7 @@ export default function App() {
           storedModelBytes={storedModelBytes}
           isGenerating={isGenerating}
           onUpdatePreferences={(patch) => void handleUpdatePreferences(patch)}
+          onPreparePair={prepareTranslationPair}
           onDeleteModel={() => void handleDeleteModel()}
           onClose={() => setSettingsOpen(false)}
         />

@@ -195,6 +195,16 @@ export interface TabPanelState {
     Record<string, CachedTranslationPayload>
   >;
   readonly view: SubtitleViewMode;
+  /**
+   * The user picked this view. Updates of a job then leave it alone, until
+   * the user starts something or other subtitles take over.
+   */
+  readonly viewChosen?: boolean;
+  /**
+   * The chosen player's frame is fullscreen and shows the panel meanwhile.
+   * Kept here because Chrome may stop the service worker at any time.
+   */
+  readonly panelInPlayerFrame?: boolean;
   /** `""` means Auto; otherwise normalized BCP-47 tag. */
   readonly sourceLanguage: string;
   /** Detected or known source language hint when `sourceLanguage === ""`. */
@@ -407,8 +417,11 @@ export function createGenerationStartingState(
       : {
           translatedTrack: null,
           translationRouteKind: null,
-          view: "original" as const,
+          view: params.withTranslation
+            ? ("translated" as const)
+            : ("original" as const),
         }),
+    viewChosen: false,
     translationFailedIds: [],
     sourceLanguage: params.sourceLanguage,
     targetLanguage: params.targetLanguage,
@@ -418,6 +431,110 @@ export function createGenerationStartingState(
       ? { state: "translating" }
       : { state: "idle" },
   };
+}
+
+/**
+ * The view after an update of a job. The translation is what the panel is for,
+ * so it is shown as soon as it is on its way. While it cannot be had, the
+ * original is better than nothing. A view the user picked stays.
+ */
+export function viewDuringTranslation(
+  current: Pick<TabPanelState, "view" | "viewChosen">,
+  next: {
+    readonly translatedTrack: SubtitleTrack | null;
+    readonly translationStatus: PanelTranslationStatus;
+  },
+): SubtitleViewMode {
+  if (current.viewChosen) return current.view;
+  if (next.translatedTrack?.plainText) return "translated";
+  switch (next.translationStatus.state) {
+    case "detecting":
+    case "translating":
+      return "translated";
+    // A model may take a minute to arrive.
+    case "downloading":
+    case "needs_consent":
+    case "needs_popup":
+    case "error":
+    // Nothing is being translated, as with subtitles in the viewer's language.
+    case "idle":
+      return "original";
+    default:
+      return current.view;
+  }
+}
+
+/** Finished texts by cue, for a translation that goes on with the rest. */
+export function translatedTexts(
+  translated: SubtitleTrack | null | undefined,
+  source: SubtitleTrack,
+  targetLanguage: string,
+): Record<string, string> {
+  if (
+    translated?.timing !== "timed" ||
+    source.timing !== "timed" ||
+    translated.sourceTrackId !== source.id ||
+    !translated.language ||
+    normalizeTranslationLanguageTag(translated.language) !==
+      normalizeTranslationLanguageTag(targetLanguage)
+  ) {
+    return {};
+  }
+  const known = new Set(source.cues.map(({ id }) => id));
+  return Object.fromEntries(
+    translated.cues
+      .filter(({ id, text }) => text.trim() && known.has(id))
+      .map(({ id, text }) => [id, text]),
+  );
+}
+
+/**
+ * Keeps an unfinished translation before another language takes its place, so
+ * that a return to it goes on where it stopped.
+ */
+export function rememberPartialTranslation(
+  state: TabPanelState,
+): TabPanelState["cachedTranslations"] {
+  const source = state.originalTrack;
+  const { translatedTrack, translationRouteKind, selectedSourceId } = state;
+  if (
+    !source ||
+    !translatedTrack?.plainText ||
+    !translatedTrack.language ||
+    !translationRouteKind ||
+    !selectedSourceId
+  ) {
+    return state.cachedTranslations;
+  }
+  const sourceLanguage =
+    translatedTrack.sourceLanguage || state.detectedSourceLanguage;
+  if (
+    findCachedTabTranslation(
+      state,
+      selectedSourceId,
+      source,
+      translatedTrack.language,
+      sourceLanguage,
+    )?.status === "complete"
+  ) {
+    return state.cachedTranslations;
+  }
+  return upsertCachedTabTranslation(
+    state.cachedTranslations,
+    selectedSourceId,
+    source,
+    {
+      sourceTrackRevision: computeTrackContentRevision(source),
+      sourceLanguage,
+      targetLanguage: translatedTrack.language,
+      routeKind: translationRouteKind,
+      status: "partial",
+      failedIds: state.translationFailedIds,
+      translatedTrack,
+      updatedAt: Date.now(),
+    },
+    mediaSessionIdentityForState(state),
+  );
 }
 
 /**
@@ -435,9 +552,10 @@ export function sameLanguageState(existing: TabPanelState): TabPanelState {
           translatedTrack: null,
           translationRouteKind: null,
           translationFailedIds: [],
-          view: "original" as const,
         }
       : { activeJob: null }),
+    // There is nothing to translate, so the original is what to watch.
+    view: "original",
     translationStatus: {
       state: "error",
       errorKey: "translationRouteSameLanguage",
@@ -646,6 +764,8 @@ export function computeTabPanelStateSignature(state: TabPanelState): string {
     translationFailedIds: state.translationFailedIds,
     cachedTranslations: sortedCacheEntries,
     view: state.view,
+    viewChosen: Boolean(state.viewChosen),
+    panelInPlayerFrame: Boolean(state.panelInPlayerFrame),
     sourceLanguage: state.sourceLanguage,
     detectedSourceLanguage: state.detectedSourceLanguage,
     targetLanguage: state.targetLanguage,

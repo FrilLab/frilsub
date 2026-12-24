@@ -90,6 +90,8 @@ import {
 } from "../lib/stt/history";
 import { isAutoSpeechLanguage } from "../lib/stt/languages";
 import { detectSubtitle } from "../lib/subtitles/detector";
+import { evaluateTabExportCoverage } from "../lib/subtitles/export-coverage";
+import { buildExportFile } from "../lib/subtitles/export-file";
 import { fetchSubtitle } from "../lib/subtitles/fetcher";
 import { parseSubtitleTrack } from "../lib/subtitles/parser";
 import {
@@ -145,18 +147,23 @@ import {
   getTabPanelState,
   isActiveJobRunning,
   isCurrentPanel,
+  isExportIntentValidForState,
   isStaleJobUpdate,
   mediaSessionIdentityForState,
   type PanelGenerationStatus,
   type PanelTranslationStatus,
   panelHostFrameId,
   rememberPartialTranslation,
+  requiresSpeechRerecognition,
   resolveRunnerUpdateTracks,
   returnPanelToPage,
   sameLanguageState,
   saveFloatingPanelPosition,
   saveTabPanelState,
+  shouldAutoTranslateAfterLanguageChange,
+  shouldStopJobOnOverlayClose,
   type TabActiveJob,
+  type TabExportIntent,
   type TabPanelState,
   translatedTexts,
   upsertCachedTabTranslation,
@@ -261,6 +268,7 @@ const NO_SUBTITLES = {
   view: "original",
   viewChosen: false,
   detectedSourceLanguage: "",
+  exportIntent: null,
 } as const satisfies Partial<TabPanelState>;
 
 function revisionFor(tabId: number): number {
@@ -385,6 +393,7 @@ async function cancelRunnerJob(
 async function cancelJobKeepingProgress(
   tabId: number,
   jobId?: string,
+  keepExportIntent = false,
 ): Promise<TabPanelState | null> {
   const partial = await cancelRunnerJob(tabId, jobId);
   const existing = await getTabPanelState(tabId);
@@ -426,8 +435,10 @@ async function cancelJobKeepingProgress(
           originalTrack: tracks.effectiveOriginal,
         }
       : {}),
+    cachedTranslations: rememberPartialTranslation(existing),
     view: existing.translatedTrack ? existing.view : "original",
     activeJob: null,
+    ...(keepExportIntent ? {} : { exportIntent: null }),
     generationStatus: {
       state: "idle",
       ...(partial && !record ? { noticeKey: NOT_STORED } : {}),
@@ -1006,6 +1017,7 @@ async function startTranslationForTab(
   options: {
     allowTranslationDownload?: boolean;
     focusRunnerForConsent?: boolean;
+    preserveView?: boolean;
   } = {},
 ): Promise<Record<string, unknown>> {
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
@@ -1080,15 +1092,21 @@ async function startTranslationForTab(
       ).length > 0,
   );
   if (cached && cached.status === "complete") {
-    const next: TabPanelState = {
+    const baseNext: TabPanelState = {
       ...existing,
       translatedTrack: cached.translatedTrack,
       translationRouteKind: cached.routeKind,
       translationFailedIds: [...cached.failedIds],
-      view: existing.viewChosen ? existing.view : "translated",
+      view:
+        options.preserveView || existing.viewChosen
+          ? existing.view
+          : "translated",
       activeJob: null,
       translationStatus: { state: "ready" },
     };
+    const next = await reconcileExportIntent(tabId, baseNext, {
+      jobEnded: true,
+    });
     const res = await persistAndPushPanelState(tabId, next);
     return { ok: res.ok, fromCache: true, panelState: res.panelState };
   }
@@ -1122,7 +1140,10 @@ async function startTranslationForTab(
       translatedTrack: null,
       translationRouteKind: null,
       translationFailedIds: [],
-      view: existing.viewChosen ? existing.view : "translated",
+      view:
+        options.preserveView || existing.viewChosen
+          ? existing.view
+          : "translated",
       translationStatus: {
         state: "translating",
         progress: { stage: "preparing", percent: null },
@@ -1189,7 +1210,10 @@ async function startTranslationForTab(
     activeJob: job,
     translatedTrack: known ?? null,
     translationFailedIds: [],
-    view: existing.viewChosen ? existing.view : "translated",
+    view:
+      options.preserveView || existing.viewChosen
+        ? existing.view
+        : "translated",
     translationStatus: { state: "translating" },
   };
   await persistAndPushPanelState(tabId, startingState);
@@ -1246,23 +1270,297 @@ async function startTranslationForTab(
   return { ok: true, jobId, panelState: startingState };
 }
 
-/** Another language is a wish to read it, so no further click is needed. */
-function translatesAfterLanguageChange(
-  before: TabPanelState,
-  after: TabPanelState,
-  cached: CachedTranslationPayload["status"] | undefined,
-): boolean {
-  const targetChanged = after.targetLanguage !== before.targetLanguage;
-  const { activeJob } = before;
-  if (isActiveJobRunning(activeJob) && activeJob?.kind !== "translate") {
-    return targetChanged && activeJob?.kind === "generate-and-translate";
+/**
+ * Reconciles a tab's active export intent against current coverage.
+ * Transitions `"preparing"` -> `"ready"` once verified complete, or `"failed"`
+ * when the backing job ends without full coverage.
+ */
+async function reconcileExportIntent(
+  tabId: number,
+  state: TabPanelState,
+  options: {
+    readonly jobEnded?: boolean;
+    readonly errorKey?: string;
+    readonly allowTranslationFollowUp?: boolean;
+  } = {},
+): Promise<TabPanelState> {
+  const intent = state.exportIntent;
+  if (intent?.status !== "preparing") return state;
+  if (!isExportIntentValidForState(intent, state)) {
+    return { ...state, exportIntent: null };
   }
-  return (
-    after.originalTrack !== null &&
-    cached !== "complete" &&
-    (targetChanged || after.sourceLanguage !== before.sourceLanguage) &&
-    (before.panelOpen || before.translatedTrack !== null)
+  const effectiveOriginal =
+    state.editedOriginalTrack ??
+    state.originalTrack ??
+    state.recognizedOriginalTrack;
+  const generatedRecords = await getTabGeneratedTranscripts(tabId);
+  const { coverage, isGenerated } = evaluateTabExportCoverage(
+    state,
+    generatedRecords,
+    intent.view,
   );
+  if (coverage.complete && effectiveOriginal) {
+    const file = buildExportFile({
+      original: effectiveOriginal,
+      ...(intent.view === "translated"
+        ? { translated: state.translatedTrack }
+        : {}),
+      format: intent.format,
+      sourceName: state.selectedFilename ?? "subtitle",
+      targetLanguage: intent.targetLanguage,
+      generated: isGenerated,
+      edited: Boolean(state.editedOriginalTrack),
+      partial: false,
+    });
+    if (file) {
+      return {
+        ...state,
+        exportIntent: {
+          ...intent,
+          status: "ready",
+          sourceId: state.selectedSourceId,
+          sourceTrackRevision: computeTrackContentRevision(effectiveOriginal),
+          readyFilename: file.filename,
+          updatedAt: Date.now(),
+        },
+      };
+    }
+  }
+  if (options.jobEnded) {
+    // If recognition completed cleanly and only translation remains, let the
+    // caller kick off translation rather than failing the export intent.
+    if (
+      options.allowTranslationFollowUp &&
+      intent.view === "translated" &&
+      !options.errorKey &&
+      state.translationStatus.state !== "error" &&
+      state.translationStatus.state !== "needs_consent" &&
+      state.translationFailedIds.length === 0
+    ) {
+      const origCov = evaluateTabExportCoverage(
+        state,
+        generatedRecords,
+        "original",
+      );
+      if (origCov.coverage.complete && effectiveOriginal) {
+        return state;
+      }
+    }
+    return {
+      ...state,
+      exportIntent: {
+        ...intent,
+        status: "failed",
+        errorKey: options.errorKey ?? "exportUnfinished",
+        updatedAt: Date.now(),
+      },
+    };
+  }
+  return state;
+}
+
+/**
+ * Unified language application shared by popup and floating overlay.
+ * Applies immediately, reuses valid caches, preserves Original/Translation view,
+ * cancels superseded translation work, never reruns STT for target-only changes,
+ * and properly invalidates cues/cache if speech source correction requires STT.
+ */
+async function applyLanguageChangeForTab(
+  tabId: number,
+  existing: TabPanelState,
+  params: {
+    readonly sourceLanguage: string;
+    readonly targetLanguage: string;
+    readonly targetManual?: boolean;
+    readonly allowTranslationDownload?: boolean;
+    readonly focusRunnerForConsent: boolean;
+  },
+): Promise<Record<string, unknown>> {
+  const nextSource = params.sourceLanguage
+    ? (normalizeTranslationLanguageTag(params.sourceLanguage) ?? "")
+    : "";
+  const activeTrack =
+    existing.editedOriginalTrack ??
+    existing.originalTrack ??
+    existing.recognizedOriginalTrack;
+  const effectiveSrc = resolveSourceLanguage({
+    explicitSourceLanguage: nextSource,
+    trackLanguage: activeTrack?.language,
+    detectedSourceLanguage: existing.detectedSourceLanguage,
+  });
+
+  const sourceChanged = nextSource !== existing.sourceLanguage;
+  const targetExplicitlyChanged =
+    params.targetManual !== false &&
+    normalizeTranslationLanguageTag(params.targetLanguage) !==
+      normalizeTranslationLanguageTag(existing.targetLanguage);
+  const prefs = await getTranslationPreferences();
+
+  let nextTarget: string;
+  let nextTargetManual = Boolean(existing.targetLanguageManual);
+  if (targetExplicitlyChanged || params.targetManual === true) {
+    nextTarget =
+      normalizeTranslationLanguageTag(params.targetLanguage) ??
+      existing.targetLanguage;
+    nextTargetManual = true;
+    await saveSourceTargetPreference(effectiveSrc, nextTarget);
+  } else if (sourceChanged && !nextTargetManual) {
+    nextTarget = resolveDefaultTargetLanguage({
+      fixedTargetLanguage: prefs.fixedTarget,
+      resolvedSourceLanguage: effectiveSrc,
+      preferencesBySource: prefs.bySource,
+      globalPreferredTarget: prefs.globalTarget,
+    });
+  } else {
+    nextTarget =
+      normalizeTranslationLanguageTag(params.targetLanguage) ??
+      existing.targetLanguage;
+  }
+
+  // If correcting the speech recognition source language genuinely requires
+  // re-recognition, invalidate affected cues and mislabeled cache rather than
+  // silently relabeling them.
+  if (requiresSpeechRerecognition(existing, nextSource)) {
+    const wasListening = isListening(existing);
+    const oldSourceId = existing.selectedSourceId;
+    const oldAudioId =
+      existing.activeJob?.sourceId ??
+      existing.recognizedOriginalTrack?.generated?.sourceAudioId ??
+      null;
+    const oldWasAuto =
+      existing.recognizedOriginalTrack?.generated?.languageMode !== "manual";
+    await cancelRunnerJob(tabId);
+    if (
+      oldSourceId &&
+      existing.selectedSourceKind === "generated" &&
+      oldWasAuto
+    ) {
+      await removeGeneratedTranscript(tabId, oldSourceId);
+    }
+    const filteredCache = Object.fromEntries(
+      Object.entries(existing.cachedTranslations).filter(
+        ([k]) => !oldSourceId || !k.includes(`|${oldSourceId}|`),
+      ),
+    );
+    const cleared: TabPanelState = {
+      ...existing,
+      selectedSourceKind: null,
+      selectedSourceId: null,
+      selectedFilename: null,
+      recognizedOriginalTrack: null,
+      editedOriginalTrack: null,
+      originalTrack: null,
+      translatedTrack: null,
+      translationRouteKind: null,
+      translationFailedIds: [],
+      cachedTranslations: filteredCache,
+      sourceLanguage: nextSource,
+      detectedSourceLanguage: "",
+      targetLanguage: nextTarget,
+      targetLanguageManual: nextTargetManual,
+      view: existing.view,
+      activeJob: null,
+      exportIntent: null,
+      generationStatus: { state: "idle" },
+      translationStatus: { state: "idle" },
+    };
+    const res = await persistAndPushPanelState(tabId, cleared);
+    if (
+      res.ok &&
+      !wasListening &&
+      oldAudioId &&
+      !oldAudioId.startsWith("tab-audio:")
+    ) {
+      const resource = await findAudioResource(tabId, oldAudioId);
+      if (resource && resource.kind !== "unsupported-stream") {
+        const player = cleared.players.find(
+          (p) => p.id === cleared.selectedPlayerId,
+        );
+        return startGenerationForTab(tabId, {
+          resourceId: resource.id,
+          sourceLanguage: nextSource,
+          targetLanguage: nextTarget,
+          withTranslation: !areSameTranslationLanguage(nextSource, nextTarget),
+          allowSttModelDownload: false,
+          allowTranslationDownload: Boolean(params.allowTranslationDownload),
+          focusRunnerForConsent: params.focusRunnerForConsent,
+          preserveView: true,
+          priorityStartMs: player?.currentTimeMs,
+          playerId: cleared.selectedPlayerId,
+        });
+      }
+    }
+    return { ok: res.ok, panelState: res.panelState };
+  }
+
+  if (existing.activeJob?.kind === "translate") {
+    await cancelRunnerJob(tabId, existing.activeJob.jobId);
+  }
+
+  let cached = findCachedTabTranslation(
+    existing,
+    existing.selectedSourceId,
+    activeTrack,
+    nextTarget,
+    effectiveSrc,
+  );
+  if (
+    !cached &&
+    existing.selectedSourceKind === "generated" &&
+    existing.selectedSourceId &&
+    activeTrack
+  ) {
+    const generated = await getTabGeneratedTranscripts(tabId);
+    const record = generated.find((r) => r.id === existing.selectedSourceId);
+    if (record) {
+      cached = findMatchingCachedTranslation(
+        record,
+        activeTrack,
+        nextTarget,
+        effectiveSrc,
+      );
+    }
+  }
+
+  const candidateNext: TabPanelState = {
+    ...existing,
+    sourceLanguage: nextSource,
+    targetLanguage: nextTarget,
+    targetLanguageManual: nextTargetManual,
+    translatedTrack: cached ? cached.translatedTrack : null,
+    translationRouteKind: cached ? cached.routeKind : null,
+    translationFailedIds: cached ? [...cached.failedIds] : [],
+    // Preserve the user's selected Original/Translation view on language change.
+    view: existing.view,
+    activeJob:
+      existing.activeJob?.kind === "translate" ? null : existing.activeJob,
+    cachedTranslations: rememberPartialTranslation(existing),
+    translationStatus: cached ? { state: "ready" } : { state: "idle" },
+  };
+  const next: TabPanelState = {
+    ...candidateNext,
+    exportIntent: isExportIntentValidForState(
+      existing.exportIntent,
+      candidateNext,
+    )
+      ? (existing.exportIntent ?? null)
+      : null,
+  };
+  const res = await persistAndPushPanelState(tabId, next);
+  if (
+    res.ok &&
+    shouldAutoTranslateAfterLanguageChange(existing, next, cached?.status)
+  ) {
+    const started = await startTranslationForTab(tabId, {
+      allowTranslationDownload: Boolean(params.allowTranslationDownload),
+      focusRunnerForConsent: params.focusRunnerForConsent,
+      preserveView: true,
+    });
+    return started.error === "translationRouteSameLanguage"
+      ? { ok: true, panelState: started.panelState }
+      : started;
+  }
+  return { ok: res.ok, panelState: res.panelState };
 }
 
 /** A start is a wish for the translation, whatever was looked at before. */
@@ -1372,6 +1670,7 @@ async function startGenerationForTab(
     readonly allowSttModelDownload?: boolean;
     readonly allowTranslationDownload?: boolean;
     readonly focusRunnerForConsent?: boolean;
+    readonly preserveView?: boolean;
     readonly priorityStartMs?: number | undefined;
     readonly playerId?: string | null | undefined;
   },
@@ -1466,6 +1765,7 @@ async function startGenerationForTab(
     job,
     withTranslation: params.withTranslation,
     resumes: resumed !== undefined,
+    ...(params.preserveView ? { preserveView: true } : {}),
   });
   await persistAndPushPanelState(tabId, startingState);
 
@@ -2428,6 +2728,8 @@ async function runPrimaryActionForTab(
   options: {
     readonly focusRunnerForConsent: boolean;
     readonly preferAudio?: boolean;
+    readonly withTranslation?: boolean;
+    readonly preserveView?: boolean;
     readonly allowSttModelDownload?: boolean;
     readonly allowTranslationDownload?: boolean;
     /** Go on later if the page shows its video only while it is in focus. */
@@ -3011,10 +3313,11 @@ async function runPrimaryActionForTab(
           resourceId,
           sourceLanguage: latestState.sourceLanguage,
           targetLanguage: latestState.targetLanguage,
-          withTranslation: true,
+          withTranslation: options.withTranslation !== false,
           allowSttModelDownload: Boolean(options.allowSttModelDownload),
           allowTranslationDownload: Boolean(options.allowTranslationDownload),
           focusRunnerForConsent: options.focusRunnerForConsent,
+          ...(options.preserveView ? { preserveView: true } : {}),
           priorityStartMs: selectedPlayer?.currentTimeMs,
           playerId: selectedPlayer?.id ?? latestState.selectedPlayerId,
         });
@@ -3311,8 +3614,14 @@ async function handleRunnerMessage(
             ),
           }
         : {}),
+      ...(message.timelineOffsetMs !== undefined
+        ? { timelineOffsetMs: message.timelineOffsetMs }
+        : {}),
       ...(message.totalDurationMs !== undefined
         ? { totalDurationMs: message.totalDurationMs }
+        : {}),
+      ...(message.failedUnits !== undefined
+        ? { failedUnits: message.failedUnits }
         : {}),
       ...(message.errorCode !== undefined
         ? { errorCode: message.errorCode }
@@ -3729,7 +4038,7 @@ async function handleRunnerMessage(
       });
     }
 
-    const nextState: TabPanelState = {
+    const baseNextState: TabPanelState = {
       ...existing,
       selectedSourceKind,
       selectedSourceId,
@@ -3760,7 +4069,34 @@ async function handleRunnerMessage(
         : {}),
     };
 
+    const nextState = await reconcileExportIntent(
+      message.tabId,
+      baseNextState,
+      {
+        jobEnded: ended || message.status === "error",
+        ...(message.status === "error" && message.errorKey
+          ? { errorKey: message.errorKey }
+          : {}),
+        allowTranslationFollowUp:
+          message.status === "completed" && activeJob.kind !== "translate",
+      },
+    );
+
     const res = await persistAndPushPanelState(message.tabId, nextState);
+    if (
+      res.ok &&
+      message.status === "completed" &&
+      activeJob.kind !== "translate" &&
+      nextState.exportIntent?.status === "preparing" &&
+      nextState.exportIntent.view === "translated" &&
+      !isActiveJobRunning(nextState.activeJob)
+    ) {
+      await startTranslationForTab(message.tabId, {
+        allowTranslationDownload: false,
+        focusRunnerForConsent: false,
+        preserveView: true,
+      });
+    }
     if (askNow) await showConsent(message.tabId);
     if (
       message.status === "error" &&
@@ -4158,8 +4494,17 @@ async function handlePanelMessage(
       if ((message.panel?.closedEpoch ?? 0) < existing.panelClosedEpoch) {
         return { ok: true, panelState: existing };
       }
+      let base = existing;
+      if (shouldStopJobOnOverlayClose(existing)) {
+        const cancelled = await cancelJobKeepingProgress(
+          tabId,
+          undefined,
+          true,
+        );
+        if (cancelled) base = cancelled;
+      }
       const next: TabPanelState = {
-        ...returnPanelToPage(existing),
+        ...returnPanelToPage(base),
         panelOpen: false,
         panelClosedEpoch: existing.panelClosedEpoch + 1,
       };
@@ -4241,6 +4586,23 @@ async function handlePanelMessage(
         viewChosen: true,
       };
       const saved = await saveTabPanelState(tabId, next);
+      if (
+        saved.ok &&
+        message.view === "translated" &&
+        next.originalTrack &&
+        !next.translatedTrack &&
+        !isActiveJobRunning(next.activeJob) &&
+        next.translationStatus.state === "idle"
+      ) {
+        const started = await startTranslationForTab(tabId, {
+          allowTranslationDownload: false,
+          focusRunnerForConsent: true,
+          preserveView: true,
+        });
+        return started.error === "translationRouteSameLanguage"
+          ? { ok: true, panelState: started.panelState }
+          : started;
+      }
       return { ok: saved.ok, panelState: saved.state };
     }
 
@@ -4282,6 +4644,7 @@ async function handlePanelMessage(
             view: "original",
             viewChosen: false,
             activeJob: null,
+            exportIntent: null,
             translationStatus: { state: "idle" },
             generationStatus: { state: "idle" },
           }
@@ -4295,113 +4658,15 @@ async function handlePanelMessage(
     }
 
     if (message.type === "PANEL_SET_LANGUAGES") {
-      const nextSource = message.sourceLanguage
-        ? (normalizeTranslationLanguageTag(message.sourceLanguage) ?? "")
-        : "";
-      const effectiveOriginal =
-        existing.editedOriginalTrack ??
-        existing.originalTrack ??
-        existing.recognizedOriginalTrack;
-      const effectiveSource = resolveSourceLanguage({
-        explicitSourceLanguage: nextSource,
-        trackLanguage: effectiveOriginal?.language,
-        detectedSourceLanguage: existing.detectedSourceLanguage,
+      return applyLanguageChangeForTab(tabId, existing, {
+        sourceLanguage: message.sourceLanguage,
+        targetLanguage: message.targetLanguage,
+        ...(message.targetManual !== undefined
+          ? { targetManual: message.targetManual }
+          : {}),
+        allowTranslationDownload: false,
+        focusRunnerForConsent: true,
       });
-
-      const sourceChanged = nextSource !== existing.sourceLanguage;
-      const targetExplicitlyChanged =
-        message.targetManual !== false &&
-        normalizeTranslationLanguageTag(message.targetLanguage) !==
-          normalizeTranslationLanguageTag(existing.targetLanguage);
-      const prefs = await getTranslationPreferences();
-
-      let nextTarget: string;
-      let nextTargetManual = Boolean(existing.targetLanguageManual);
-      if (targetExplicitlyChanged) {
-        nextTarget =
-          normalizeTranslationLanguageTag(message.targetLanguage) ??
-          existing.targetLanguage;
-        nextTargetManual = true;
-        await saveSourceTargetPreference(effectiveSource, nextTarget);
-      } else if (sourceChanged && !nextTargetManual) {
-        nextTarget = resolveDefaultTargetLanguage({
-          fixedTargetLanguage: prefs.fixedTarget,
-          resolvedSourceLanguage: effectiveSource,
-          preferencesBySource: prefs.bySource,
-          globalPreferredTarget: prefs.globalTarget,
-        });
-      } else {
-        nextTarget =
-          normalizeTranslationLanguageTag(message.targetLanguage) ??
-          existing.targetLanguage;
-        if (message.targetManual === true) {
-          nextTargetManual = true;
-          await saveSourceTargetPreference(effectiveSource, nextTarget);
-        }
-      }
-
-      if (existing.activeJob?.kind === "translate") {
-        await cancelRunnerJob(tabId, existing.activeJob.jobId);
-      }
-
-      let cached = findCachedTabTranslation(
-        existing,
-        existing.selectedSourceId,
-        effectiveOriginal,
-        nextTarget,
-        effectiveSource,
-      );
-      if (
-        !cached &&
-        existing.selectedSourceKind === "generated" &&
-        existing.selectedSourceId &&
-        effectiveOriginal
-      ) {
-        const generated = await getTabGeneratedTranscripts(tabId);
-        const record = generated.find(
-          (r) => r.id === existing.selectedSourceId,
-        );
-        if (record) {
-          cached = findMatchingCachedTranslation(
-            record,
-            effectiveOriginal,
-            nextTarget,
-            effectiveSource,
-          );
-        }
-      }
-
-      const next: TabPanelState = {
-        ...existing,
-        sourceLanguage: nextSource,
-        targetLanguage: nextTarget,
-        targetLanguageManual: nextTargetManual,
-        translatedTrack: cached ? cached.translatedTrack : null,
-        translationRouteKind: cached ? cached.routeKind : null,
-        translationFailedIds: cached ? [...cached.failedIds] : [],
-        view:
-          cached && !existing.viewChosen
-            ? ("translated" as const)
-            : existing.view,
-        activeJob:
-          existing.activeJob?.kind === "translate" ? null : existing.activeJob,
-        cachedTranslations: rememberPartialTranslation(existing),
-        translationStatus: cached ? { state: "ready" } : { state: "idle" },
-      };
-      const res = await persistAndPushPanelState(tabId, next);
-      if (
-        res.ok &&
-        translatesAfterLanguageChange(existing, next, cached?.status)
-      ) {
-        const started = await startTranslationForTab(tabId, {
-          allowTranslationDownload: false,
-          focusRunnerForConsent: true,
-        });
-        return started.error === "translationRouteSameLanguage"
-          ? { ok: true, panelState: started.panelState }
-          : started;
-      }
-      return { ok: res.ok, panelState: res.panelState };
     }
 
     if (message.type === "PANEL_CONFIRM_SPEECH_MODEL") {
@@ -4543,6 +4808,7 @@ async function handle(
           existing.activeJob?.sourceId === message.sourceId
             ? existing.activeJob
             : null,
+        ...(sourceSwitched ? { exportIntent: null } : {}),
         translationStatus: cached ? { state: "ready" } : { state: "idle" },
       };
       const res = await persistAndPushPanelState(message.tabId, next);
@@ -4578,6 +4844,7 @@ async function handle(
         viewChosen: false,
         activeJob:
           existing.activeJob?.kind === "translate" ? null : existing.activeJob,
+        exportIntent: null,
         translationStatus: { state: "idle" },
       };
       const res = await persistAndPushPanelState(message.tabId, next);
@@ -4620,6 +4887,7 @@ async function handle(
         view: cached ? existing.view : "original",
         activeJob:
           existing.activeJob?.kind === "translate" ? null : existing.activeJob,
+        exportIntent: null,
         translationStatus: cached ? { state: "ready" } : { state: "idle" },
       };
       if (existing.selectedSourceKind === "generated") {
@@ -4647,110 +4915,15 @@ async function handle(
       const origin = webOrigin(tab?.url);
       if (!origin) return { ok: false, error: "invalidTab" };
       const existing = await getOrCreatePanelState(message.tabId, origin);
-
-      const nextSource = message.sourceLanguage
-        ? (normalizeTranslationLanguageTag(message.sourceLanguage) ?? "")
-        : "";
-      const activeTrack =
-        existing.editedOriginalTrack ??
-        existing.originalTrack ??
-        existing.recognizedOriginalTrack;
-      const effectiveSrc = resolveSourceLanguage({
-        explicitSourceLanguage: nextSource,
-        trackLanguage: activeTrack?.language,
-        detectedSourceLanguage: existing.detectedSourceLanguage,
+      return applyLanguageChangeForTab(message.tabId, existing, {
+        sourceLanguage: message.sourceLanguage,
+        targetLanguage: message.targetLanguage,
+        ...(message.targetManual !== undefined
+          ? { targetManual: message.targetManual }
+          : {}),
+        allowTranslationDownload: Boolean(message.allowTranslationDownload),
+        focusRunnerForConsent: false,
       });
-
-      const sourceChanged = nextSource !== existing.sourceLanguage;
-      const targetExplicitlyChanged =
-        message.targetManual !== false &&
-        normalizeTranslationLanguageTag(message.targetLanguage) !==
-          normalizeTranslationLanguageTag(existing.targetLanguage);
-      const prefs = await getTranslationPreferences();
-
-      let nextTarget: string;
-      let nextTargetManual = Boolean(existing.targetLanguageManual);
-      if (targetExplicitlyChanged || message.targetManual === true) {
-        nextTarget =
-          normalizeTranslationLanguageTag(message.targetLanguage) ??
-          existing.targetLanguage;
-        nextTargetManual = true;
-        await saveSourceTargetPreference(effectiveSrc, nextTarget);
-      } else if (sourceChanged && !nextTargetManual) {
-        nextTarget = resolveDefaultTargetLanguage({
-          fixedTargetLanguage: prefs.fixedTarget,
-          resolvedSourceLanguage: effectiveSrc,
-          preferencesBySource: prefs.bySource,
-          globalPreferredTarget: prefs.globalTarget,
-        });
-      } else {
-        nextTarget =
-          normalizeTranslationLanguageTag(message.targetLanguage) ??
-          existing.targetLanguage;
-      }
-
-      if (existing.activeJob?.kind === "translate") {
-        await cancelRunnerJob(message.tabId, existing.activeJob.jobId);
-      }
-
-      let cached = findCachedTabTranslation(
-        existing,
-        existing.selectedSourceId,
-        activeTrack,
-        nextTarget,
-        effectiveSrc,
-      );
-      if (
-        !cached &&
-        existing.selectedSourceKind === "generated" &&
-        existing.selectedSourceId &&
-        activeTrack
-      ) {
-        const generated = await getTabGeneratedTranscripts(message.tabId);
-        const record = generated.find(
-          (r) => r.id === existing.selectedSourceId,
-        );
-        if (record) {
-          cached = findMatchingCachedTranslation(
-            record,
-            activeTrack,
-            nextTarget,
-            effectiveSrc,
-          );
-        }
-      }
-
-      const next: TabPanelState = {
-        ...existing,
-        sourceLanguage: nextSource,
-        targetLanguage: nextTarget,
-        targetLanguageManual: nextTargetManual,
-        translatedTrack: cached ? cached.translatedTrack : null,
-        translationRouteKind: cached ? cached.routeKind : null,
-        translationFailedIds: cached ? [...cached.failedIds] : [],
-        view:
-          cached && !existing.viewChosen
-            ? ("translated" as const)
-            : existing.view,
-        activeJob:
-          existing.activeJob?.kind === "translate" ? null : existing.activeJob,
-        cachedTranslations: rememberPartialTranslation(existing),
-        translationStatus: cached ? { state: "ready" } : { state: "idle" },
-      };
-      const res = await persistAndPushPanelState(message.tabId, next);
-      if (
-        res.ok &&
-        translatesAfterLanguageChange(existing, next, cached?.status)
-      ) {
-        const started = await startTranslationForTab(message.tabId, {
-          allowTranslationDownload: false,
-          focusRunnerForConsent: false,
-        });
-        return started.error === "translationRouteSameLanguage"
-          ? { ok: true, panelState: started.panelState }
-          : started;
-      }
-      return { ok: res.ok, panelState: res.panelState };
     });
   }
 
@@ -4766,6 +4939,23 @@ async function handle(
         view: message.view,
         viewChosen: true,
       });
+      if (
+        res.ok &&
+        message.view === "translated" &&
+        existing.originalTrack &&
+        !existing.translatedTrack &&
+        !isActiveJobRunning(existing.activeJob) &&
+        existing.translationStatus.state === "idle"
+      ) {
+        const started = await startTranslationForTab(message.tabId, {
+          allowTranslationDownload: false,
+          focusRunnerForConsent: false,
+          preserveView: true,
+        });
+        return started.error === "translationRouteSameLanguage"
+          ? { ok: true, panelState: started.panelState }
+          : started;
+      }
       return { ok: res.ok, panelState: res.panelState };
     });
   }
@@ -4803,6 +4993,7 @@ async function handle(
             view: "original",
             viewChosen: false,
             activeJob: null,
+            exportIntent: null,
             translationStatus: { state: "idle" },
             generationStatus: { state: "idle" },
           }
@@ -5048,6 +5239,235 @@ async function handle(
         allowTranslationDownload: Boolean(message.allowTranslationDownload),
         focusRunnerForConsent: Boolean(message.focusRunnerForConsent),
       });
+    });
+  }
+
+  if (message.type === "REQUEST_TAB_EXPORT") {
+    const authOrigin = await serial(() => authorizedOrigin(message.tabId));
+    if (!authOrigin) return { ok: false, error: "permissionDenied" };
+    if (message.revision !== revisionFor(message.tabId)) {
+      return { ok: false, error: "staleRevision" };
+    }
+
+    const plan = await serial(async () => {
+      if (message.revision !== revisionFor(message.tabId)) {
+        return { kind: "error" as const, error: "staleRevision" };
+      }
+      const existing = await getOrCreatePanelState(message.tabId, authOrigin);
+      const effectiveOriginal =
+        existing.editedOriginalTrack ??
+        existing.originalTrack ??
+        existing.recognizedOriginalTrack;
+      if (!effectiveOriginal) {
+        return { kind: "error" as const, error: "subtitleUnavailable" };
+      }
+      const generatedRecords = await getTabGeneratedTranscripts(message.tabId);
+      const { coverage, isTabListening } = evaluateTabExportCoverage(
+        existing,
+        generatedRecords,
+        message.view,
+      );
+      if (coverage.complete) {
+        return { kind: "immediate" as const, panelState: existing };
+      }
+      if (isTabListening) {
+        return {
+          kind: "partial_only" as const,
+          panelState: existing,
+        };
+      }
+
+      const intent: TabExportIntent = {
+        id: `exp:${message.tabId}:${crypto.randomUUID()}`,
+        tabRevision: message.revision,
+        mediaIdentity: mediaSessionIdentityForState(existing),
+        sourceId: existing.selectedSourceId,
+        sourceTrackRevision: computeTrackContentRevision(effectiveOriginal),
+        sourceLanguage: existing.sourceLanguage,
+        targetLanguage: existing.targetLanguage,
+        view: message.view,
+        format: message.format,
+        status: "preparing",
+        updatedAt: Date.now(),
+      };
+      const withIntent: TabPanelState = {
+        ...existing,
+        exportIntent: intent,
+      };
+      const saved = await persistAndPushPanelState(message.tabId, withIntent);
+
+      const origCoverage = evaluateTabExportCoverage(
+        withIntent,
+        generatedRecords,
+        "original",
+      );
+      if (origCoverage.coverage.complete && message.view === "translated") {
+        const trRes = await startTranslationForTab(message.tabId, {
+          allowTranslationDownload: Boolean(message.allowTranslationDownload),
+          focusRunnerForConsent: false,
+          preserveView: true,
+        });
+        if (!trRes.ok) {
+          const cleared = await persistAndPushPanelState(message.tabId, {
+            ...((trRes.panelState as TabPanelState | undefined) ?? withIntent),
+            exportIntent: null,
+          });
+          return {
+            kind: "error" as const,
+            error:
+              typeof trRes.error === "string"
+                ? trRes.error
+                : "translationFailed",
+            panelState: cleared.panelState,
+          };
+        }
+        return {
+          kind: "started" as const,
+          intentId: intent.id,
+          panelState:
+            (trRes.panelState as TabPanelState | undefined) ?? saved.panelState,
+        };
+      }
+
+      const running = withIntent.activeJob;
+      if (
+        running &&
+        isActiveJobRunning(running) &&
+        running.kind !== "translate"
+      ) {
+        if (
+          message.view === "translated" &&
+          (running.kind === "generate" ||
+            running.targetLanguage !== withIntent.targetLanguage)
+        ) {
+          const upgraded = await persistAndPushPanelState(message.tabId, {
+            ...withIntent,
+            activeJob: {
+              ...running,
+              kind: "generate-and-translate",
+              targetLanguage: withIntent.targetLanguage,
+            },
+            translationStatus: {
+              state: "translating",
+              progress: { stage: "preparing", percent: null },
+            },
+          });
+          await chrome.runtime
+            .sendMessage({
+              type: "RUNNER_SET_TRANSLATION",
+              tabId: message.tabId,
+              jobId: running.jobId,
+              targetLanguage: withIntent.targetLanguage,
+              allowTranslationDownload: Boolean(
+                message.allowTranslationDownload,
+              ),
+            })
+            .catch(() => undefined);
+          return {
+            kind: "started" as const,
+            intentId: intent.id,
+            panelState: upgraded.panelState,
+          };
+        }
+        return {
+          kind: "started" as const,
+          intentId: intent.id,
+          panelState: saved.panelState,
+        };
+      }
+
+      return {
+        kind: "needs_generation" as const,
+        intentId: intent.id,
+        panelState: saved.panelState,
+      };
+    });
+
+    if (plan.kind === "immediate") {
+      return { ok: true, immediate: true, panelState: plan.panelState };
+    }
+    if (plan.kind === "partial_only") {
+      return {
+        ok: false,
+        partialOnly: true,
+        error: "exportPartial",
+        panelState: plan.panelState,
+      };
+    }
+    if (plan.kind === "error") {
+      return {
+        ok: false,
+        error: plan.error,
+        ...(plan.panelState ? { panelState: plan.panelState } : {}),
+      };
+    }
+    if (plan.kind === "started") {
+      return {
+        ok: true,
+        intentId: plan.intentId,
+        panelState: plan.panelState,
+      };
+    }
+
+    // Resume or start direct-media recognition to fill missing ranges.
+    const genRes = await runPrimaryActionForTab(
+      message.tabId,
+      authOrigin,
+      message.revision,
+      {
+        focusRunnerForConsent: false,
+        preferAudio: true,
+        withTranslation: message.view === "translated",
+        preserveView: true,
+        allowSttModelDownload: Boolean(message.allowSttModelDownload),
+        allowTranslationDownload: Boolean(message.allowTranslationDownload),
+      },
+    );
+    if (!genRes.ok) {
+      await serial(async () => {
+        const cur = await getTabPanelState(message.tabId);
+        if (cur?.exportIntent?.id === plan.intentId) {
+          await persistAndPushPanelState(message.tabId, {
+            ...cur,
+            exportIntent: {
+              ...cur.exportIntent,
+              status: "failed",
+              errorKey: "exportUnfinished",
+              updatedAt: Date.now(),
+            },
+          });
+        }
+      });
+      return {
+        ok: false,
+        error:
+          typeof genRes.error === "string" ? genRes.error : "exportUnfinished",
+        panelState: await getTabPanelState(message.tabId),
+      };
+    }
+    return {
+      ok: true,
+      intentId: plan.intentId,
+      panelState:
+        (genRes.panelState as TabPanelState | undefined) ??
+        (await getTabPanelState(message.tabId)),
+    };
+  }
+
+  if (message.type === "CLEAR_EXPORT_INTENT") {
+    return serial(async () => {
+      const existing = await getTabPanelState(message.tabId);
+      if (!existing?.exportIntent) {
+        return { ok: true, panelState: existing };
+      }
+      if (message.intentId && existing.exportIntent.id !== message.intentId) {
+        return { ok: true, panelState: existing };
+      }
+      const res = await persistAndPushPanelState(message.tabId, {
+        ...existing,
+        exportIntent: null,
+      });
+      return { ok: res.ok, panelState: res.panelState };
     });
   }
 

@@ -1,9 +1,11 @@
 import type {
   CachedTranslationPayload,
   PanelIdentity,
+  SubtitleExportFormat,
   SubtitleTrack,
 } from "../../types/subtitle";
 import {
+  areSameTranslationLanguage,
   DEFAULT_TARGET_LANGUAGE,
   normalizeTranslationLanguageTag,
 } from "../ai/languages";
@@ -166,12 +168,37 @@ export interface TabActiveJob {
   readonly noticeKey?: string | null;
   /** Recognized or silent media time, as the player counts it. */
   readonly processedRanges?: readonly (readonly [number, number])[];
+  /** Timeline offset already added to `processedRanges`. */
+  readonly timelineOffsetMs?: number;
   readonly totalDurationMs?: number;
+  readonly failedUnits?: number;
   readonly errorCode?: string;
   readonly errorKey?: string;
   readonly failedStage?: FailureStage;
   readonly pendingModelSizeBytes?: number;
   readonly pendingRouteKind?: "direct" | "pivot-en";
+  readonly updatedAt: number;
+}
+
+export type TabExportIntentStatus = "preparing" | "ready" | "failed";
+
+/**
+ * Tab-scoped, session-persisted complete export intent bound to tab revision,
+ * media/player identity, source track revision, language, view, and format.
+ */
+export interface TabExportIntent {
+  readonly id: string;
+  readonly tabRevision: number;
+  readonly mediaIdentity: string;
+  readonly sourceId: string | null;
+  readonly sourceTrackRevision: string;
+  readonly sourceLanguage: string;
+  readonly targetLanguage: string;
+  readonly view: SubtitleViewMode;
+  readonly format: SubtitleExportFormat;
+  readonly status: TabExportIntentStatus;
+  readonly readyFilename?: string;
+  readonly errorKey?: string;
   readonly updatedAt: number;
 }
 
@@ -228,6 +255,7 @@ export interface TabPanelState {
   /** Monotonic counter incremented on explicit user close to block stale async reopens. */
   readonly panelClosedEpoch: number;
   readonly activeJob: TabActiveJob | null;
+  readonly exportIntent?: TabExportIntent | null;
   readonly translationStatus: PanelTranslationStatus;
   readonly generationStatus: PanelGenerationStatus;
   readonly updatedAt: number;
@@ -289,6 +317,7 @@ export function createEmptyTabPanelState(
     panelOpen: false,
     panelClosedEpoch: 0,
     activeJob: null,
+    exportIntent: null,
     translationStatus: { state: "idle" },
     generationStatus: { state: "idle" },
     updatedAt: Date.now(),
@@ -398,6 +427,8 @@ export function createGenerationStartingState(
     withTranslation: boolean;
     /** The shown subtitles are unfinished and this job goes on with them. */
     resumes?: boolean;
+    /** Keep the user's current view unchanged (e.g. export or language change). */
+    preserveView?: boolean;
   },
 ): TabPanelState {
   const keepsTranslation =
@@ -423,11 +454,13 @@ export function createGenerationStartingState(
       : {
           translatedTrack: null,
           translationRouteKind: null,
-          view: params.withTranslation
-            ? ("translated" as const)
-            : ("original" as const),
+          view: params.preserveView
+            ? existing.view
+            : params.withTranslation
+              ? ("translated" as const)
+              : ("original" as const),
         }),
-    viewChosen: false,
+    ...(params.preserveView ? {} : { viewChosen: false }),
     translationFailedIds: [],
     sourceLanguage: params.sourceLanguage,
     targetLanguage: params.targetLanguage,
@@ -751,6 +784,12 @@ export function computeTabPanelStateSignature(state: TabPanelState): string {
         updatedAt: 0,
       }
     : null;
+  const exportIntentSig = state.exportIntent
+    ? {
+        ...state.exportIntent,
+        updatedAt: 0,
+      }
+    : null;
 
   return JSON.stringify({
     tabId: state.tabId,
@@ -786,6 +825,7 @@ export function computeTabPanelStateSignature(state: TabPanelState): string {
     panelOpen: state.panelOpen,
     panelClosedEpoch: state.panelClosedEpoch,
     activeJob: activeJobSig,
+    exportIntent: exportIntentSig,
     translationStatus: state.translationStatus,
     generationStatus: state.generationStatus,
   });
@@ -822,6 +862,117 @@ export function mediaSessionIdentityForState(
     ? `media:${selectedPlayer.frameId ?? 0}:${selectedPlayer.srcKind ?? "unknown"}:${selectedPlayer.srcHash}`
     : (state.selectedPlayerId ?? "");
   return `${state.pageOrigin ?? ""}:${state.documentId ?? ""}:${playerIdentity}`;
+}
+
+/**
+ * Verifies that a persisted tab export intent still matches the tab's current
+ * revision, media/player identity, source track revision, and requested
+ * language so stale or wrong-video/wrong-language downloads can never happen.
+ */
+export function isExportIntentValidForState(
+  intent: TabExportIntent | null | undefined,
+  state: TabPanelState,
+): boolean {
+  if (!intent) return false;
+  if (intent.tabRevision !== state.revision) return false;
+  if (intent.mediaIdentity !== mediaSessionIdentityForState(state)) {
+    return false;
+  }
+  if (intent.sourceLanguage !== state.sourceLanguage) return false;
+  if (
+    intent.view === "translated" &&
+    !areSameTranslationLanguage(intent.targetLanguage, state.targetLanguage)
+  ) {
+    return false;
+  }
+  if (intent.status === "ready") {
+    const effectiveOriginal =
+      state.editedOriginalTrack ??
+      state.originalTrack ??
+      state.recognizedOriginalTrack;
+    if (!effectiveOriginal) return false;
+    if (intent.sourceId !== state.selectedSourceId) return false;
+    if (
+      intent.sourceTrackRevision !==
+      computeTrackContentRevision(effectiveOriginal)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Whether changing `sourceLanguage` on a generated transcript genuinely
+ * requires re-recognizing the audio rather than reusing the existing cues.
+ */
+export function requiresSpeechRerecognition(
+  existing: TabPanelState,
+  nextSource: string,
+): boolean {
+  if (nextSource === existing.sourceLanguage) return false;
+  const hasGenerated =
+    existing.selectedSourceKind === "generated" ||
+    (isActiveJobRunning(existing.activeJob) &&
+      existing.activeJob?.kind !== "translate");
+  if (!hasGenerated) return false;
+  const recognized = existing.recognizedOriginalTrack ?? existing.originalTrack;
+  const actualOut = recognized?.generated?.outputLanguage
+    ? normalizeTranslationLanguageTag(recognized.generated.outputLanguage)
+    : recognized?.language
+      ? normalizeTranslationLanguageTag(recognized.language)
+      : existing.detectedSourceLanguage
+        ? normalizeTranslationLanguageTag(existing.detectedSourceLanguage)
+        : null;
+  if (!nextSource) {
+    return recognized?.generated?.languageMode === "manual";
+  }
+  if (!actualOut) return true;
+  return !areSameTranslationLanguage(nextSource, actualOut);
+}
+
+/**
+ * Whether a committed language change should automatically start or update
+ * translation without requiring a manual Translate button.
+ */
+export function shouldAutoTranslateAfterLanguageChange(
+  before: TabPanelState,
+  after: TabPanelState,
+  cachedStatus: CachedTranslationPayload["status"] | undefined,
+): boolean {
+  const targetChanged = after.targetLanguage !== before.targetLanguage;
+  const sourceChanged = after.sourceLanguage !== before.sourceLanguage;
+  const { activeJob } = before;
+  if (isActiveJobRunning(activeJob) && activeJob?.kind !== "translate") {
+    return targetChanged && activeJob?.kind === "generate-and-translate";
+  }
+  return (
+    after.originalTrack !== null &&
+    cachedStatus !== "complete" &&
+    (targetChanged || sourceChanged)
+  );
+}
+
+/**
+ * Explicit overlay closure stops viewing-only jobs (and always stops
+ * selected-tab listening), while preserving a separately requested complete
+ * export intent for direct/readable media.
+ */
+export function shouldStopJobOnOverlayClose(state: TabPanelState): boolean {
+  const job = state.activeJob;
+  if (
+    !isActiveJobRunning(job) &&
+    job?.status !== "needs_stt_consent" &&
+    job?.status !== "needs_translation_consent"
+  ) {
+    return false;
+  }
+  const listening = Boolean(job?.sourceId.startsWith("tab-audio:"));
+  if (listening) return true;
+  const keepsExport =
+    state.exportIntent?.status === "preparing" &&
+    isExportIntentValidForState(state.exportIntent, state);
+  return !keepsExport;
 }
 
 export function findCachedTabTranslation(

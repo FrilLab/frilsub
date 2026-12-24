@@ -34,5 +34,6 @@ Through v2.0, audio work is authorized resource discovery/extraction and file/bu
 - #67 is focused subtitle cue editing; #69 is included in final #75; preserve original bytes/timing and do not turn them into a general assistant.
 - #78 holds post-v2.0 live audio other than the approved tab listening, microphone, meetings and voice candidates. They cannot block v2.0 and require a separate maintainer decision after #75.
 - #66 summarization is not planned before post-v3.0 and is not a v2.0 feature, dependency, model download or QA requirement.
+- Post-v2.0 mixed-language speech recognition with optional candidate source languages and per-segment detection is documented as a deferred proposal in [MULTILINGUAL_PROPOSAL.md](MULTILINGUAL_PROPOSAL.md).
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for data flow, capabilities and permission boundaries, and [RELEASE.md](RELEASE.md) for automated checks and final RC verification.

@@ -270,7 +270,7 @@
     "message": "Unfinished subtitles."
   },
   "resumeRemaining": {
-    "message": "Resume remaining"
+    "message": "Resume subtitles"
   },
   "languageSettings": {
     "message": "Language settings"
@@ -285,7 +285,7 @@
     "message": "Translating…"
   },
   "translationEmptyHint": {
-    "message": "Click Translate to translate subtitles locally."
+    "message": "Choose a target language to translate subtitles locally."
   },
   "translationConsentPrompt": {
     "message": "Download the local translation model on this device to translate?"
@@ -327,7 +327,7 @@
     "message": "Close subtitle panel"
   },
   "panelNotTranslatedYet": {
-    "message": "Not translated yet. Click Translate."
+    "message": "Not translated yet. Choose a target language."
   },
   "panelUntimedHint": {
     "message": "Timestamps are unavailable for synchronized playback."
@@ -366,7 +366,10 @@
     "message": "Retry"
   },
   "listeningToTab": {
-    "message": "Listening"
+    "message": "Listening to tab"
+  },
+  "stopListening": {
+    "message": "Stop"
   },
   "listenMuted": {
     "message": "The video is muted. Turn its sound on to get subtitles."
@@ -459,13 +462,22 @@
     "message": "Translating"
   },
   "exportPartial": {
-    "message": "Only finished parts are exported."
+    "message": "Only played or finished parts are available."
   },
-  "exportFinishFirst": {
-    "message": "Finish the rest first"
+  "exportCompletesAutomatically": {
+    "message": "Missing parts will be completed before saving."
+  },
+  "exportPartialOption": {
+    "message": "Partial only"
   },
   "exportWaiting": {
-    "message": "$1 is exported when finished. Keep this window open."
+    "message": "Preparing complete $1…"
+  },
+  "exportReady": {
+    "message": "Complete $1 ready"
+  },
+  "exportSave": {
+    "message": "Save"
   },
   "exportWaitingCancel": {
     "message": "Do not export"
@@ -508,6 +520,15 @@
   },
   "settingsBack": {
     "message": "Back"
+  },
+  "settingsGroupLanguage": {
+    "message": "Language"
+  },
+  "settingsGroupModels": {
+    "message": "Local models"
+  },
+  "settingsGroupGeneral": {
+    "message": "General"
   },
   "settingsDefaultTarget": {
     "message": "Default target language"
@@ -559,6 +580,9 @@
   },
   "settingsPrivacy": {
     "message": "Privacy"
+  },
+  "settingsPrivacyLocalOnly": {
+    "message": "Local only"
   },
   "settingsPrivacySummary": {
     "message": "Audio and subtitles stay on this device. No account, no telemetry, no remote AI APIs. Raw audio is never saved, and tab data clears on navigation, OFF, or tab close."

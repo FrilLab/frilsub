@@ -1,12 +1,19 @@
-import { Captions, CircleHelp, Globe } from "lucide-react";
-import { type ReactNode, useCallback, useId, useRef, useState } from "react";
+import { Captions, CircleHelp, Languages } from "lucide-react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { LanguageFields, type LanguageFieldsProps } from "./language-fields";
 import { Button } from "./ui/button";
 import { useDismiss } from "./use-dismiss";
 
 const message = (key: string) => chrome.i18n.getMessage(key);
 
-/** The one button that gets subtitles on the video, and what it may do. */
+/** Lightweight start button that gets subtitles on the video, and what it may do. */
 export function StartAction({
   action,
   notices,
@@ -18,9 +25,9 @@ export function StartAction({
   children,
 }: {
   action: string;
-  /** What the click may do. Stays visible, because the click allows it. */
+  /** Concise required disclosures that stay visible next to the click. */
   notices: readonly string[];
-  /** Details behind the "?" button. */
+  /** Optional explanatory details behind the "?" button. */
   help?: string | undefined;
   disabled: boolean;
   onAction: () => void;
@@ -28,7 +35,7 @@ export function StartAction({
   secondary?:
     | { readonly action: string; readonly onAction: () => void }
     | undefined;
-  /** Left out while the subtitle toolbar shows the same control. */
+  /** Omitted whenever the subtitle toolbar owns the sole language control. */
   languages?: LanguageFieldsProps | undefined;
   children?: ReactNode;
 }) {
@@ -41,11 +48,20 @@ export function StartAction({
   const toggle = (menu: "help" | "language") =>
     setOpen((prev) => (prev === menu ? null : menu));
 
+  // Close obsolete language popover when toolbar takes over language control.
+  useEffect(() => {
+    if (!languages && open === "language") {
+      setOpen(null);
+    }
+  }, [languages, open]);
+
   return (
     <div className="contextual-stack" ref={rowRef}>
-      <div className="flex items-center gap-1">
+      <div className="start-action-row">
         <Button
-          className="flex-1 gap-2"
+          variant="outline"
+          size="sm"
+          className="start-action-btn"
           disabled={disabled}
           aria-describedby={notices.length > 0 ? noticeId : undefined}
           onClick={() => {
@@ -53,8 +69,8 @@ export function StartAction({
             onAction();
           }}
         >
-          <Captions size={16} aria-hidden="true" />
-          {action}
+          <Captions size={15} aria-hidden="true" />
+          <span>{action}</span>
         </Button>
         {languages && (
           <Button
@@ -67,7 +83,7 @@ export function StartAction({
             title={message("languageSettings")}
             onClick={() => toggle("language")}
           >
-            <Globe size={14} aria-hidden="true" />
+            <Languages size={14} aria-hidden="true" />
           </Button>
         )}
         {help && (
@@ -97,11 +113,11 @@ export function StartAction({
           role="dialog"
           aria-label={message("languageSettings")}
         >
-          <LanguageFields {...languages} />
+          <LanguageFields {...languages} onCommit={close} />
         </div>
       )}
       {notices.length > 0 && (
-        <div id={noticeId} className="text-xs text-muted">
+        <div id={noticeId} className="start-notices">
           {notices.map((notice) => (
             <p key={notice} className="m-0">
               {notice}
@@ -114,7 +130,7 @@ export function StartAction({
         <Button
           variant="ghost"
           size="sm"
-          className="h-7 self-start px-2 text-xs"
+          className="h-7 self-start px-2 text-xs text-muted"
           disabled={disabled}
           onClick={() => {
             close();

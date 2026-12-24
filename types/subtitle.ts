@@ -216,6 +216,7 @@ export type ExtensionMessage =
       sourceLanguage: string;
       targetLanguage: string;
       targetManual?: boolean;
+      allowTranslationDownload?: boolean;
     }
   | {
       type: "SET_TAB_VIEW";
@@ -287,6 +288,21 @@ export type ExtensionMessage =
       revision: number;
       allowTranslationDownload?: boolean;
       focusRunnerForConsent?: boolean;
+    }
+  | {
+      type: "REQUEST_TAB_EXPORT";
+      tabId: number;
+      revision: number;
+      format: SubtitleExportFormat;
+      view: "original" | "translated";
+      allowSttModelDownload?: boolean;
+      allowTranslationDownload?: boolean;
+    }
+  | {
+      type: "CLEAR_EXPORT_INTENT";
+      tabId: number;
+      revision?: number;
+      intentId?: string;
     }
   | {
       type: "CANCEL_TAB_JOB";

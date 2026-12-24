@@ -59,7 +59,9 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
         message.sourceLanguage.length <= 32 &&
         typeof message.targetLanguage === "string" &&
         message.targetLanguage.length > 0 &&
-        message.targetLanguage.length <= 32
+        message.targetLanguage.length <= 32 &&
+        isOptionalBoolean(message.targetManual) &&
+        isOptionalBoolean(message.allowTranslationDownload)
       );
     case "SET_TAB_VIEW":
       return (
@@ -107,6 +109,21 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
       );
     case "START_TAB_TRANSLATION":
       return validRevision(message.revision);
+    case "REQUEST_TAB_EXPORT":
+      return (
+        validRevision(message.revision) &&
+        (message.format === "txt" ||
+          message.format === "srt" ||
+          message.format === "vtt") &&
+        (message.view === "original" || message.view === "translated") &&
+        isOptionalBoolean(message.allowSttModelDownload) &&
+        isOptionalBoolean(message.allowTranslationDownload)
+      );
+    case "CLEAR_EXPORT_INTENT":
+      return (
+        (message.revision === undefined || validRevision(message.revision)) &&
+        (message.intentId === undefined || validId(message.intentId))
+      );
     case "CONFIRM_STT_CONSENT":
       return validId(message.jobId);
     case "CANCEL_TAB_JOB":

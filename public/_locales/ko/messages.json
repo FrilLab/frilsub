@@ -270,7 +270,7 @@
     "message": "일부만 생성된 자막입니다."
   },
   "resumeRemaining": {
-    "message": "남은 구간 이어하기"
+    "message": "자막 이어서 생성"
   },
   "languageSettings": {
     "message": "언어 설정"
@@ -285,7 +285,7 @@
     "message": "번역 중…"
   },
   "translationEmptyHint": {
-    "message": "번역 아이콘을 눌러 로컬에서 자막을 번역하세요."
+    "message": "대상 언어를 선택하면 로컬에서 자동으로 번역됩니다."
   },
   "translationConsentPrompt": {
     "message": "번역을 위해 이 기기에 로컬 번역 모델을 다운로드할까요?"
@@ -327,7 +327,7 @@
     "message": "자막 패널 닫기"
   },
   "panelNotTranslatedYet": {
-    "message": "아직 번역되지 않았습니다. 번역을 눌러 시작하세요."
+    "message": "아직 번역되지 않았습니다. 대상 언어를 선택하세요."
   },
   "panelUntimedHint": {
     "message": "동기화 재생에 필요한 타임스탬프가 없습니다."
@@ -366,7 +366,10 @@
     "message": "다시 시도"
   },
   "listeningToTab": {
-    "message": "듣는 중"
+    "message": "탭 소리 듣는 중"
+  },
+  "stopListening": {
+    "message": "중지"
   },
   "listenMuted": {
     "message": "동영상이 음소거되어 있습니다. 소리를 켜야 자막이 만들어집니다."
@@ -459,13 +462,22 @@
     "message": "번역 중"
   },
   "exportPartial": {
-    "message": "완성된 부분만 내보냅니다."
+    "message": "재생되거나 완성된 부분만 내보낼 수 있습니다."
   },
-  "exportFinishFirst": {
-    "message": "나머지를 먼저 완성"
+  "exportCompletesAutomatically": {
+    "message": "빠진 구간을 완성한 뒤 저장합니다."
+  },
+  "exportPartialOption": {
+    "message": "부분만"
   },
   "exportWaiting": {
-    "message": "완성되면 $1 파일로 내보냅니다. 이 창을 닫지 마세요."
+    "message": "전체 $1 준비 중…"
+  },
+  "exportReady": {
+    "message": "전체 $1 준비됨"
+  },
+  "exportSave": {
+    "message": "저장"
   },
   "exportWaitingCancel": {
     "message": "내보내기 취소"
@@ -508,6 +520,15 @@
   },
   "settingsBack": {
     "message": "뒤로"
+  },
+  "settingsGroupLanguage": {
+    "message": "언어"
+  },
+  "settingsGroupModels": {
+    "message": "로컬 모델"
+  },
+  "settingsGroupGeneral": {
+    "message": "일반"
   },
   "settingsDefaultTarget": {
     "message": "기본 번역 언어"
@@ -559,6 +580,9 @@
   },
   "settingsPrivacy": {
     "message": "개인정보 보호"
+  },
+  "settingsPrivacyLocalOnly": {
+    "message": "로컬 전용"
   },
   "settingsPrivacySummary": {
     "message": "오디오와 자막은 이 기기에만 남습니다. 계정, 텔레메트리, 외부 AI API를 사용하지 않습니다. 원본 오디오는 저장되지 않으며 탭 데이터는 이동·OFF·닫기 시 삭제됩니다."

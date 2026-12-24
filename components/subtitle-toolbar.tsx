@@ -1,13 +1,5 @@
-import {
-  Clock,
-  Copy,
-  Download,
-  Globe,
-  Languages,
-  RotateCcw,
-  X,
-} from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { Clock, Copy, Download, Languages, RotateCcw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { SubtitleViewMode } from "../lib/video/panel-state";
 import {
   filterMeaningfulVideoPlayers,
@@ -31,13 +23,12 @@ export function SubtitleToolbar({
   onChangeSourceLanguage,
   onChangeTargetLanguage,
   translating,
-  canTranslate,
-  onTranslate,
-  onCancelTranslate,
+  showLanguageControl = true,
   canCopy,
   onCopy,
   canExport,
   canExportTimed,
+  canExportPartial = false,
   onExport,
   exportNote,
   canFinishExport = false,
@@ -59,17 +50,19 @@ export function SubtitleToolbar({
   onChangeSourceLanguage: (lang: string) => void;
   onChangeTargetLanguage: (lang: string) => void;
   translating: boolean;
-  canTranslate: boolean;
-  onTranslate: () => void;
-  onCancelTranslate: () => void;
+  /** False while StartAction owns the sole language trigger in the popup. */
+  showLanguageControl?: boolean;
   canCopy: boolean;
   onCopy: () => void;
   canExport: boolean;
   canExportTimed: boolean;
-  onExport: (format: SubtitleExportFormat, finishFirst: boolean) => void;
-  /** Set while the export would leave something out. */
+  /** True when at least some cues are already ready for an explicit partial export. */
+  canExportPartial?: boolean;
+  /** `partialOnly === false` requests complete export (default); `true` exports ready cues only. */
+  onExport: (format: SubtitleExportFormat, partialOnly: boolean) => void;
+  /** Set while the export is incomplete (explains complete-by-default or partial tab coverage). */
   exportNote?: string;
-  /** The missing parts can be made first. */
+  /** The missing parts can be completed automatically before saving. */
   canFinishExport?: boolean;
   hasTimedCues: boolean;
   editorMode: "text" | "cues";
@@ -81,13 +74,30 @@ export function SubtitleToolbar({
   onSelectPlayer: (playerId: string) => void;
 }) {
   const [openMenu, setOpenMenu] = useState<"language" | "export" | null>(null);
-  const [finishFirst, setFinishFirst] = useState(false);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
 
   const closeMenu = useCallback(() => setOpenMenu(null), []);
   useDismiss(toolbarRef, openMenu !== null, closeMenu);
 
+  // Close obsolete popovers during UI transitions.
+  useEffect(() => {
+    if (!showLanguageControl && openMenu === "language") {
+      setOpenMenu(null);
+    }
+  }, [openMenu, showLanguageControl]);
+
+  useEffect(() => {
+    if (!canExport && openMenu === "export") {
+      setOpenMenu(null);
+    }
+  }, [canExport, openMenu]);
+
   const meaningfulPlayers = filterMeaningfulVideoPlayers(players);
+  const formats: readonly SubtitleExportFormat[] = ["txt", "srt", "vtt"];
+  const partialOnlyDefault = Boolean(exportNote) && !canFinishExport;
+  const offerSecondaryPartial =
+    Boolean(exportNote) && canFinishExport && canExportPartial;
+
   return (
     <div className="subtitle-toolbar-wrap" ref={toolbarRef}>
       <div className="subtitle-toolbar">
@@ -145,38 +155,22 @@ export function SubtitleToolbar({
             </Button>
           )}
 
-          <Button
-            variant="ghost"
-            size="icon"
-            className={`toolbar-icon-btn ${openMenu === "language" ? "active" : ""}`}
-            aria-label={message("languageSettings")}
-            aria-expanded={openMenu === "language"}
-            aria-haspopup="dialog"
-            title={message("languageSettings")}
-            onClick={() =>
-              setOpenMenu((prev) => (prev === "language" ? null : "language"))
-            }
-          >
-            <Globe size={14} aria-hidden="true" />
-          </Button>
-
-          <Button
-            variant="ghost"
-            size="icon"
-            className={`toolbar-icon-btn ${translating ? "active" : ""}`}
-            aria-label={message(
-              translating ? "cancelAi" : "translateSubtitles",
-            )}
-            title={message(translating ? "cancelAi" : "translateSubtitles")}
-            disabled={!translating && !canTranslate}
-            onClick={() => (translating ? onCancelTranslate() : onTranslate())}
-          >
-            {translating ? (
-              <X size={14} aria-hidden="true" />
-            ) : (
+          {showLanguageControl && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className={`toolbar-icon-btn ${openMenu === "language" ? "active" : ""}`}
+              aria-label={message("languageSettings")}
+              aria-expanded={openMenu === "language"}
+              aria-haspopup="dialog"
+              title={message("languageSettings")}
+              onClick={() =>
+                setOpenMenu((prev) => (prev === "language" ? null : "language"))
+              }
+            >
               <Languages size={14} aria-hidden="true" />
-            )}
-          </Button>
+            </Button>
+          )}
 
           <Button
             variant="ghost"
@@ -208,7 +202,7 @@ export function SubtitleToolbar({
         </div>
       </div>
 
-      {openMenu === "language" && (
+      {openMenu === "language" && showLanguageControl && (
         <div
           className="toolbar-popover"
           role="dialog"
@@ -220,13 +214,17 @@ export function SubtitleToolbar({
             targetLanguage={targetLanguage}
             onChangeSourceLanguage={onChangeSourceLanguage}
             onChangeTargetLanguage={onChangeTargetLanguage}
+            onCommit={closeMenu}
           />
           {meaningfulPlayers.length > 1 && (
             <label className="popover-field">
               <span>{message("videoPlayer")}</span>
               <select
                 value={selectedPlayerId ?? ""}
-                onChange={(event) => onSelectPlayer(event.target.value)}
+                onChange={(event) => {
+                  onSelectPlayer(event.target.value);
+                  closeMenu();
+                }}
               >
                 {meaningfulPlayers.map((player, index) => (
                   <option key={player.id} value={player.id}>
@@ -246,42 +244,58 @@ export function SubtitleToolbar({
           aria-label={message("exportSubtitles")}
         >
           {exportNote && <p className="export-note">{exportNote}</p>}
-          {exportNote && canFinishExport && (
-            <label className="export-note export-finish">
-              <input
-                type="checkbox"
-                checked={finishFirst}
-                onChange={(event) => setFinishFirst(event.target.checked)}
-              />
-              {message("exportFinishFirst")}
-            </label>
-          )}
-          {(["txt", "srt", "vtt"] as const).map((format) => {
-            const disabled =
-              !canExport || (format !== "txt" && !canExportTimed);
-            return (
-              <button
-                key={format}
-                type="button"
-                className="export-menu-item"
-                disabled={disabled}
-                title={
-                  disabled && format !== "txt"
-                    ? message("timingUnavailable")
-                    : undefined
-                }
-                onClick={() => {
-                  setOpenMenu(null);
-                  onExport(
-                    format,
-                    Boolean(exportNote) && canFinishExport && finishFirst,
+          <div className="export-format-row">
+            {formats.map((format) => {
+              const disabled =
+                !canExport || (format !== "txt" && !canExportTimed);
+              return (
+                <button
+                  key={format}
+                  type="button"
+                  className="export-menu-item"
+                  disabled={disabled}
+                  title={
+                    disabled && format !== "txt"
+                      ? message("timingUnavailable")
+                      : undefined
+                  }
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onExport(format, partialOnlyDefault);
+                  }}
+                >
+                  {format.toUpperCase()}
+                </button>
+              );
+            })}
+          </div>
+          {offerSecondaryPartial && (
+            <div className="export-partial-row">
+              <span className="export-partial-label">
+                {message("exportPartialOption")}
+              </span>
+              <div className="export-format-row">
+                {formats.map((format) => {
+                  const disabled =
+                    !canExportPartial || (format !== "txt" && !canExportTimed);
+                  return (
+                    <button
+                      key={`partial-${format}`}
+                      type="button"
+                      className="export-menu-item export-menu-item-secondary"
+                      disabled={disabled}
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onExport(format, true);
+                      }}
+                    >
+                      {format.toUpperCase()}
+                    </button>
                   );
-                }}
-              >
-                {format.toUpperCase()}
-              </button>
-            );
-          })}
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

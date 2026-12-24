@@ -2408,13 +2408,16 @@ export function mountFloatingSubtitlePanel(
     translateBtn.setAttribute("aria-label", primaryLabel);
     translateBtn.disabled = !isBusy && !canTriggerPrimary;
     translateBtn.setAttribute("data-active", String(isBusy));
-    // Translation starts by itself. The button cancels, generates or retries.
-    const nothingToStart =
+    // Translation runs automatically on language change. Keep the button only
+    // while active (stop), when generating without captions, or on failure (retry).
+    const showRetry =
       payload.hasOriginalTrack &&
-      ((payload.hasTranslatedTrack && !payload.translationIncomplete) ||
-        payload.translationStatus.state === "needs_consent" ||
-        payload.sameLanguage);
-    translateBtn.style.display = !isBusy && nothingToStart ? "none" : "";
+      payload.translationStatus.state === "error" &&
+      !payload.sameLanguage;
+    const showGenerate =
+      !payload.hasOriginalTrack && Boolean(payload.canGenerateAudio);
+    translateBtn.style.display =
+      isBusy || showGenerate || showRetry ? "" : "none";
 
     resumeBtn.title = labels.resume;
     resumeBtn.setAttribute("aria-label", labels.resume);
@@ -2475,9 +2478,11 @@ export function mountFloatingSubtitlePanel(
     );
     const shortLanguage = (code: string) =>
       code ? (code.split("-")[0] ?? code).toUpperCase() : labels.autoLanguage;
-    srcShortLabel.textContent = shortLanguage(
-      payload.sourceLanguage || payload.detectedSourceLanguage,
-    );
+    srcShortLabel.textContent = payload.sourceLanguage
+      ? shortLanguage(payload.sourceLanguage)
+      : payload.detectedSourceLanguage
+        ? `${labels.autoLanguage} (${shortLanguage(payload.detectedSourceLanguage)})`
+        : labels.autoLanguage;
     tgtShortLabel.textContent = shortLanguage(payload.targetLanguage);
     srcSelect.title = srcSelect.selectedOptions[0]?.textContent ?? "";
     tgtSelect.title = tgtSelect.selectedOptions[0]?.textContent ?? "";

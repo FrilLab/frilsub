@@ -1,5 +1,12 @@
-import { ArrowLeft, Download, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { CircleHelp, Download, Trash2 } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { inspectAIEnvironment } from "../lib/ai/capability";
 import {
   areSameTranslationLanguage,
@@ -14,6 +21,7 @@ import {
 import { Button } from "./ui/button";
 import { Separator } from "./ui/separator";
 import { Switch } from "./ui/switch";
+import { useDismiss } from "./use-dismiss";
 
 const message = (key: string, substitution?: string) =>
   chrome.i18n.getMessage(key, substitution);
@@ -23,6 +31,8 @@ interface PairAvailabilityRow {
   readonly target: string;
   readonly plan: TranslationRoutePlan;
 }
+
+type HelpTopic = "translation" | "reload" | "privacy";
 
 export function SettingsView({
   preferences,
@@ -58,6 +68,14 @@ export function SettingsView({
   );
   const [pairRows, setPairRows] = useState<readonly PairAvailabilityRow[]>([]);
   const [preparing, setPreparing] = useState<string | null>(null);
+  const [openHelp, setOpenHelp] = useState<HelpTopic | null>(null);
+  const viewRef = useRef<HTMLElement | null>(null);
+  const helpId = useId();
+  const closeHelp = useCallback(() => setOpenHelp(null), []);
+  useDismiss(viewRef, openHelp !== null, closeHelp);
+
+  const toggleHelp = (topic: HelpTopic) =>
+    setOpenHelp((prev) => (prev === topic ? null : topic));
 
   const effectiveTarget =
     preferences.fixedTarget ||
@@ -138,27 +156,37 @@ export function SettingsView({
   };
 
   return (
-    <section className="settings-view" aria-label={message("settingsTitle")}>
+    <section
+      ref={viewRef}
+      className="settings-view"
+      aria-label={message("settingsTitle")}
+    >
       <div className="settings-header">
+        <h2 className="settings-title">{message("settingsTitle")}</h2>
         <Button
           variant="ghost"
           size="sm"
-          className="h-7 gap-1 px-1.5 text-xs"
+          className="h-7 px-2 text-xs text-muted hover:text-foreground"
           onClick={onClose}
         >
-          <ArrowLeft size={14} aria-hidden="true" />
           {message("settingsBack")}
         </Button>
-        <h2 className="settings-title">{message("settingsTitle")}</h2>
       </div>
 
       <Separator />
 
-      {/* Languages */}
+      {/* 1. Language */}
       <div className="settings-group">
-        <label className="popover-field">
-          <span>{message("settingsDefaultTarget")}</span>
+        <h3 className="settings-group-title">
+          {message("settingsGroupLanguage")}
+        </h3>
+
+        <label className="settings-row">
+          <span className="settings-label">
+            {message("settingsDefaultTarget")}
+          </span>
           <select
+            className="settings-select"
             aria-label={message("settingsDefaultTarget")}
             value={preferences.fixedTarget ?? ""}
             onChange={(event) =>
@@ -190,9 +218,10 @@ export function SettingsView({
         </div>
 
         {!preferences.autoDetectSource && (
-          <label className="popover-field">
-            <span>{message("sourceLanguage")}</span>
+          <label className="settings-row">
+            <span className="settings-label">{message("sourceLanguage")}</span>
             <select
+              className="settings-select"
               aria-label={message("sourceLanguage")}
               value={preferences.defaultSourceLanguage}
               onChange={(event) =>
@@ -214,43 +243,61 @@ export function SettingsView({
 
       <Separator />
 
-      {/* Speech model */}
+      {/* 2. Local models */}
       <div className="settings-group">
+        <h3 className="settings-group-title">
+          {message("settingsGroupModels")}
+        </h3>
+
         <div className="settings-row">
-          <span className="settings-section-label">
+          <span className="settings-label">
             {message("settingsSpeechModel")}
           </span>
-          <span className="settings-value">
-            {modelStatusText} · {modelSizeLabel}
-          </span>
+          <div className="settings-row-end">
+            <span
+              className="settings-value"
+              title={
+                storedModelBytes > 0
+                  ? message("modelStored", modelSizeLabel)
+                  : undefined
+              }
+            >
+              {modelStatusText} · {modelSizeLabel}
+            </span>
+            {storedModelBytes > 0 && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="settings-icon-btn"
+                aria-label={message("modelDelete")}
+                title={message("modelDelete")}
+                disabled={isGenerating}
+                onClick={onDeleteModel}
+              >
+                <Trash2 size={14} aria-hidden="true" />
+              </Button>
+            )}
+          </div>
         </div>
-        {storedModelBytes > 0 && (
-          <div className="settings-row">
-            <span className="settings-note">
-              {message("modelStored", modelSizeLabel)}
+
+        <div className="settings-row">
+          <div className="settings-label-with-help">
+            <span className="settings-label">
+              {message("settingsTranslation")}
             </span>
             <Button
               variant="ghost"
-              size="sm"
-              className="h-6 shrink-0 gap-1 px-2 text-xs"
-              disabled={isGenerating}
-              onClick={onDeleteModel}
+              size="icon"
+              className={`settings-icon-btn ${openHelp === "translation" ? "active" : ""}`}
+              aria-label={message("help")}
+              aria-expanded={openHelp === "translation"}
+              aria-controls={openHelp === "translation" ? helpId : undefined}
+              title={message("help")}
+              onClick={() => toggleHelp("translation")}
             >
-              <Trash2 size={12} aria-hidden="true" />
-              {message("modelDelete")}
+              <CircleHelp size={13} aria-hidden="true" />
             </Button>
           </div>
-        )}
-      </div>
-
-      <Separator />
-
-      {/* Chrome built-in translation capability */}
-      <div className="settings-group">
-        <div className="settings-row">
-          <span className="settings-section-label">
-            {message("settingsTranslation")}
-          </span>
           <span className="settings-value">
             {hasTranslatorApi === null
               ? message("loading")
@@ -259,19 +306,28 @@ export function SettingsView({
                 : message("settingsTranslationUnsupported")}
           </span>
         </div>
+
+        {openHelp === "translation" && (
+          <p id={helpId} role="status" className="toolbar-popover help-text">
+            {message("settingsTranslationManaged")}
+          </p>
+        )}
+
         {hasTranslatorApi && pairRows.length > 0 && (
           <ul className="settings-pair-list">
             {pairRows.map(({ source, target, plan }) => (
               <li key={`${source}->${target}`} className="settings-pair-row">
-                <span>
+                <span className="truncate">
                   {formatTranslationLanguageLabel(source)} →{" "}
                   {formatTranslationLanguageLabel(target)}
                 </span>
                 {plan.requiresDownload && preparing === null ? (
                   <Button
                     variant="ghost"
-                    size="sm"
-                    className="h-6 shrink-0 gap-1 px-2 text-xs"
+                    size="icon"
+                    className="settings-icon-btn"
+                    aria-label={`${message("download")}: ${formatTranslationLanguageLabel(source)} → ${formatTranslationLanguageLabel(target)}`}
+                    title={message("download")}
                     onClick={() => {
                       setPreparing(source);
                       void onPreparePair(source, target).then(async () => {
@@ -290,8 +346,7 @@ export function SettingsView({
                       });
                     }}
                   >
-                    <Download size={12} aria-hidden="true" />
-                    {message("download")}
+                    <Download size={14} aria-hidden="true" />
                   </Button>
                 ) : (
                   <span className="settings-value">
@@ -304,17 +359,34 @@ export function SettingsView({
             ))}
           </ul>
         )}
-        <p className="settings-note">{message("settingsTranslationManaged")}</p>
       </div>
 
       <Separator />
 
-      {/* Bounded reload recovery */}
+      {/* 3. General */}
       <div className="settings-group">
+        <h3 className="settings-group-title">
+          {message("settingsGroupGeneral")}
+        </h3>
+
         <div className="settings-row">
-          <label htmlFor="settings-auto-reload" className="settings-label">
-            {message("settingsAutoReloadRecovery")}
-          </label>
+          <div className="settings-label-with-help">
+            <label htmlFor="settings-auto-reload" className="settings-label">
+              {message("settingsAutoReloadRecovery")}
+            </label>
+            <Button
+              variant="ghost"
+              size="icon"
+              className={`settings-icon-btn ${openHelp === "reload" ? "active" : ""}`}
+              aria-label={message("help")}
+              aria-expanded={openHelp === "reload"}
+              aria-controls={openHelp === "reload" ? helpId : undefined}
+              title={message("help")}
+              onClick={() => toggleHelp("reload")}
+            >
+              <CircleHelp size={13} aria-hidden="true" />
+            </Button>
+          </div>
           <Switch
             id="settings-auto-reload"
             checked={preferences.autoReloadRecovery}
@@ -323,19 +395,39 @@ export function SettingsView({
             }
           />
         </div>
-        <p className="settings-note">
-          {message("settingsAutoReloadRecoveryNote")}
-        </p>
-      </div>
 
-      <Separator />
+        {openHelp === "reload" && (
+          <p id={helpId} role="status" className="toolbar-popover help-text">
+            {message("settingsAutoReloadRecoveryNote")}
+          </p>
+        )}
 
-      {/* Privacy */}
-      <div className="settings-group">
-        <span className="settings-section-label">
-          {message("settingsPrivacy")}
-        </span>
-        <p className="settings-note">{message("settingsPrivacySummary")}</p>
+        <div className="settings-row">
+          <div className="settings-label-with-help">
+            <span className="settings-label">{message("settingsPrivacy")}</span>
+            <Button
+              variant="ghost"
+              size="icon"
+              className={`settings-icon-btn ${openHelp === "privacy" ? "active" : ""}`}
+              aria-label={message("help")}
+              aria-expanded={openHelp === "privacy"}
+              aria-controls={openHelp === "privacy" ? helpId : undefined}
+              title={message("help")}
+              onClick={() => toggleHelp("privacy")}
+            >
+              <CircleHelp size={13} aria-hidden="true" />
+            </Button>
+          </div>
+          <span className="settings-value">
+            {message("settingsPrivacyLocalOnly")}
+          </span>
+        </div>
+
+        {openHelp === "privacy" && (
+          <p id={helpId} role="status" className="toolbar-popover help-text">
+            {message("settingsPrivacySummary")}
+          </p>
+        )}
       </div>
     </section>
   );

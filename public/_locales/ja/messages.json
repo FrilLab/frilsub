@@ -270,7 +270,7 @@
     "message": "途中まで生成された字幕です。"
   },
   "resumeRemaining": {
-    "message": "残りを再開"
+    "message": "字幕を再開"
   },
   "languageSettings": {
     "message": "言語設定"
@@ -285,7 +285,7 @@
     "message": "翻訳中…"
   },
   "translationEmptyHint": {
-    "message": "翻訳アイコンをクリックしてローカル翻訳を開始します。"
+    "message": "翻訳先言語を選ぶとローカルで自動翻訳されます。"
   },
   "translationConsentPrompt": {
     "message": "翻訳するためにローカル翻訳モデルをこのデバイスへダウンロードしますか？"
@@ -327,7 +327,7 @@
     "message": "字幕パネルを閉じる"
   },
   "panelNotTranslatedYet": {
-    "message": "未翻訳です。翻訳をクリックしてください。"
+    "message": "未翻訳です。翻訳先言語を選択してください。"
   },
   "panelUntimedHint": {
     "message": "同期再生に必要なタイムスタンプがありません。"
@@ -366,7 +366,10 @@
     "message": "再試行"
   },
   "listeningToTab": {
-    "message": "聞き取り中"
+    "message": "タブの音声を聞き取り中"
+  },
+  "stopListening": {
+    "message": "停止"
   },
   "listenMuted": {
     "message": "動画がミュートされています。音を出すと字幕が作成されます。"
@@ -459,13 +462,22 @@
     "message": "翻訳中"
   },
   "exportPartial": {
-    "message": "完成した部分だけをエクスポートします。"
+    "message": "再生済みまたは完成済みの部分のみ利用できます。"
   },
-  "exportFinishFirst": {
-    "message": "先に残りを完成させる"
+  "exportCompletesAutomatically": {
+    "message": "不足部分を完成させてから保存します。"
+  },
+  "exportPartialOption": {
+    "message": "部分のみ"
   },
   "exportWaiting": {
-    "message": "完成したら$1をエクスポートします。この画面を閉じないでください。"
+    "message": "完全な$1を準備中…"
+  },
+  "exportReady": {
+    "message": "完全な$1の準備完了"
+  },
+  "exportSave": {
+    "message": "保存"
   },
   "exportWaitingCancel": {
     "message": "エクスポートをやめる"
@@ -508,6 +520,15 @@
   },
   "settingsBack": {
     "message": "戻る"
+  },
+  "settingsGroupLanguage": {
+    "message": "言語"
+  },
+  "settingsGroupModels": {
+    "message": "ローカルモデル"
+  },
+  "settingsGroupGeneral": {
+    "message": "一般"
   },
   "settingsDefaultTarget": {
     "message": "既定の翻訳先言語"
@@ -559,6 +580,9 @@
   },
   "settingsPrivacy": {
     "message": "プライバシー"
+  },
+  "settingsPrivacyLocalOnly": {
+    "message": "端末内のみ"
   },
   "settingsPrivacySummary": {
     "message": "音声と字幕はこの端末内でのみ処理されます。アカウント・テレメトリ・外部AI APIは使用しません。生音声は保存されず、タブのデータは移動・OFF・タブを閉じると消去されます。"

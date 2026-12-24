@@ -322,6 +322,7 @@ export default function App() {
   const [preparations, setPreparations] = useState(0);
   const preparationRef = useRef({ running: 0, progress: 0 });
   const [primaryPending, setPrimaryPending] = useState(false);
+  const [savingExport, setSavingExport] = useState(false);
   /** Export intents observed while this popup instance was open (auto-save once). */
   const seenPreparingIntentIdsRef = useRef(new Set<string>());
   /** Export intents currently being saved (blocks overlapping callbacks/double-clicks). */
@@ -1949,7 +1950,6 @@ export default function App() {
   const saveReadyExportIntent = useCallback(
     async (
       intent: NonNullable<TabPanelState["exportIntent"]>,
-      mode: "auto" | "manual",
     ): Promise<boolean> => {
       if (
         inFlightSaveIntentIdsRef.current.has(intent.id) ||
@@ -1977,27 +1977,10 @@ export default function App() {
         return false;
       }
       inFlightSaveIntentIdsRef.current.add(intent.id);
+      setSavingExport(true);
       try {
-        if (mode === "auto") {
-          // Atomically claim the ready export in the service worker first so
-          // overlapping callbacks or dual popups cannot trigger duplicate saves.
-          const consumed = await clearExportIntent(intent.id);
-          if (!consumed) return false;
-          const initiated = downloadBlob(
-            new Blob([prepared.file.content], {
-              type: prepared.file.mimeType,
-            }),
-            prepared.file.filename,
-          );
-          if (!initiated) {
-            toast.error(message("downloadFailed"));
-            return false;
-          }
-          downloadedIntentIdsRef.current.add(intent.id);
-          return true;
-        }
-        // Manual Save click: initiate download first; only clear intent if
-        // save initiation actually succeeded so retry remains available.
+        // Initiate download synchronously BEFORE clearing the persisted intent
+        // so popup closure or a failed save can never lose the ready export.
         const initiated = downloadBlob(
           new Blob([prepared.file.content], { type: prepared.file.mimeType }),
           prepared.file.filename,
@@ -2011,6 +1994,7 @@ export default function App() {
         return true;
       } finally {
         inFlightSaveIntentIdsRef.current.delete(intent.id);
+        setSavingExport(false);
       }
     },
     [
@@ -2037,7 +2021,7 @@ export default function App() {
       !downloadedIntentIdsRef.current.has(validExportIntent.id) &&
       !inFlightSaveIntentIdsRef.current.has(validExportIntent.id)
     ) {
-      void saveReadyExportIntent(validExportIntent, "auto");
+      void saveReadyExportIntent(validExportIntent);
     }
   }, [saveReadyExportIntent, validExportIntent]);
 
@@ -2047,10 +2031,12 @@ export default function App() {
     reloadPending ||
     settingsOpen ||
     consentBusy ||
+    savingExport ||
     // Chrome drops the download when the page that asked for it closes.
     preparations > 0 ||
     memoTranslating ||
     validExportIntent?.status === "preparing" ||
+    validExportIntent?.status === "ready" ||
     needsTranslationConsent;
   const waitsForTabSound =
     hearsTab &&
@@ -2923,10 +2909,7 @@ export default function App() {
                         size="sm"
                         className="h-6 gap-1 px-2 text-xs"
                         onClick={() =>
-                          void saveReadyExportIntent(
-                            validExportIntent,
-                            "manual",
-                          )
+                          void saveReadyExportIntent(validExportIntent)
                         }
                       >
                         <Download size={11} aria-hidden="true" />

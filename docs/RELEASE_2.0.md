@@ -430,7 +430,7 @@ Speed, with the speech model and language pair already on the computer:
 | Jump to a line not translated yet, 75-minute captions | 0.13–0.21 s (4 jumps) | |
 | Jump to speech not recognized yet, 30-minute MP4 | median 1.4 s, slowest 2.2 s (6 jumps) | |
 | Look-ahead after 14 s of playback | about 2 minutes of finished subtitles | 30–60 s |
-| Listening, first translated line | 5.7–8.0 s (4 runs) | |
+| Listening, first translated line | 5.7–8.0 s (3 runs) | |
 | Listening, how far lines are behind | median 3–4 s, P95 6 s; at 1.5x with a jump 6 s and 10 s of video time | |
 
 Timing error is separate from this delay. Cues from files start 0.12–0.15 s early at the median, at most 0.5 s at P95. While listening they start 0.3–0.5 s early at the median, because the model places a sentence in the pause before it; the captured sound itself was placed within 60 ms.
@@ -444,7 +444,7 @@ Where the time goes for speech: loading the model 0.65 s, language detection 0.8
 | Six entries and exits | PASS | 1,702 frames during speech, none without its subtitle |
 | Fullscreen during speech recognition and listening | PASS | Same job, exactly one display in all 72 samples, also as a native track |
 | Quick changes; another frame fullscreen; service worker stopped meanwhile | PASS | No moment with two panels, no panel in the other frame, panel goes on |
-| 0.5x, 1x, 1.5x (listening), 2x | PASS | Subtitles during 99–100% of speech after the first translation without jumps |
+| 0.5x, 1x, 1.5x (listening), 2x | PASS | MP4: subtitles during 99% of speech after the first translation. HLS and DASH: 87–88% in the first 14 s, because the second part came about 1 s after the first line. Listening at 1.5x with a jump: 80% |
 | English to Korean, Korean to English, found automatically | PASS | Also with an unknown source and the model ready |
 | Translation model needing a click | PASS | One control; the same job went on, first line 0.7 s after the click |
 | Video in the viewer's language | PASS after fix | Original shown, nothing translated |

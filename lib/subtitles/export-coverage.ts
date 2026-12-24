@@ -8,9 +8,12 @@ import {
 import { missingRanges } from "../stt/playback-schedule";
 import {
   isActiveJobRunning,
+  isExportIntentValidForState,
   type SubtitleViewMode,
+  type TabExportIntent,
   type TabPanelState,
 } from "../video/panel-state";
+import { buildExportFile, type ExportFile } from "./export-file";
 
 type Ranges = readonly (readonly [number, number])[];
 
@@ -279,4 +282,80 @@ export function evaluateTabExportCoverage(
     isTabListening,
     selectedRecord,
   };
+}
+
+export type ReadyExportSaveResult =
+  | { readonly ok: true; readonly file: ExportFile }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | "stale_intent"
+        | "incomplete_coverage"
+        | "timing_errors"
+        | "missing_track"
+        | "serialization_failed";
+    };
+
+/**
+ * Validates current tab state, media/source revision, language, view, format,
+ * and complete coverage at save time before building a ready export file.
+ * Never forces `partial: false` unless actual coverage is verified complete,
+ * and returns a structured failure without mutating or clearing the intent.
+ */
+export function prepareReadyExportSave(params: {
+  readonly intent: TabExportIntent | null | undefined;
+  readonly state: TabPanelState | null | undefined;
+  readonly generatedRecords: readonly GeneratedTranscriptRecord[];
+  readonly hasCueTimingErrors?: boolean;
+  readonly sourceName?: string;
+}): ReadyExportSaveResult {
+  const {
+    intent,
+    state,
+    generatedRecords,
+    hasCueTimingErrors = false,
+  } = params;
+  if (!intent || !state || intent.status !== "ready") {
+    return { ok: false, reason: "stale_intent" };
+  }
+  if (!isExportIntentValidForState(intent, state)) {
+    return { ok: false, reason: "stale_intent" };
+  }
+  if (hasCueTimingErrors) {
+    return { ok: false, reason: "timing_errors" };
+  }
+  const effectiveOriginal =
+    state.editedOriginalTrack ??
+    state.originalTrack ??
+    state.recognizedOriginalTrack;
+  if (!effectiveOriginal) {
+    return { ok: false, reason: "missing_track" };
+  }
+  if (intent.view === "translated" && !state.translatedTrack) {
+    return { ok: false, reason: "missing_track" };
+  }
+  const { coverage, isGenerated } = evaluateTabExportCoverage(
+    state,
+    generatedRecords,
+    intent.view,
+  );
+  if (!coverage.complete) {
+    return { ok: false, reason: "incomplete_coverage" };
+  }
+  const file = buildExportFile({
+    original: effectiveOriginal,
+    ...(intent.view === "translated"
+      ? { translated: state.translatedTrack }
+      : {}),
+    format: intent.format,
+    sourceName: params.sourceName ?? state.selectedFilename ?? "subtitle",
+    targetLanguage: intent.targetLanguage,
+    generated: isGenerated,
+    edited: Boolean(state.editedOriginalTrack),
+    partial: false,
+  });
+  if (!file) {
+    return { ok: false, reason: "serialization_failed" };
+  }
+  return { ok: true, file };
 }

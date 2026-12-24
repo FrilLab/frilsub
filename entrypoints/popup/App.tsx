@@ -74,7 +74,10 @@ import {
   validateCueEditorSession,
 } from "../../lib/subtitles/cue-editor";
 import { countCodePoints } from "../../lib/subtitles/detector";
-import { evaluateTabExportCoverage } from "../../lib/subtitles/export-coverage";
+import {
+  evaluateTabExportCoverage,
+  prepareReadyExportSave,
+} from "../../lib/subtitles/export-coverage";
 import { buildExportFile } from "../../lib/subtitles/export-file";
 import { textFilename } from "../../lib/subtitles/parser";
 import { createUntimedSubtitleTrack } from "../../lib/subtitles/serializer";
@@ -199,6 +202,9 @@ const localizedError = (error: unknown) => {
       "http429",
       "http500",
       "mediaServerRefused",
+      "exportAlreadyPending",
+      "exportUnfinished",
+      "subtitlesNotStored",
     ].includes(key)
       ? key
       : "requestFailed",
@@ -264,6 +270,23 @@ const MODEL_SIZE = `${Math.round(WHISPER_BASE_Q8_TOTAL_BYTES / (1024 * 1024))} M
 /** Longer than it takes for an edit to be stored and reported back. */
 const OWN_EDIT_MS = 1_000;
 
+function downloadBlob(blob: Blob, filename: string): boolean {
+  try {
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.style.display = "none";
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
   const [tabId, setTabId] = useState<number | null>(null);
   const [state, setState] = useState<DetectionState | null>(null);
@@ -301,7 +324,9 @@ export default function App() {
   const [primaryPending, setPrimaryPending] = useState(false);
   /** Export intents observed while this popup instance was open (auto-save once). */
   const seenPreparingIntentIdsRef = useRef(new Set<string>());
-  /** Export intents already downloaded in this popup instance (never duplicate). */
+  /** Export intents currently being saved (blocks overlapping callbacks/double-clicks). */
+  const inFlightSaveIntentIdsRef = useRef(new Set<string>());
+  /** Export intents already saved in this popup instance (never duplicate). */
   const downloadedIntentIdsRef = useRef(new Set<string>());
   /**
    * The panel takes over, so the popup closes: at once, or when the tab is
@@ -312,13 +337,6 @@ export default function App() {
   >(null);
   /** The user's last keystroke in a subtitle. */
   const lastEditRef = useRef({ id: "", at: 0 });
-  const exportTrackRef = useRef<
-    (
-      format: SubtitleExportFormat,
-      exported: SubtitleViewMode,
-      forcePartial?: boolean,
-    ) => void
-  >(() => undefined);
   // Set only after automatic matching could not identify the video's stream.
 
   // Independent session memo state (never overwritten by detection or subtitle updates).
@@ -1715,18 +1733,6 @@ export default function App() {
       .catch(() => undefined);
   };
 
-  const downloadBlob = (blob: Blob, filename: string) => {
-    const objectUrl = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = objectUrl;
-    anchor.download = filename;
-    anchor.style.display = "none";
-    document.body.append(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
-  };
-
   const downloadEntry = async (
     entry: SubtitleEntry,
     mode: "original" | "text",
@@ -1829,8 +1835,8 @@ export default function App() {
   };
 
   const clearExportIntent = useCallback(
-    async (intentId?: string) => {
-      if (tabId === null) return;
+    async (intentId?: string): Promise<boolean> => {
+      if (tabId === null) return false;
       const res = (await chrome.runtime
         .sendMessage({
           type: "CLEAR_EXPORT_INTENT",
@@ -1838,10 +1844,14 @@ export default function App() {
           revision: tabRevisionRef.current,
           ...(intentId ? { intentId } : {}),
         })
-        .catch(() => null)) as Reply<{ panelState?: TabPanelState }> | null;
+        .catch(() => null)) as Reply<{
+        consumed?: boolean;
+        panelState?: TabPanelState;
+      }> | null;
       if (res?.ok && res.panelState) {
         setPanelState(res.panelState);
       }
+      return Boolean(res?.ok && res.consumed);
     },
     [tabId],
   );
@@ -1850,10 +1860,12 @@ export default function App() {
     format: SubtitleExportFormat,
     exported: SubtitleViewMode,
     forcePartial?: boolean,
-  ) => {
-    if (!sourceTrack || hasCueTimingErrors) return;
-    if (exported === "translated" && !translatedTrack) return;
+  ): boolean => {
+    if (!sourceTrack || hasCueTimingErrors) return false;
+    if (exported === "translated" && !translatedTrack) return false;
     const cov = coverageOf(exported).coverage;
+    // Never force partial=false unless actual coverage is verified complete.
+    const isPartial = forcePartial === true ? true : !cov.complete;
     const file = buildExportFile({
       original: sourceTrack,
       ...(exported === "translated" ? { translated: translatedTrack } : {}),
@@ -1862,16 +1874,20 @@ export default function App() {
       targetLanguage,
       generated: isGenerated,
       edited: isEdited,
-      partial: forcePartial ?? !cov.complete,
+      partial: isPartial,
     });
     if (!file) {
       toast.error(message("timingUnavailable"));
-      return;
+      return false;
     }
-    downloadBlob(
+    const initiated = downloadBlob(
       new Blob([file.content], { type: file.mimeType }),
       file.filename,
     );
+    if (!initiated) {
+      toast.error(message("downloadFailed"));
+    }
+    return initiated;
   };
 
   const exportView = async (
@@ -1930,7 +1946,83 @@ export default function App() {
       ? rawExportIntent
       : null;
 
-  // Auto-save exactly once when an export started/observed in this popup opens
+  const saveReadyExportIntent = useCallback(
+    async (
+      intent: NonNullable<TabPanelState["exportIntent"]>,
+      mode: "auto" | "manual",
+    ): Promise<boolean> => {
+      if (
+        inFlightSaveIntentIdsRef.current.has(intent.id) ||
+        downloadedIntentIdsRef.current.has(intent.id)
+      ) {
+        return false;
+      }
+      const prepared = prepareReadyExportSave({
+        intent,
+        state: panelState,
+        generatedRecords,
+        hasCueTimingErrors,
+        ...(draft?.filename ? { sourceName: draft.filename } : {}),
+      });
+      if (!prepared.ok) {
+        // Do NOT consume or clear the ready export on serialization or timing failure.
+        if (
+          prepared.reason === "serialization_failed" ||
+          prepared.reason === "timing_errors"
+        ) {
+          toast.error(message("timingUnavailable"));
+        } else if (prepared.reason === "incomplete_coverage") {
+          toast.error(message("exportUnfinished"));
+        }
+        return false;
+      }
+      inFlightSaveIntentIdsRef.current.add(intent.id);
+      try {
+        if (mode === "auto") {
+          // Atomically claim the ready export in the service worker first so
+          // overlapping callbacks or dual popups cannot trigger duplicate saves.
+          const consumed = await clearExportIntent(intent.id);
+          if (!consumed) return false;
+          const initiated = downloadBlob(
+            new Blob([prepared.file.content], {
+              type: prepared.file.mimeType,
+            }),
+            prepared.file.filename,
+          );
+          if (!initiated) {
+            toast.error(message("downloadFailed"));
+            return false;
+          }
+          downloadedIntentIdsRef.current.add(intent.id);
+          return true;
+        }
+        // Manual Save click: initiate download first; only clear intent if
+        // save initiation actually succeeded so retry remains available.
+        const initiated = downloadBlob(
+          new Blob([prepared.file.content], { type: prepared.file.mimeType }),
+          prepared.file.filename,
+        );
+        if (!initiated) {
+          toast.error(message("downloadFailed"));
+          return false;
+        }
+        downloadedIntentIdsRef.current.add(intent.id);
+        await clearExportIntent(intent.id);
+        return true;
+      } finally {
+        inFlightSaveIntentIdsRef.current.delete(intent.id);
+      }
+    },
+    [
+      clearExportIntent,
+      draft?.filename,
+      generatedRecords,
+      hasCueTimingErrors,
+      panelState,
+    ],
+  );
+
+  // Auto-save exactly once when an export started/observed in this popup
   // finishes cleanly. If the popup was closed while preparing, retain the ready
   // export and show a compact Save action instead of firing silently.
   useEffect(() => {
@@ -1942,18 +2034,12 @@ export default function App() {
     if (
       validExportIntent.status === "ready" &&
       seenPreparingIntentIdsRef.current.has(validExportIntent.id) &&
-      !downloadedIntentIdsRef.current.has(validExportIntent.id)
+      !downloadedIntentIdsRef.current.has(validExportIntent.id) &&
+      !inFlightSaveIntentIdsRef.current.has(validExportIntent.id)
     ) {
-      downloadedIntentIdsRef.current.add(validExportIntent.id);
-      exportTrackRef.current(
-        validExportIntent.format,
-        validExportIntent.view,
-        false,
-      );
-      void clearExportIntent(validExportIntent.id);
+      void saveReadyExportIntent(validExportIntent, "auto");
     }
-  }, [clearExportIntent, validExportIntent]);
-  exportTrackRef.current = exportTrack;
+  }, [saveReadyExportIntent, validExportIntent]);
 
   // Closing gives the page its focus back, which some need to show their video.
   const popupIsBusy =
@@ -2836,17 +2922,12 @@ export default function App() {
                         variant="outline"
                         size="sm"
                         className="h-6 gap-1 px-2 text-xs"
-                        onClick={() => {
-                          downloadedIntentIdsRef.current.add(
-                            validExportIntent.id,
-                          );
-                          exportTrack(
-                            validExportIntent.format,
-                            validExportIntent.view,
-                            false,
-                          );
-                          void clearExportIntent(validExportIntent.id);
-                        }}
+                        onClick={() =>
+                          void saveReadyExportIntent(
+                            validExportIntent,
+                            "manual",
+                          )
+                        }
                       >
                         <Download size={11} aria-hidden="true" />
                         {message("exportSave")}

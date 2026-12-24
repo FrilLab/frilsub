@@ -1341,6 +1341,17 @@ async function reconcileExportIntent(
     }
   }
   if (options.jobEnded) {
+    if (state.generationStatus.noticeKey === NOT_STORED && !effectiveOriginal) {
+      return {
+        ...state,
+        exportIntent: {
+          ...intent,
+          status: "failed",
+          errorKey: NOT_STORED,
+          updatedAt: Date.now(),
+        },
+      };
+    }
     // If recognition completed cleanly and only translation remains, let the
     // caller kick off translation rather than failing the export intent.
     if (
@@ -5276,6 +5287,28 @@ async function handle(
       if (!effectiveOriginal) {
         return { kind: "error" as const, error: "subtitleUnavailable" };
       }
+      // Never silently replace an active pending export request with a
+      // different format or view; deduplicate identical requests cleanly.
+      if (
+        existing.exportIntent?.status === "preparing" &&
+        isExportIntentValidForState(existing.exportIntent, existing)
+      ) {
+        if (
+          existing.exportIntent.format === message.format &&
+          existing.exportIntent.view === message.view
+        ) {
+          return {
+            kind: "started" as const,
+            intentId: existing.exportIntent.id,
+            panelState: existing,
+          };
+        }
+        return {
+          kind: "error" as const,
+          error: "exportAlreadyPending",
+          panelState: existing,
+        };
+      }
       const generatedRecords = await getTabGeneratedTranscripts(message.tabId);
       const { coverage, isTabListening } = evaluateTabExportCoverage(
         existing,
@@ -5473,16 +5506,16 @@ async function handle(
     return serial(async () => {
       const existing = await getTabPanelState(message.tabId);
       if (!existing?.exportIntent) {
-        return { ok: true, panelState: existing };
+        return { ok: true, consumed: false, panelState: existing };
       }
       if (message.intentId && existing.exportIntent.id !== message.intentId) {
-        return { ok: true, panelState: existing };
+        return { ok: true, consumed: false, panelState: existing };
       }
       const res = await persistAndPushPanelState(message.tabId, {
         ...existing,
         exportIntent: null,
       });
-      return { ok: res.ok, panelState: res.panelState };
+      return { ok: res.ok, consumed: res.ok, panelState: res.panelState };
     });
   }
 

@@ -1,19 +1,21 @@
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, X } from "lucide-react";
 import { Button } from "./ui/button";
 import { Spinner } from "./ui/spinner";
 
-/** One running job: what it does, how far it is, and how to stop it. */
+/** Thin progress indicator shown only for model downloads or requested complete exports. */
 export function JobProgress({
   label,
   percent,
   notice,
   onCancel,
+  cancelLabel,
 }: {
   label: string;
   percent?: number | null | undefined;
   /** What the user must do for the job to go on; nothing runs meanwhile. */
   notice?: string | null;
-  onCancel: () => void;
+  onCancel?: () => void;
+  cancelLabel?: string;
 }) {
   const known = typeof percent === "number";
   return (
@@ -29,14 +31,18 @@ export function JobProgress({
             {notice ?? label}
           </span>
         </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-6 shrink-0 px-2 text-xs"
-          onClick={onCancel}
-        >
-          {chrome.i18n.getMessage("cancelAi")}
-        </Button>
+        {onCancel && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6 shrink-0"
+            aria-label={cancelLabel ?? chrome.i18n.getMessage("cancelAi")}
+            title={cancelLabel ?? chrome.i18n.getMessage("cancelAi")}
+            onClick={onCancel}
+          >
+            <X size={13} aria-hidden="true" />
+          </Button>
+        )}
       </div>
       {(known || !notice) && (
         <div

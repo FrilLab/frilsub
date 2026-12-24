@@ -1,3 +1,4 @@
+import { ArrowRight } from "lucide-react";
 import {
   formatTranslationLanguageLabel,
   TRANSLATION_CATALOG_LANGUAGES,
@@ -11,6 +12,8 @@ export interface LanguageFieldsProps {
   targetLanguage: string;
   onChangeSourceLanguage: (lang: string) => void;
   onChangeTargetLanguage: (lang: string) => void;
+  /** Called immediately when the user commits a source or target change. */
+  onCommit?: () => void;
 }
 
 const withCurrent = (current: string) =>
@@ -18,48 +21,63 @@ const withCurrent = (current: string) =>
     ? [...TRANSLATION_CATALOG_LANGUAGES, current]
     : TRANSLATION_CATALOG_LANGUAGES;
 
-/** Spoken and translated language of the subtitles. */
+const shortCode = (tag: string) => (tag.split("-")[0] ?? tag).toUpperCase();
+
+/** Compact single-row spoken → translated language pair selector. */
 export function LanguageFields({
   sourceLanguage,
   detectedSourceLanguage,
   targetLanguage,
   onChangeSourceLanguage,
   onChangeTargetLanguage,
+  onCommit,
 }: LanguageFieldsProps) {
   const auto = message("languageAuto");
   return (
-    <>
-      <label className="popover-field">
-        <span>{message("sourceLanguage")}</span>
-        <select
-          value={sourceLanguage}
-          onChange={(event) => onChangeSourceLanguage(event.target.value)}
-        >
-          <option value="">
-            {detectedSourceLanguage
-              ? `${auto} (${formatTranslationLanguageLabel(detectedSourceLanguage)})`
-              : auto}
+    <fieldset
+      className="language-pair-row"
+      aria-label={message("languageSettings")}
+    >
+      <select
+        className="language-pair-select"
+        aria-label={message("sourceLanguage")}
+        value={sourceLanguage}
+        onChange={(event) => {
+          onChangeSourceLanguage(event.target.value);
+          onCommit?.();
+        }}
+      >
+        <option value="">
+          {detectedSourceLanguage
+            ? `${auto} (${shortCode(detectedSourceLanguage)})`
+            : auto}
+        </option>
+        {withCurrent(sourceLanguage).map((tag) => (
+          <option key={tag} value={tag}>
+            {formatTranslationLanguageLabel(tag)}
           </option>
-          {withCurrent(sourceLanguage).map((tag) => (
-            <option key={tag} value={tag}>
-              {formatTranslationLanguageLabel(tag)}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="popover-field">
-        <span>{message("targetLanguage")}</span>
-        <select
-          value={targetLanguage}
-          onChange={(event) => onChangeTargetLanguage(event.target.value)}
-        >
-          {withCurrent(targetLanguage).map((tag) => (
-            <option key={tag} value={tag}>
-              {formatTranslationLanguageLabel(tag)}
-            </option>
-          ))}
-        </select>
-      </label>
-    </>
+        ))}
+      </select>
+      <ArrowRight
+        size={12}
+        className="language-pair-arrow"
+        aria-hidden="true"
+      />
+      <select
+        className="language-pair-select"
+        aria-label={message("targetLanguage")}
+        value={targetLanguage}
+        onChange={(event) => {
+          onChangeTargetLanguage(event.target.value);
+          onCommit?.();
+        }}
+      >
+        {withCurrent(targetLanguage).map((tag) => (
+          <option key={tag} value={tag}>
+            {formatTranslationLanguageLabel(tag)}
+          </option>
+        ))}
+      </select>
+    </fieldset>
   );
 }

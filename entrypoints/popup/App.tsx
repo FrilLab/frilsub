@@ -17,6 +17,7 @@ import { SubtitlePreview } from "../../components/subtitle-preview";
 import { SubtitleToolbar } from "../../components/subtitle-toolbar";
 import { Button } from "../../components/ui/button";
 import { Separator } from "../../components/ui/separator";
+import { Spinner } from "../../components/ui/spinner";
 import { Switch } from "../../components/ui/switch";
 import { CAPTURE_ACCESS } from "../../lib/activation";
 import { checkLanguageDetectorCapability } from "../../lib/ai/capability";
@@ -73,7 +74,7 @@ import {
   validateCueEditorSession,
 } from "../../lib/subtitles/cue-editor";
 import { countCodePoints } from "../../lib/subtitles/detector";
-import { exportCoverage } from "../../lib/subtitles/export-coverage";
+import { evaluateTabExportCoverage } from "../../lib/subtitles/export-coverage";
 import { buildExportFile } from "../../lib/subtitles/export-file";
 import { textFilename } from "../../lib/subtitles/parser";
 import { createUntimedSubtitleTrack } from "../../lib/subtitles/serializer";
@@ -103,10 +104,13 @@ import {
   describeFailure,
 } from "../../lib/video/panel-payload";
 import {
+  computeProgressPercent,
   createEmptyTabPanelState,
   getFloatingPanelPosition,
   hydrateTabPanelState,
   isActiveJobRunning,
+  isExportIntentValidForState,
+  isTranslationIncomplete,
   type SubtitleViewMode,
   type TabPanelState,
 } from "../../lib/video/panel-state";
@@ -295,11 +299,10 @@ export default function App() {
   const [preparations, setPreparations] = useState(0);
   const preparationRef = useRef({ running: 0, progress: 0 });
   const [primaryPending, setPrimaryPending] = useState(false);
-  /** An export that waits for the missing parts. */
-  const [pendingExport, setPendingExport] = useState<{
-    readonly format: SubtitleExportFormat;
-    readonly view: SubtitleViewMode;
-  } | null>(null);
+  /** Export intents observed while this popup instance was open (auto-save once). */
+  const seenPreparingIntentIdsRef = useRef(new Set<string>());
+  /** Export intents already downloaded in this popup instance (never duplicate). */
+  const downloadedIntentIdsRef = useRef(new Set<string>());
   /**
    * The panel takes over, so the popup closes: at once, or when the tab is
    * being heard, which Chrome allows only while the popup asks for it.
@@ -310,7 +313,11 @@ export default function App() {
   /** The user's last keystroke in a subtitle. */
   const lastEditRef = useRef({ id: "", at: 0 });
   const exportTrackRef = useRef<
-    (format: SubtitleExportFormat, exported: SubtitleViewMode) => void
+    (
+      format: SubtitleExportFormat,
+      exported: SubtitleViewMode,
+      forcePartial?: boolean,
+    ) => void
   >(() => undefined);
   // Set only after automatic matching could not identify the video's stream.
 
@@ -1610,7 +1617,13 @@ export default function App() {
         const sameLanguage =
           Boolean(effectiveChosenSource) &&
           areSameTranslationLanguage(effectiveChosenSource, targetLanguage);
-        if (!translatedTrack && !isTranslating && !sameLanguage) {
+        const incompleteTranslation =
+          panelState !== null && isTranslationIncomplete(panelState);
+        if (
+          (!translatedTrack || incompleteTranslation) &&
+          !isTranslating &&
+          !sameLanguage
+        ) {
           await handleStartTranslation(mayDownloadTranslation, true);
         }
         setCloseFor("start");
@@ -1642,6 +1655,7 @@ export default function App() {
     allowTranslationDownload = false,
     /** The original is as good when it is already in the viewer's language. */
     acceptsOriginal = false,
+    preserveView = false,
   ) => {
     if (tabId === null) return;
     const res = (await chrome.runtime
@@ -1651,6 +1665,7 @@ export default function App() {
         revision: tabRevisionRef.current,
         allowTranslationDownload,
         focusRunnerForConsent: false,
+        preserveView,
       })
       .catch(() => ({ ok: false, error: "translationFailed" }))) as Reply<{
       panelState?: TabPanelState;
@@ -1802,32 +1817,43 @@ export default function App() {
     selectedRecord?.status === "partial" ? selectedRecord : undefined;
 
   const coverageOf = (exported: SubtitleViewMode) => {
-    const offsetMs = sourceTrack?.generated?.timelineOffsetMs ?? 0;
-    return exportCoverage({
-      original: sourceTrack,
-      ...(exported === "translated" ? { translated: translatedTrack } : {}),
-      ...(isGenerating
-        ? {
-            ranges: (activeJob?.processedRanges ?? []).map(
-              ([start, end]) => [start - offsetMs, end - offsetMs] as const,
-            ),
-            durationMs: activeJob?.totalDurationMs,
-          }
-        : isGenerated && (partialRecord || !selectedRecord)
-          ? {
-              ranges: partialRecord?.completedRanges ?? [],
-              durationMs: partialRecord?.cacheIdentity?.durationMs,
-            }
-          : {}),
-    });
+    if (!panelState) {
+      return {
+        coverage: { complete: false, readyMs: null, totalMs: null },
+        isGenerated,
+        isTabListening: hearsTab,
+        selectedRecord,
+      };
+    }
+    return evaluateTabExportCoverage(panelState, generatedRecords, exported);
   };
+
+  const clearExportIntent = useCallback(
+    async (intentId?: string) => {
+      if (tabId === null) return;
+      const res = (await chrome.runtime
+        .sendMessage({
+          type: "CLEAR_EXPORT_INTENT",
+          tabId,
+          revision: tabRevisionRef.current,
+          ...(intentId ? { intentId } : {}),
+        })
+        .catch(() => null)) as Reply<{ panelState?: TabPanelState }> | null;
+      if (res?.ok && res.panelState) {
+        setPanelState(res.panelState);
+      }
+    },
+    [tabId],
+  );
 
   const exportTrack = (
     format: SubtitleExportFormat,
     exported: SubtitleViewMode,
+    forcePartial?: boolean,
   ) => {
     if (!sourceTrack || hasCueTimingErrors) return;
     if (exported === "translated" && !translatedTrack) return;
+    const cov = coverageOf(exported).coverage;
     const file = buildExportFile({
       original: sourceTrack,
       ...(exported === "translated" ? { translated: translatedTrack } : {}),
@@ -1836,7 +1862,7 @@ export default function App() {
       targetLanguage,
       generated: isGenerated,
       edited: isEdited,
-      partial: !coverageOf(exported).complete,
+      partial: forcePartial ?? !cov.complete,
     });
     if (!file) {
       toast.error(message("timingUnavailable"));
@@ -1848,37 +1874,85 @@ export default function App() {
     );
   };
 
-  const exportView = (format: SubtitleExportFormat, finishFirst = false) => {
-    if (!finishFirst) {
-      exportTrack(format, view);
+  const exportView = async (
+    format: SubtitleExportFormat,
+    partialOnly = false,
+  ) => {
+    if (partialOnly) {
+      exportTrack(format, view, true);
       return;
     }
-    setPendingExport({ format, view });
-    if (!isGenerating && !isTranslating) {
-      void runStart(async () => void (await startFromVideo(true)));
+    const { coverage: viewCov, isTabListening: tabListening } =
+      coverageOf(view);
+    if (viewCov.complete) {
+      exportTrack(format, view, false);
+      return;
+    }
+    if (tabListening || tabId === null) {
+      exportTrack(format, view, true);
+      return;
+    }
+    const res = (await chrome.runtime
+      .sendMessage({
+        type: "REQUEST_TAB_EXPORT",
+        tabId,
+        revision: tabRevisionRef.current,
+        format,
+        view,
+        allowSttModelDownload: false,
+        allowTranslationDownload: false,
+      })
+      .catch(() => ({ ok: false, error: "exportUnfinished" }))) as Reply<{
+      immediate?: boolean;
+      intentId?: string;
+      partialOnly?: boolean;
+      panelState?: TabPanelState;
+    }>;
+    if (res.ok && res.panelState) {
+      setPanelState(res.panelState);
+    }
+    if (!res.ok) {
+      toast.error(localizedError(new Error(res.error ?? "exportUnfinished")));
+      return;
+    }
+    if (res.immediate) {
+      exportTrack(format, view, false);
+      return;
+    }
+    if (res.intentId) {
+      seenPreparingIntentIdsRef.current.add(res.intentId);
     }
   };
 
-  // Exports once nothing is missing, or says that the rest cannot be made.
-  const pendingComplete =
-    pendingExport !== null && coverageOf(pendingExport.view).complete;
-  const jobPending =
-    isGenerating || isTranslating || primaryPending || needsSttConsent;
+  const rawExportIntent = panelState?.exportIntent ?? null;
+  const validExportIntent =
+    panelState && isExportIntentValidForState(rawExportIntent, panelState)
+      ? rawExportIntent
+      : null;
+
+  // Auto-save exactly once when an export started/observed in this popup opens
+  // finishes cleanly. If the popup was closed while preparing, retain the ready
+  // export and show a compact Save action instead of firing silently.
   useEffect(() => {
-    if (!pendingExport) return;
-    if (pendingComplete) {
-      setPendingExport(null);
-      exportTrackRef.current(pendingExport.format, pendingExport.view);
+    if (!validExportIntent) return;
+    if (validExportIntent.status === "preparing") {
+      seenPreparingIntentIdsRef.current.add(validExportIntent.id);
       return;
     }
-    if (jobPending) return;
-    // The finished record arrives a moment after the job's end.
-    const timer = window.setTimeout(() => {
-      setPendingExport(null);
-      toast.error(message("exportUnfinished"));
-    }, 2_000);
-    return () => window.clearTimeout(timer);
-  }, [jobPending, pendingComplete, pendingExport]);
+    if (
+      validExportIntent.status === "ready" &&
+      seenPreparingIntentIdsRef.current.has(validExportIntent.id) &&
+      !downloadedIntentIdsRef.current.has(validExportIntent.id)
+    ) {
+      downloadedIntentIdsRef.current.add(validExportIntent.id);
+      exportTrackRef.current(
+        validExportIntent.format,
+        validExportIntent.view,
+        false,
+      );
+      void clearExportIntent(validExportIntent.id);
+    }
+  }, [clearExportIntent, validExportIntent]);
   exportTrackRef.current = exportTrack;
 
   // Closing gives the page its focus back, which some need to show their video.
@@ -1890,7 +1964,7 @@ export default function App() {
     // Chrome drops the download when the page that asked for it closes.
     preparations > 0 ||
     memoTranslating ||
-    pendingExport !== null ||
+    validExportIntent?.status === "preparing" ||
     needsTranslationConsent;
   const waitsForTabSound =
     hearsTab &&
@@ -1971,25 +2045,39 @@ export default function App() {
       sourceTrack.cues.length > 0 &&
       sourceTrack.cues.every((cue) => cue.endMs !== null),
   );
-  const canExport = Boolean(
+  const { coverage, isTabListening: listened } = coverageOf(view);
+  const effectiveSourceForExport =
+    sourceLanguage || detectedSourceLanguage || sourceTrack?.language || "";
+  const exportIsSameLanguage =
+    view === "translated" &&
+    Boolean(effectiveSourceForExport) &&
+    areSameTranslationLanguage(effectiveSourceForExport, targetLanguage);
+  const canExportPartial = Boolean(
     sourceTrack &&
       !loading &&
       !hasCueTimingErrors &&
       displayText.trim() &&
-      (view === "original" || translatedTrack),
+      (view === "original" || Boolean(translatedTrack?.plainText.trim())),
   );
-  const coverage = coverageOf(view);
-  const listened = hearsTab
-    ? isGenerating
-    : Boolean(
-        partialRecord?.cacheIdentity?.sourceAudioId.startsWith("tab-audio:"),
-      );
   // What a tab has not played yet cannot be made, so it is never promised.
+  // Existing subtitle files only need translation of their actual cues.
   const canFinishExport =
     !listened &&
-    (isGenerating ||
-      isTranslating ||
-      (Boolean(partialRecord) && audioAction.kind === "generate"));
+    !exportIsSameLanguage &&
+    (isGenerated
+      ? isGenerating ||
+        isTranslating ||
+        Boolean(partialRecord) ||
+        (view === "translated" && !coverage.complete) ||
+        audioAction.kind === "generate"
+      : view === "translated" && !coverage.complete);
+  const canExport = Boolean(
+    sourceTrack &&
+      !loading &&
+      !hasCueTimingErrors &&
+      sourceTrack.plainText.trim() &&
+      (canExportPartial || canFinishExport),
+  );
   const hasActiveSubtitle = Boolean(draft || loading || isGenerating);
   /** A broadcast goes on, so the start button listens again. */
   const heardBroadcast = !isGenerating && isBroadcastRecord(selectedRecord);
@@ -2043,12 +2131,13 @@ export default function App() {
     setMemoSourceLanguage(nextSource);
     invalidateMemoTranslation();
     const resolvedSrc = nextSource || memoDetectedLanguage;
+    let nextTarget = targetLanguage;
     if (resolvedSrc) {
       const prefs = await getTranslationPreferences().catch(() => ({
         bySource: {},
         globalTarget: preferredTarget,
       }));
-      const nextTarget = resolveDefaultTargetLanguage({
+      nextTarget = resolveDefaultTargetLanguage({
         resolvedSourceLanguage: resolvedSrc,
         preferencesBySource: prefs.bySource,
         globalPreferredTarget: prefs.globalTarget,
@@ -2056,7 +2145,10 @@ export default function App() {
       setPreferredTarget(nextTarget);
     }
     if (tabId !== null && state?.origin) {
-      void handleChangeLanguages(nextSource, targetLanguage, false);
+      void handleChangeLanguages(nextSource, nextTarget, false);
+    }
+    if (memo.trim()) {
+      void handleTranslateMemo(false, nextSource, nextTarget);
     }
   };
 
@@ -2070,11 +2162,18 @@ export default function App() {
     if (tabId !== null && state?.origin) {
       void handleChangeLanguages(memoSourceLanguage, nextTarget, true);
     }
+    if (memo.trim()) {
+      void handleTranslateMemo(false, memoSourceLanguage, nextTarget);
+    }
   };
 
-  const handleTranslateMemo = async (allowDownload = false) => {
+  const handleTranslateMemo = async (
+    allowDownload = false,
+    sourceOverride?: string,
+    targetOverride?: string,
+  ) => {
     const snapshotText = memo;
-    if (!snapshotText.trim() || memoTranslating) return;
+    if (!snapshotText.trim()) return;
     memoAbortRef.current?.abort();
     const controller = new AbortController();
     memoAbortRef.current = controller;
@@ -2085,8 +2184,9 @@ export default function App() {
     setMemoNeedsConsent(false);
     setMemoPendingRouteKind(null);
     try {
-      let resolvedSource = memoSourceLanguage
-        ? (normalizeTranslationLanguageTag(memoSourceLanguage) ?? "")
+      const chosenSource = sourceOverride ?? memoSourceLanguage;
+      let resolvedSource = chosenSource
+        ? (normalizeTranslationLanguageTag(chosenSource) ?? "")
         : "";
       if (!resolvedSource) {
         const ldStatus = await checkLanguageDetectorCapability();
@@ -2117,7 +2217,7 @@ export default function App() {
         }
       }
 
-      const effectiveTarget = targetLanguage;
+      const effectiveTarget = targetOverride ?? targetLanguage;
       if (areSameTranslationLanguage(resolvedSource, effectiveTarget)) {
         toast.error(message("translationRouteSameLanguage"));
         return;
@@ -2167,7 +2267,6 @@ export default function App() {
       );
       if (isStale()) return;
       setMemoTranslatedText(result.track.plainText);
-      setMemoView("translated");
     } catch (error) {
       if (!isStale()) {
         toast.error(localizedError(error));
@@ -2202,20 +2301,96 @@ export default function App() {
     );
   };
 
-  const changeSourceLanguage = (lang: string) =>
+  // Language changes are strictly preference-only until processing is active
+  // (using already-available local models automatically; missing models prompt
+  // for explicit user-initiated download consent).
+  const changeSourceLanguage = (lang: string) => {
     void handleChangeLanguages(lang, targetLanguage, false);
-  const changeTargetLanguage = (lang: string) =>
+    if (!hasActiveSubtitle) {
+      setMemoSourceLanguage(lang);
+      invalidateMemoTranslation();
+      if (memo.trim()) void handleTranslateMemo(false, lang, targetLanguage);
+    }
+  };
+  const changeTargetLanguage = (lang: string) => {
     void handleChangeLanguages(sourceLanguage, lang, true);
-  // The subtitle toolbar already offers the languages once subtitles show.
-  const jobLanguages = hasActiveSubtitle
-    ? undefined
-    : {
+    if (!hasActiveSubtitle) {
+      invalidateMemoTranslation();
+      if (memo.trim()) {
+        void handleTranslateMemo(false, memoSourceLanguage, lang);
+      }
+    }
+  };
+  // Enforce exactly one language settings trigger in the popup at any time:
+  // StartAction owns it only before subtitles exist and while StartAction is
+  // shown; otherwise the SubtitleToolbar is the sole language control.
+  const showStartAction = Boolean(
+    state &&
+      active &&
+      !isGenerating &&
+      !needsSttConsent &&
+      (offersStart || offersAudio),
+  );
+  const startOwnsLanguages = !hasActiveSubtitle && showStartAction;
+  const jobLanguages = startOwnsLanguages
+    ? {
         sourceLanguage,
         detectedSourceLanguage,
         targetLanguage,
         onChangeSourceLanguage: changeSourceLanguage,
         onChangeTargetLanguage: changeTargetLanguage,
-      };
+      }
+    : undefined;
+
+  const isModelDownloading =
+    activeJob?.status === "downloading_stt" ||
+    activeJob?.status === "downloading_translation";
+  const modelDownloadPercent =
+    activeJob?.status === "downloading_stt"
+      ? panelState?.generationStatus.progress?.downloadPercent
+      : activeJob?.status === "downloading_translation"
+        ? panelState?.translationStatus.progress?.downloadPercent
+        : undefined;
+
+  // Truthful progress for an explicitly requested complete export only.
+  const exportProgressPercent = useMemo(() => {
+    if (validExportIntent?.status !== "preparing" || !panelState) return null;
+    const expCov = evaluateTabExportCoverage(
+      panelState,
+      generatedRecords,
+      validExportIntent.view,
+    ).coverage;
+    if (expCov.complete) return 100;
+    if (expCov.readyMs !== null && expCov.totalMs) {
+      return computeProgressPercent({
+        completedDurationMs: expCov.readyMs,
+        totalDurationMs: expCov.totalMs,
+        hasGaps: true,
+      });
+    }
+    if (
+      validExportIntent.view === "translated" &&
+      sourceTrack?.timing === "timed" &&
+      sourceTrack.cues.length > 0
+    ) {
+      const translatedCount =
+        translatedTrack?.timing === "timed"
+          ? translatedTrack.cues.filter((c) => c.text.trim()).length
+          : 0;
+      return computeProgressPercent({
+        completedUnits: translatedCount,
+        totalUnits: sourceTrack.cues.length,
+        hasGaps: true,
+      });
+    }
+    return null;
+  }, [
+    generatedRecords,
+    panelState,
+    sourceTrack,
+    translatedTrack,
+    validExportIntent,
+  ]);
   // Bounded reload recovery after DOM + Resource Timing rediscovery found no
   // owned captions or accessible media. Auto-reload runs only when explicitly
   // opted in via Settings and capped at 1 reload per activation.
@@ -2401,17 +2576,41 @@ export default function App() {
                   </ul>
                 )}
 
-                {isGenerating ? (
+                {hearsTab && isGenerating ? (
+                  <div className="listening-bar" role="status">
+                    <span className="listening-indicator">
+                      <span className="listening-dot" aria-hidden="true" />
+                      <span className="truncate">
+                        {listenNotice
+                          ? message(listenNotice)
+                          : message("listeningToTab")}
+                      </span>
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-6 shrink-0 px-2 text-xs"
+                      onClick={() => void handleCancelJob()}
+                    >
+                      {message("stopListening")}
+                    </Button>
+                  </div>
+                ) : isModelDownloading ? (
                   <JobProgress
                     label={
-                      activeJob?.progressText ||
-                      panelState?.generationStatus.progressText ||
-                      message("generatingSubtitles")
+                      activeJob?.status === "downloading_stt"
+                        ? message("stage_model")
+                        : message("aiState_downloading")
                     }
-                    percent={panelState?.generationStatus.progress?.percent}
-                    notice={listenNotice && message(listenNotice)}
-                    onCancel={() => void handleCancelJob()}
+                    percent={modelDownloadPercent ?? null}
                   />
+                ) : isGenerating ? (
+                  !draft && (
+                    <div className="inline-status" role="status">
+                      <Spinner />
+                      <span>{message("activityPreparing")}</span>
+                    </div>
+                  )
                 ) : needsSttConsent && activeJob ? (
                   <div className="consent-banner" role="status">
                     <p className="m-0 text-xs">
@@ -2457,9 +2656,6 @@ export default function App() {
                       (hasChosen && !offersAudio)
                         ? []
                         : [
-                            ...(partialRecord
-                              ? [message("cachePartialNotice")]
-                              : []),
                             message("startNotice"),
                             ...(modelMissing
                               ? [message("startModelNotice", MODEL_SIZE)]
@@ -2469,7 +2665,12 @@ export default function App() {
                     help={
                       audioAction.kind === "unsupported"
                         ? undefined
-                        : message("listenHelp")
+                        : [
+                            ...(partialRecord
+                              ? [message("cachePartialNotice")]
+                              : []),
+                            message("listenHelp"),
+                          ].join(" ")
                     }
                     disabled={primaryPending || isGenerating || isTranslating}
                     onAction={() => void showSubtitles(!offersStart)}
@@ -2559,29 +2760,33 @@ export default function App() {
                 onChangeSourceLanguage={changeSourceLanguage}
                 onChangeTargetLanguage={changeTargetLanguage}
                 translating={isTranslating}
-                canTranslate={Boolean(
-                  sourceTrack &&
-                    editorText.trim() &&
-                    !loading &&
-                    !hasCueTimingErrors,
-                )}
-                onTranslate={() => void handleStartTranslation(false)}
-                onCancelTranslate={() => void handleCancelJob()}
+                showLanguageControl={true}
                 canCopy={Boolean(displayText)}
                 onCopy={() => void copy()}
                 canExport={canExport}
                 canExportTimed={canExportTimed}
-                onExport={exportView}
+                canExportPartial={canExportPartial}
+                onExport={(format, partialOnly) =>
+                  void exportView(format, partialOnly)
+                }
                 {...(coverage.complete
                   ? {}
                   : {
                       exportNote: [
-                        message("exportPartial"),
+                        message(
+                          canFinishExport
+                            ? "exportCompletesAutomatically"
+                            : "exportPartial",
+                        ),
                         coverage.readyMs !== null &&
                         coverage.readyMs !== coverage.totalMs
-                          ? `(${formatDuration(coverage.readyMs)} / ${formatDuration(coverage.totalMs ?? 0)})`
+                          ? coverage.totalMs
+                            ? `(${formatDuration(coverage.readyMs)} / ${formatDuration(coverage.totalMs)})`
+                            : `(${formatDuration(coverage.readyMs)})`
                           : "",
-                      ].join(" "),
+                      ]
+                        .filter(Boolean)
+                        .join(" "),
                     })}
                 canFinishExport={canFinishExport}
                 hasTimedCues={Boolean(cueSession)}
@@ -2603,38 +2808,91 @@ export default function App() {
                 </p>
               )}
 
-              {pendingExport && (
-                <div className="progress-meta" role="status">
-                  <span>
-                    {message(
-                      "exportWaiting",
-                      pendingExport.format.toUpperCase(),
-                    )}
+              {validExportIntent?.status === "preparing" && (
+                <JobProgress
+                  label={message(
+                    "exportWaiting",
+                    validExportIntent.format.toUpperCase(),
+                  )}
+                  percent={exportProgressPercent}
+                  cancelLabel={message("exportWaitingCancel")}
+                  onCancel={() => void clearExportIntent(validExportIntent.id)}
+                />
+              )}
+
+              {validExportIntent?.status === "ready" &&
+                !seenPreparingIntentIdsRef.current.has(
+                  validExportIntent.id,
+                ) && (
+                  <div className="progress-meta" role="status">
+                    <span className="truncate">
+                      {message(
+                        "exportReady",
+                        validExportIntent.format.toUpperCase(),
+                      )}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-6 gap-1 px-2 text-xs"
+                        onClick={() => {
+                          downloadedIntentIdsRef.current.add(
+                            validExportIntent.id,
+                          );
+                          exportTrack(
+                            validExportIntent.format,
+                            validExportIntent.view,
+                            false,
+                          );
+                          void clearExportIntent(validExportIntent.id);
+                        }}
+                      >
+                        <Download size={11} aria-hidden="true" />
+                        {message("exportSave")}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-6 w-6"
+                        aria-label={message("exportWaitingCancel")}
+                        onClick={() =>
+                          void clearExportIntent(validExportIntent.id)
+                        }
+                      >
+                        <X size={13} aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+              {validExportIntent?.status === "failed" && (
+                <div className="progress-meta" role="alert">
+                  <span className="truncate">
+                    {message(validExportIntent.errorKey ?? "exportUnfinished")}
                   </span>
                   <Button
                     variant="ghost"
                     size="icon"
                     className="h-6 w-6 shrink-0"
                     aria-label={message("exportWaitingCancel")}
-                    title={message("exportWaitingCancel")}
-                    onClick={() => setPendingExport(null)}
+                    onClick={() => void clearExportIntent(validExportIntent.id)}
                   >
                     <X size={13} aria-hidden="true" />
                   </Button>
                 </div>
               )}
 
-              {isTranslating && (
-                <JobProgress
-                  label={
-                    panelState?.translationStatus.progressText ||
-                    activeJob?.progressText ||
-                    message("translatingSubtitles")
-                  }
-                  percent={panelState?.translationStatus.progress?.percent}
-                  onCancel={() => void handleCancelJob()}
-                />
-              )}
+              {isTranslating &&
+                !isModelDownloading &&
+                validExportIntent?.status !== "preparing" &&
+                view === "translated" &&
+                !translatedTrack && (
+                  <div className="inline-status" role="status">
+                    <Spinner />
+                    <span>{message("translatingSubtitles")}</span>
+                  </div>
+                )}
 
               {!isTranslating &&
                 !needsTranslationConsent &&
@@ -2649,9 +2907,34 @@ export default function App() {
                       variant="ghost"
                       size="sm"
                       className="h-6 shrink-0 px-2 text-xs"
-                      onClick={() => void handleStartTranslation(false)}
+                      onClick={() =>
+                        void handleStartTranslation(false, false, true)
+                      }
                     >
                       {message("retry")}
+                    </Button>
+                  </div>
+                )}
+
+              {!isTranslating &&
+                !isGenerating &&
+                !needsTranslationConsent &&
+                !translationErrorKey &&
+                panelState !== null &&
+                isTranslationIncomplete(panelState) && (
+                  <div className="progress-meta" role="status">
+                    <span className="truncate">
+                      {message("translationPartialNotice")}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 shrink-0 px-2 text-xs"
+                      onClick={() =>
+                        void handleStartTranslation(false, false, true)
+                      }
+                    >
+                      {message("resumeTranslation")}
                     </Button>
                   </div>
                 )}
@@ -2728,7 +3011,17 @@ export default function App() {
               <Separator />
               <SubtitleToolbar
                 view={memoView}
-                onChangeView={setMemoView}
+                onChangeView={(next) => {
+                  setMemoView(next);
+                  if (
+                    next === "translated" &&
+                    memo.trim() &&
+                    !memoTranslatedText &&
+                    !memoTranslating
+                  ) {
+                    void handleTranslateMemo(false);
+                  }
+                }}
                 hasTranslation={Boolean(memoTranslatedText)}
                 sourceLanguage={memoSourceLanguage}
                 detectedSourceLanguage={memoDetectedLanguage}
@@ -2740,14 +3033,13 @@ export default function App() {
                   void handleChangeMemoTargetLanguage(lang)
                 }
                 translating={memoTranslating}
-                canTranslate={Boolean(memo.trim())}
-                onTranslate={() => void handleTranslateMemo(false)}
-                onCancelTranslate={invalidateMemoTranslation}
+                showLanguageControl={!startOwnsLanguages}
                 canCopy={Boolean(memoDisplayText)}
                 onCopy={() => void copyMemo()}
                 canExport={Boolean(memoDisplayText.trim())}
                 canExportTimed={false}
-                onExport={exportMemo}
+                canExportPartial={false}
+                onExport={(format) => exportMemo(format)}
                 hasTimedCues={false}
                 editorMode="text"
                 onToggleEditorMode={() => undefined}
@@ -2758,11 +3050,11 @@ export default function App() {
                 onSelectPlayer={(id) => void handleSelectPlayer(id)}
               />
 
-              {memoTranslating && (
-                <JobProgress
-                  label={message("translatingSubtitles")}
-                  onCancel={invalidateMemoTranslation}
-                />
+              {memoTranslating && memoView === "translated" && (
+                <div className="inline-status" role="status">
+                  <Spinner />
+                  <span>{message("translatingSubtitles")}</span>
+                </div>
               )}
 
               {memoNeedsConsent && (

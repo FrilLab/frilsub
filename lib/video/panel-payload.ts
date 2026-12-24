@@ -19,6 +19,7 @@ import {
 import {
   type FloatingPanelPosition,
   isActiveJobRunning,
+  panelHostFrameId,
   type TabPanelState,
 } from "./panel-state";
 import {
@@ -110,7 +111,6 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     generatingSubtitles: i18n("generatingSubtitles", "Generating subtitles…"),
     chooseSource: i18n("panelChooseSource", "Choose subtitles"),
     resume: i18n("resumeRemaining", "Generate the rest"),
-    download: i18n("download", "Download"),
     openPopup: i18n("panelOpenPopup", "Open FrilSub"),
     downloadSpeechModel: i18n("downloadAndGenerate", "Download & generate"),
     secondsBehind: i18n("panelSecondsBehind", "{s} s behind"),
@@ -257,7 +257,8 @@ export function buildFloatingPanelPayload(
     origin: state.pageOrigin,
     frameId,
     frameOrigin,
-    hostFrameId: state.panelInPlayerFrame ? frameId : 0,
+    hostFrameId: panelHostFrameId(state),
+    handover: state.panelHandover ?? 0,
     tabRevision: state.revision,
     panelClosedEpoch: state.panelClosedEpoch,
     playerId: state.selectedPlayerId,

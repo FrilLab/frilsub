@@ -11,7 +11,6 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Read the audio of videos that a page loads as one file in memory, of DASH audio stored as one file, and of media addresses without a file extension.
 - Choose the audio track the player uses, or the language the user selected, when a stream has several.
 - Start everything with one button, "Show subtitles": the video's captions, or else its media file, or else the sound of the tab, then the translation.
-- Download the shown subtitles from the floating panel.
 - Listen to the tab, with an optional permission, when a recorded video shares no captions, file or supported stream.
 - Listen to a live broadcast in the tab, for up to 2 hours of sound at a time. Its stream is never read, and protected broadcasts are refused.
 - Show the stored speech model's size in the popup and let the user delete it.
@@ -24,7 +23,8 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 ### Fixed
 
 - Keep subtitles in fullscreen for players that hide or remove what they do not know, and for players in a shadow tree. They disappeared until fullscreen ended.
-- Hide the page's panel only once the fullscreen frame shows its own, and not for the fullscreen frame of an advert. The frame's panel also goes on after Chrome restarted the background worker.
+- Show one panel only. After FrilSub was updated or reloaded with a panel open, the old panel stayed on the page next to the new one, with its old language, also in and after fullscreen. Leaving fullscreen in an embedded player also showed two panels for a moment, the returning one with an outdated language.
+- Do not show the panel in the fullscreen frame of an advert. The panel in a player's frame also goes on after Chrome restarted the background worker.
 - Translate the next video after a translation was cancelled. Every one of its cues failed, and the job still called itself finished.
 - Show the panel at once while Chrome gets a translation model. It appeared only after the download.
 - Show the translation without a further click, also after the target language changed, and never switch back from the view the user picked.

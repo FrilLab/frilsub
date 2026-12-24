@@ -251,10 +251,18 @@ describe("floating subtitle panel helpers and shared state", () => {
       isPanelRuntimeMessage({ type: "PANEL_WATCH_PLAYER", playerId: "" }),
     ).toBe(false);
     expect(
-      isPanelRuntimeMessage({ type: "PANEL_PLAYER_FULLSCREEN", active: true }),
+      isPanelRuntimeMessage({
+        type: "PANEL_PLAYER_FULLSCREEN",
+        active: true,
+        handover: 1,
+      }),
     ).toBe(true);
     expect(
-      isPanelRuntimeMessage({ type: "PANEL_PLAYER_FULLSCREEN", active: 1 }),
+      isPanelRuntimeMessage({
+        type: "PANEL_PLAYER_FULLSCREEN",
+        active: 1,
+        handover: 1,
+      }),
     ).toBe(false);
   });
 
@@ -366,11 +374,11 @@ describe("floating subtitle panel helpers and shared state", () => {
       { type: "PANEL_SELECT_SOURCE", kind: "generated", id: "g1" },
       { type: "PANEL_CONFIRM_SPEECH_MODEL" },
       { type: "PANEL_OPEN_POPUP" },
-      { type: "PANEL_EXPORT" },
     ]) {
       expect(isPanelRuntimeMessage(valid)).toBe(true);
     }
     for (const invalid of [
+      { type: "PANEL_EXPORT" },
       { type: "PANEL_REQUEST_TRANSLATE", resourceId: "" },
       { type: "PANEL_REQUEST_TRANSLATE", resume: "yes" },
       { type: "PANEL_SELECT_SOURCE", kind: "media", id: "a1" },

@@ -462,6 +462,45 @@ If detection is turned on only after a video in a frame has loaded, its file is 
 
 Not tested: Chrome's own permission prompts and a real toolbar click, YouTube with captions, a live broadcast, adverts and quality changes with this commit, listening for longer than a minute, other real sites with this commit, other computers and systems, and Chrome versions before 159.
 
+### One panel only, 2026-12-24
+
+Production build of the regression fix, Chrome 159 on macOS, Apple silicon, synthetic media, models already on the device. A script logged every panel in every frame on each drawn frame, and asked every frame for its panel controller.
+
+What went wrong, reproduced with `main` after #157 and #158:
+
+- **Two panels that stay.** Updating or reloading FrilSub cuts the open panel off from it, but it stayed on the page and put itself back when removed. Opening FrilSub again added a second panel. Both stayed visible, in fullscreen and afterwards, and only the new one followed a new language. The two different languages were a consequence, not the cause.
+- **Two panels for a moment.** When a player in a frame left fullscreen, the page showed its own panel at once, with what it knew from before, while the frame's was still being closed: about 20 ms each time, and up to 49 ms with Korean and Japanese side by side after a language change in fullscreen.
+
+| Checked | `main` | Now |
+| --- | --- | --- |
+| FrilSub reloaded with a panel open, opened again, fullscreen and back | 2 visible panels throughout | 1 |
+| 10 entries and exits in a frame, a nested frame, the page and a wrapper around the frame | about 200 ms with two panels in the frames | 0 ms in all four |
+| Korean to Japanese in fullscreen, then exit | 59–66 ms with both languages | 0 ms, Japanese |
+| Another language right after exit, 12 times | 12 of 12 kept, 586 ms with two panels | 12 of 12 kept, 0 ms |
+| 8 entries and exits as fast as possible, each layout | not measured | 1 panel, 0 ms with two |
+
+| Checked with the fix | Result | Evidence |
+| --- | --- | --- |
+| Service worker stopped 5 to 250 ms into entering and 2 to 60 ms into leaving, 10 different moments | PASS | 1 visible panel each time, never two; at most 0.5 s without one |
+| Panel moved and widened in the fullscreen frame | PASS | Same place and width on the page afterwards |
+| The page itself makes the frame fullscreen | PASS | Panel in the frame, back afterwards |
+| Native video fullscreen, in the page and in a frame | PASS | No panel, one FrilSub track with 15 cues; the track is off and empty afterwards, the page's own track untouched |
+| Fullscreen five times during speech recognition and translation, language changed in the third | PASS | One job throughout, 2 to 22 cues, 0 ms with two panels |
+| Closed in fullscreen; opened again after exit | PASS | 0 panels and 0 controllers after closing, 1 after opening |
+| Another player chosen in the popup during fullscreen | PASS | The old frame's panel is closed. None is shown while that frame still fills the screen, because its player is no longer the chosen one; 1 panel after exit |
+| Clicks sent to the covered panel of the page | PASS | Language and view unchanged |
+| Player replaced in fullscreen; navigation from fullscreen | PASS | 1 panel; 0 after navigation, 1 after opening |
+| Fullscreen, 13 page layouts; six entries and exits | PASS | As before; 1,702 frames during speech, none without its subtitle |
+| Fullscreen during speech recognition and listening in the page | PASS | Same job, one display in all 72 samples |
+| Jumps in 75-minute captions | PASS | Translated positions: median 7 ms, P95 9 ms |
+| Popup: original VTT and TXT, copy, and SRT, VTT and TXT of the translation | PASS | Copy filled the clipboard; the translation has 15 cues as SRT and as VTT; each file has its language in the name |
+
+After leaving fullscreen in a frame, the page's panel is back after a median of 60 ms, at most 110 ms (12 exits); `main` showed it at once, but outdated. The time until the panel is there in fullscreen is the same as on `main` (median 183 and 180 ms).
+
+A choice made in the frame's panel in the few milliseconds between the end of fullscreen and its closing is not taken over (8 of 8 scripted attempts); the panel that stays shows the language in use. When a player's frame is loaded again, Chrome reports the tab as loading and the panel closes, as on `main`.
+
+Not tested: real sites, Chrome's own update of an installed copy (a reload was used instead), other systems and Chrome versions before 159.
+
 ## Maintainer decisions
 
 Approved on 2026-12-18:

@@ -491,6 +491,9 @@
   "exportUnfinished": {
     "message": "Some parts could not be finished. You can export what is ready."
   },
+  "exportAlreadyPending": {
+    "message": "An export is already in progress. Cancel it before starting another."
+  },
   "subtitlesNotStored": {
     "message": "Not enough memory to keep these subtitles. Export them before you go on."
   },

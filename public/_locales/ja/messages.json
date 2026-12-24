@@ -491,6 +491,9 @@
   "exportUnfinished": {
     "message": "一部を完成できませんでした。完成した部分はエクスポートできます。"
   },
+  "exportAlreadyPending": {
+    "message": "別のエクスポートが進行中です。キャンセルしてから再試行してください。"
+  },
   "subtitlesNotStored": {
     "message": "空き容量が足りず、この字幕を保持できませんでした。先にエクスポートしてください。"
   },

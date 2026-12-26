@@ -108,9 +108,15 @@ export function inspectAIEnvironment(
   };
 }
 
+/** Codes for content without one known language, common in media files. */
+const NO_LANGUAGE = /^(?:und|mul|mis|zxx|unk|qaa)(?:-|$)/i;
+
 export function normalizeLanguageTag(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!BCP47_TAG_PATTERN.test(trimmed)) return null;
+  // Media files and pages also write `en_US`.
+  const trimmed = raw.trim().replaceAll("_", "-");
+  if (!BCP47_TAG_PATTERN.test(trimmed) || NO_LANGUAGE.test(trimmed)) {
+    return null;
+  }
   try {
     const canonical = Intl.getCanonicalLocales(trimmed)[0];
     if (canonical) return canonical;

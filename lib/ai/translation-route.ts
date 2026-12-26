@@ -285,40 +285,57 @@ export async function prepareRouteTranslator(
     return { ok: false, cancelled: false, status };
   }
 
-  const totalLegs = plan.legs.length;
-  const instances: ChromeTranslatorInstance[] = [];
-
-  for (let i = 0; i < totalLegs; i += 1) {
-    const leg = plan.legs[i];
-    if (!leg) continue;
-    const prepared = await prepareTranslator(leg.pair, {
-      ...(options.signal ? { signal: options.signal } : {}),
-      ...(options.scope ? { scope: options.scope } : {}),
-      onStateChange: (status) => {
-        if (
-          totalLegs > 1 &&
-          status.state === "downloading" &&
-          status.progress !== undefined
-        ) {
+  // Both legs start at once: a click allows downloads for a few seconds only,
+  // so the second must not wait until the first has arrived.
+  const shares = plan.legs.map(() => 0);
+  const results = await Promise.all(
+    plan.legs.map((leg, i) =>
+      prepareTranslator(leg.pair, {
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.scope ? { scope: options.scope } : {}),
+        onStateChange: (status) => {
+          if (status.state === "ready") shares[i] = 1;
+          if (shares.length === 1 || status.state !== "downloading") {
+            options.onStateChange?.(status);
+            return;
+          }
+          if (status.progress === undefined) {
+            options.onStateChange?.(status);
+            return;
+          }
+          shares[i] = Math.max(shares[i] ?? 0, status.progress);
           options.onStateChange?.({
             ...status,
-            progress: Math.min(1, (i + status.progress) / totalLegs),
+            progress: Math.min(
+              1,
+              shares.reduce((sum, share) => sum + share, 0) / shares.length,
+            ),
           });
-        } else {
-          options.onStateChange?.(status);
-        }
-      },
-    });
-
-    if (!prepared.ok) {
-      for (const inst of instances) safeDestroy(inst);
-      return {
-        ok: false,
-        cancelled: prepared.cancelled,
-        status: prepared.status,
+        },
+      }),
+    ),
+  );
+  const instances = results.flatMap((it) => (it.ok ? [it.instance] : []));
+  const failures = results.flatMap((it) => (it.ok ? [] : [it]));
+  const failed =
+    failures.find(
+      ({ status }) => status.errorCode !== "user_activation_required",
+    ) ?? failures[0];
+  if (failed) {
+    for (const inst of instances) safeDestroy(inst);
+    if (
+      !failed.cancelled &&
+      failed.status.errorCode === "user_activation_required"
+    ) {
+      // Not broken: another click gets what is still missing.
+      const status: CapabilityStatus = {
+        ...failed.status,
+        state: "downloadable",
       };
+      options.onStateChange?.(status);
+      return { ok: false, cancelled: false, status };
     }
-    instances.push(prepared.instance);
+    return { ok: false, cancelled: failed.cancelled, status: failed.status };
   }
 
   const leg1 = instances[0];

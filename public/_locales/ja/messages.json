@@ -126,7 +126,7 @@
     "message": "キャンセル"
   },
   "languageUndetermined": {
-    "message": "言語を特定できません"
+    "message": "言語を検出できませんでした。原文言語を選択してください。"
   },
   "languageUnavailable": {
     "message": "言語検出は利用できません"
@@ -255,7 +255,7 @@
     "message": "この動画には複数の言語の音声があります。聞いている言語を元の言語に選択して、もう一度お試しください。"
   },
   "translationRouteUnavailable": {
-    "message": "この言語ペアで利用できるローカル翻訳ルートがありません。"
+    "message": "この端末の Chrome では翻訳できない言語ペアです。別の言語を選択してください。"
   },
   "translationRouteSameLanguage": {
     "message": "元の言語と翻訳先の言語が同じです。"
@@ -534,13 +534,28 @@
     "message": "システム"
   },
   "settingsGroupLanguage": {
-    "message": "言語"
+    "message": "字幕の言語"
   },
   "settingsGroupModels": {
     "message": "ローカルモデル"
   },
   "settingsGroupGeneral": {
     "message": "一般"
+  },
+  "settingsMemoShortcut": {
+    "message": "テキスト翻訳のショートカット"
+  },
+  "shortcutOff": {
+    "message": "オフ"
+  },
+  "shortcutTranslate": {
+    "message": "翻訳、または原文に戻る"
+  },
+  "shortcutOriginal": {
+    "message": "原文に戻る"
+  },
+  "newLine": {
+    "message": "改行"
   },
   "settingsDefaultTarget": {
     "message": "既定の翻訳先言語"
@@ -564,10 +579,7 @@
     "message": "使用中"
   },
   "settingsTranslation": {
-    "message": "Chrome 翻訳"
-  },
-  "settingsTranslationSupported": {
-    "message": "利用可能"
+    "message": "翻訳モデル"
   },
   "settingsTranslationUnsupported": {
     "message": "利用不可"
@@ -581,8 +593,17 @@
   "settingsPairUnavailable": {
     "message": "利用不可"
   },
+  "settingsPairDownloading": {
+    "message": "ダウンロード中"
+  },
+  "settingsPairSame": {
+    "message": "同じ言語"
+  },
+  "settingsPairViaEnglish": {
+    "message": "英語を経由して翻訳します"
+  },
   "settingsTranslationManaged": {
-    "message": "組み込み翻訳モデルは Chrome がこの端末上で管理します。"
+    "message": "翻訳モデルと対応する言語ペアは Chrome がこの端末上で管理します。ペアを調べるだけではダウンロードせず、ダウンロードボタンを押したときだけ取得します。"
   },
   "settingsAutoReloadRecovery": {
     "message": "自動再読み込みリカバリ"

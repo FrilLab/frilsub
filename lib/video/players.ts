@@ -237,6 +237,42 @@ export function requiresManualPlayerSelection(
   return visiblePlaying.length !== 1;
 }
 
+/** ` · 26:36`, or the size where the length is not known. */
+export function videoPlayerDetail(
+  player: Pick<VideoPlayer, "width" | "height" | "duration">,
+): string {
+  const total = Math.round(player.duration ?? 0);
+  if (!Number.isFinite(total) || total <= 0) {
+    return ` · ${player.width}×${player.height}`;
+  }
+  const two = (value: number) => String(value).padStart(2, "0");
+  const minutes = Math.floor(total / 60);
+  const clock =
+    minutes < 60
+      ? `${minutes}:${two(total % 60)}`
+      : `${Math.floor(minutes / 60)}:${two(minutes % 60)}:${two(total % 60)}`;
+  return ` · ${clock}`;
+}
+
+/**
+ * Whether to show the video picker. Normally only when playback does not tell
+ * which video is meant, but also to correct a choice that turned out wrong.
+ */
+export function offersPlayerChoice(
+  players: readonly VideoPlayer[],
+  selectedPlayerId: string | null,
+  chosenByUser = false,
+): boolean {
+  if (requiresManualPlayerSelection(players)) return true;
+  const choices = players.filter(
+    (player) => player.visible !== false && Boolean(player.srcHash),
+  );
+  if (choices.length < 2) return false;
+  if (chosenByUser) return true;
+  const selected = choices.find(({ id }) => id === selectedPlayerId);
+  return Boolean(selected && (selected.paused || selected.ambient));
+}
+
 /**
  * Compares verified media identity without considering player dimensions or
  * duration, both of which can change while the same source remains selected.

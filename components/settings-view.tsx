@@ -1,24 +1,22 @@
-import { CircleHelp, Download, Trash2 } from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { CircleHelp, Trash2 } from "lucide-react";
+import { useCallback, useId, useRef, useState } from "react";
 import { inspectAIEnvironment } from "../lib/ai/capability";
 import {
-  areSameTranslationLanguage,
-  formatTranslationLanguageLabel,
-  TRANSLATION_CATALOG_LANGUAGES,
   type TranslationLanguagePreferences,
+  type TranslationPair,
+  translationLanguageOptions,
+  type UserPreferencesPatch,
 } from "../lib/ai/languages";
 import {
-  resolveTranslationRoute,
-  type TranslationRoutePlan,
-} from "../lib/ai/translation-route";
+  MEMO_SHORTCUTS,
+  type MemoShortcut,
+  memoShortcutKeys,
+} from "../lib/memo-editor";
 import { type UiLocalePreference, uiMessage } from "../lib/ui-locale";
+import {
+  type PreparePairOptions,
+  TranslationModels,
+} from "./translation-models";
 import { Button } from "./ui/button";
 import { Separator } from "./ui/separator";
 import { Switch } from "./ui/switch";
@@ -27,13 +25,7 @@ import { useDismiss } from "./use-dismiss";
 const message = (key: string, substitution?: string) =>
   uiMessage(key, substitution);
 
-interface PairAvailabilityRow {
-  readonly source: string;
-  readonly target: string;
-  readonly plan: TranslationRoutePlan;
-}
-
-type HelpTopic = "translation" | "reload" | "privacy";
+type HelpTopic = "translation" | "shortcut" | "reload" | "privacy";
 
 export function SettingsView({
   uiLocale = "system",
@@ -57,22 +49,20 @@ export function SettingsView({
   modelCached: boolean | null;
   storedModelBytes: number;
   isGenerating: boolean;
-  onUpdatePreferences: (patch: {
-    readonly fixedTarget?: string | null;
-    readonly autoDetectSource?: boolean;
-    readonly defaultSourceLanguage?: string;
-    readonly autoReloadRecovery?: boolean;
-  }) => void;
+  onUpdatePreferences: (patch: UserPreferencesPatch) => void;
   onDeleteModel: () => void;
   /** Gets a language pair ahead of time; runs within the user's click. */
-  onPreparePair: (source: string, target: string) => Promise<boolean>;
+  onPreparePair: (
+    pair: TranslationPair,
+    options: PreparePairOptions,
+  ) => Promise<unknown>;
   onClose: () => void;
 }) {
-  const [hasTranslatorApi, setHasTranslatorApi] = useState<boolean | null>(
-    null,
-  );
-  const [pairRows, setPairRows] = useState<readonly PairAvailabilityRow[]>([]);
-  const [preparing, setPreparing] = useState<string | null>(null);
+  const hasTranslatorApi = inspectAIEnvironment().hasTranslator;
+  const languages = translationLanguageOptions([
+    preferences.fixedTarget ?? "",
+    preferences.defaultSourceLanguage,
+  ]);
   const [openHelp, setOpenHelp] = useState<HelpTopic | null>(null);
   const viewRef = useRef<HTMLElement | null>(null);
   const helpId = useId();
@@ -82,60 +72,7 @@ export function SettingsView({
   const toggleHelp = (topic: HelpTopic) =>
     setOpenHelp((prev) => (prev === topic ? null : topic));
 
-  const effectiveTarget =
-    preferences.fixedTarget ||
-    currentTargetLanguage ||
-    preferences.globalTarget;
-
-  const relevantPairs = useMemo(() => {
-    const sources: string[] = [];
-    const addSource = (tag: string) => {
-      if (
-        tag &&
-        !areSameTranslationLanguage(tag, effectiveTarget) &&
-        !sources.includes(tag)
-      ) {
-        sources.push(tag);
-      }
-    };
-    if (currentSourceLanguage) addSource(currentSourceLanguage);
-    for (const common of ["en", "ko", "ja"]) addSource(common);
-    return sources.slice(0, 3).map((source) => ({
-      source,
-      target: effectiveTarget,
-    }));
-  }, [currentSourceLanguage, effectiveTarget]);
-
-  // Passive read-only capability check: never creates translators or downloads models.
-  useEffect(() => {
-    let mounted = true;
-    const env = inspectAIEnvironment();
-    setHasTranslatorApi(env.hasTranslator);
-    if (!env.hasTranslator) {
-      setPairRows([]);
-      return;
-    }
-    void Promise.all(
-      relevantPairs.map(async ({ source, target }) => ({
-        source,
-        target,
-        plan: await resolveTranslationRoute({
-          sourceLanguage: source,
-          targetLanguage: target,
-        }),
-      })),
-    )
-      .then((rows) => {
-        if (mounted) setPairRows(rows);
-      })
-      .catch(() => {
-        if (mounted) setPairRows([]);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [relevantPairs]);
-
+  const shortcutKeys = memoShortcutKeys(preferences.memoShortcut);
   const modelSizeLabel =
     storedModelBytes > 0
       ? `${Math.max(1, Math.round(storedModelBytes / (1024 * 1024)))} MB`
@@ -148,17 +85,6 @@ export function SettingsView({
       : modelCached
         ? message("settingsModelInstalled")
         : message("settingsModelNotDownloaded");
-
-  const routeStatusLabel = (plan: TranslationRoutePlan): string => {
-    if (plan.kind === "direct" || plan.kind === "pivot-en") {
-      if (plan.state === "ready") return message("settingsPairReady");
-      if (plan.state === "downloading") return message("aiState_downloading");
-      if (plan.state === "downloadable") {
-        return message("settingsPairDownloadable");
-      }
-    }
-    return message("settingsPairUnavailable");
-  };
 
   return (
     <section
@@ -234,9 +160,9 @@ export function SettingsView({
             }
           >
             <option value="">{message("settingsTargetAuto")}</option>
-            {TRANSLATION_CATALOG_LANGUAGES.map((tag) => (
-              <option key={tag} value={tag}>
-                {formatTranslationLanguageLabel(tag)}
+            {languages.map(({ code, label }) => (
+              <option key={code} value={code}>
+                {label}
               </option>
             ))}
           </select>
@@ -269,9 +195,9 @@ export function SettingsView({
               }
             >
               <option value="">{message("languageAuto")}</option>
-              {TRANSLATION_CATALOG_LANGUAGES.map((tag) => (
-                <option key={tag} value={tag}>
-                  {formatTranslationLanguageLabel(tag)}
+              {languages.map(({ code, label }) => (
+                <option key={code} value={code}>
+                  {label}
                 </option>
               ))}
             </select>
@@ -336,13 +262,11 @@ export function SettingsView({
               <CircleHelp size={13} aria-hidden="true" />
             </Button>
           </div>
-          <span className="settings-value">
-            {hasTranslatorApi === null
-              ? message("loading")
-              : hasTranslatorApi
-                ? message("settingsTranslationSupported")
-                : message("settingsTranslationUnsupported")}
-          </span>
+          {!hasTranslatorApi && (
+            <span className="settings-value">
+              {message("settingsTranslationUnsupported")}
+            </span>
+          )}
         </div>
 
         {openHelp === "translation" && (
@@ -351,51 +275,17 @@ export function SettingsView({
           </p>
         )}
 
-        {hasTranslatorApi && pairRows.length > 0 && (
-          <ul className="settings-pair-list">
-            {pairRows.map(({ source, target, plan }) => (
-              <li key={`${source}->${target}`} className="settings-pair-row">
-                <span className="truncate">
-                  {formatTranslationLanguageLabel(source)} →{" "}
-                  {formatTranslationLanguageLabel(target)}
-                </span>
-                {plan.requiresDownload && preparing === null ? (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="settings-icon-btn"
-                    aria-label={`${message("download")}: ${formatTranslationLanguageLabel(source)} → ${formatTranslationLanguageLabel(target)}`}
-                    title={message("download")}
-                    onClick={() => {
-                      setPreparing(source);
-                      void onPreparePair(source, target).then(async () => {
-                        const refreshed = await resolveTranslationRoute({
-                          sourceLanguage: source,
-                          targetLanguage: target,
-                        });
-                        setPairRows((rows) =>
-                          rows.map((row) =>
-                            row.source === source && row.target === target
-                              ? { ...row, plan: refreshed }
-                              : row,
-                          ),
-                        );
-                        setPreparing(null);
-                      });
-                    }}
-                  >
-                    <Download size={14} aria-hidden="true" />
-                  </Button>
-                ) : (
-                  <span className="settings-value">
-                    {preparing === source
-                      ? message("aiState_downloading")
-                      : routeStatusLabel(plan)}
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
+        {hasTranslatorApi && (
+          <TranslationModels
+            sourceLanguage={currentSourceLanguage}
+            targetLanguage={
+              preferences.fixedTarget ||
+              currentTargetLanguage ||
+              preferences.globalTarget
+            }
+            preferences={preferences}
+            onPreparePair={onPreparePair}
+          />
         )}
       </div>
 
@@ -406,6 +296,61 @@ export function SettingsView({
         <h3 className="settings-group-title">
           {message("settingsGroupGeneral")}
         </h3>
+
+        <div className="settings-row">
+          <div className="settings-label-with-help">
+            <label htmlFor="settings-memo-shortcut" className="settings-label">
+              {message("settingsMemoShortcut")}
+            </label>
+            <Button
+              variant="ghost"
+              size="icon"
+              className={`settings-icon-btn ${openHelp === "shortcut" ? "active" : ""}`}
+              aria-label={message("help")}
+              aria-expanded={openHelp === "shortcut"}
+              aria-controls={openHelp === "shortcut" ? helpId : undefined}
+              title={message("help")}
+              onClick={() => toggleHelp("shortcut")}
+            >
+              <CircleHelp size={13} aria-hidden="true" />
+            </Button>
+          </div>
+          <select
+            id="settings-memo-shortcut"
+            className="settings-select"
+            value={preferences.memoShortcut}
+            onChange={(event) =>
+              onUpdatePreferences({
+                memoShortcut: event.target.value as MemoShortcut,
+              })
+            }
+          >
+            {MEMO_SHORTCUTS.map((shortcut) => (
+              <option key={shortcut} value={shortcut}>
+                {memoShortcutKeys(shortcut).translate || message("shortcutOff")}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {openHelp === "shortcut" && (
+          <dl id={helpId} className="toolbar-popover help-text shortcut-list">
+            {[
+              [shortcutKeys.translate, "shortcutTranslate"],
+              [shortcutKeys.newLine, "newLine"],
+              ["Esc", "shortcutOriginal"],
+            ].map(
+              ([keys, label]) =>
+                keys &&
+                label && (
+                  <div key={label}>
+                    <dt>{message(label)}</dt>
+                    <dd>{keys}</dd>
+                  </div>
+                ),
+            )}
+          </dl>
+        )}
 
         <div className="settings-row">
           <div className="settings-label-with-help">

@@ -1,7 +1,4 @@
-import {
-  formatTranslationLanguageLabel,
-  TRANSLATION_CATALOG_LANGUAGES,
-} from "../ai/languages";
+import { translationLanguageOptions } from "../ai/languages";
 import { uiMessage } from "../ui-locale";
 import {
   type FailureStage,
@@ -11,13 +8,13 @@ import {
 import {
   buildOverlayCues,
   type FloatingPanelLabels,
-  type FloatingPanelLanguageOption,
   type FloatingPanelPayload,
   overlayTrackLabel,
   type PanelEmptyHintKind,
   type PanelSource,
 } from "./overlay";
 import {
+  displayedSubtitleView,
   type FloatingPanelPosition,
   isActiveJobRunning,
   isTranslationIncomplete,
@@ -27,7 +24,8 @@ import {
 } from "./panel-state";
 import {
   filterMeaningfulVideoPlayers,
-  requiresManualPlayerSelection,
+  offersPlayerChoice,
+  videoPlayerDetail,
 } from "./players";
 
 function i18n(key: string, fallback: string, sub?: string): string {
@@ -121,23 +119,6 @@ export function buildFloatingPanelLabels(
     openPopup: i18n("panelOpenPopup", "Open FrilSub"),
     downloadSpeechModel: i18n("downloadAndGenerate", "Download & generate"),
   };
-}
-
-export function buildFloatingPanelLanguageOptions(
-  extraCodes: readonly string[] = [],
-): FloatingPanelLanguageOption[] {
-  const seen = new Set<string>();
-  const codes: string[] = [];
-  for (const code of [...TRANSLATION_CATALOG_LANGUAGES, ...extraCodes]) {
-    if (code && !seen.has(code)) {
-      seen.add(code);
-      codes.push(code);
-    }
-  }
-  return codes.map((code) => ({
-    code,
-    label: formatTranslationLanguageLabel(code),
-  }));
 }
 
 /**
@@ -253,6 +234,7 @@ export function buildFloatingPanelPayload(
     Boolean(state.activeJob?.sourceId.startsWith("tab-audio:"));
 
   const consent = pendingConsent(state);
+  const view = displayedSubtitleView(state);
   // Says why no more subtitles follow, and that a click goes on.
   const endNotice = state.generationStatus.noticeKey;
   const broadcastNotice = endNotice?.startsWith("listen")
@@ -273,12 +255,18 @@ export function buildFloatingPanelPayload(
       width: p.width,
       height: p.height,
       duration: p.duration,
+      detail: videoPlayerDetail(p),
       frameId: p.frameId ?? 0,
       frameOrigin: p.frameOrigin ?? state.pageOrigin,
     })),
-    showPlayerSelector: requiresManualPlayerSelection(framePlayers),
-    view: state.view,
-    viewChosen: Boolean(state.viewChosen),
+    showPlayerSelector: offersPlayerChoice(
+      framePlayers,
+      state.selectedPlayerId,
+      state.selectedPlayerManual,
+    ),
+    view,
+    // The user did not choose what is only shown in place of a translation.
+    viewChosen: Boolean(state.viewChosen) && view === state.view,
     originalCues,
     translatedCues,
     hasOriginalTrack,
@@ -299,7 +287,7 @@ export function buildFloatingPanelPayload(
     sourceLanguage: state.sourceLanguage,
     detectedSourceLanguage: state.detectedSourceLanguage,
     targetLanguage: state.targetLanguage,
-    languageOptions: buildFloatingPanelLanguageOptions([
+    languageOptions: translationLanguageOptions([
       state.sourceLanguage,
       state.detectedSourceLanguage,
       state.targetLanguage,

@@ -1,3 +1,8 @@
+import {
+  DEFAULT_MEMO_SHORTCUT,
+  type MemoShortcut,
+  normalizeMemoShortcut,
+} from "../memo-editor";
 import { getUiLanguage } from "../ui-locale";
 import { normalizeLanguageTag, primaryLanguageSubtag } from "./capability";
 
@@ -9,6 +14,15 @@ const FIXED_TARGET_LANGUAGE_KEY = "fixedTargetLanguage";
 const AUTO_DETECT_SOURCE_KEY = "autoDetectSourceLanguage";
 const DEFAULT_SOURCE_LANGUAGE_KEY = "defaultSourceLanguage";
 const AUTO_RELOAD_RECOVERY_KEY = "autoReloadRecovery";
+const MEMO_SHORTCUT_KEY = "memoTranslateShortcut";
+const RECENT_PAIRS_KEY = "recentTranslationPairs";
+/** Pairs offered in Settings; also bounds how many are checked with Chrome. */
+export const MAX_RELEVANT_TRANSLATION_PAIRS = 6;
+
+export interface TranslationPair {
+  readonly source: string;
+  readonly target: string;
+}
 
 export interface TranslationLanguagePreferences {
   readonly globalTarget: string;
@@ -18,6 +32,10 @@ export interface TranslationLanguagePreferences {
   readonly autoDetectSource: boolean;
   readonly defaultSourceLanguage: string;
   readonly autoReloadRecovery: boolean;
+  /** Pairs the user chose or prepared, newest first. Says nothing about whether
+   *  Chrome still has their model. */
+  readonly recentPairs: readonly TranslationPair[];
+  readonly memoShortcut: MemoShortcut;
 }
 
 /**
@@ -48,6 +66,7 @@ export const TRANSLATION_CATALOG_LANGUAGES: readonly string[] = [
   "pl",
   "nl",
   "uk",
+  "lt",
   "sv",
   "cs",
   "ro",
@@ -152,6 +171,16 @@ export function areSameTranslationLanguage(a: string, b: string): boolean {
   return true;
 }
 
+const displayNames = new Map<string, Intl.DisplayNames>();
+function languageDisplayNames(locale: string): Intl.DisplayNames {
+  let names = displayNames.get(locale);
+  if (!names) {
+    names = new Intl.DisplayNames([locale], { type: "language" });
+    displayNames.set(locale, names);
+  }
+  return names;
+}
+
 export function formatTranslationLanguageLabel(
   tag: string,
   uiLocale?: string,
@@ -164,8 +193,7 @@ export function formatTranslationLanguageLabel(
       typeof Intl !== "undefined" &&
       typeof Intl.DisplayNames === "function"
     ) {
-      const formatter = new Intl.DisplayNames([locale], { type: "language" });
-      const resolved = formatter.of(canonical);
+      const resolved = languageDisplayNames(locale).of(canonical);
       if (resolved && resolved.toLowerCase() !== canonical.toLowerCase()) {
         return resolved;
       }
@@ -174,6 +202,38 @@ export function formatTranslationLanguageLabel(
     // Fall back to canonical tag.
   }
   return canonical;
+}
+
+/** Compact code for a closed selector; keeps a script that tells two apart. */
+export function shortLanguageCode(tag: string): string {
+  const [primary = tag, ...rest] = (
+    normalizeTranslationLanguageTag(tag) ?? tag
+  ).split("-");
+  return [primary.toUpperCase(), ...rest].join("-");
+}
+
+export interface TranslationLanguageOption {
+  readonly code: string;
+  /** Name in the app's display language. */
+  readonly label: string;
+  readonly short: string;
+}
+
+/**
+ * Every selectable translation language, named and sorted in the display
+ * language. The popup, Settings and the floating panel all list these.
+ */
+export function translationLanguageOptions(
+  extraCodes: readonly string[] = [],
+): TranslationLanguageOption[] {
+  const codes = new Set(
+    [...TRANSLATION_CATALOG_LANGUAGES, ...extraCodes].filter(Boolean),
+  );
+  return Array.from(codes, (code) => ({
+    code,
+    label: formatTranslationLanguageLabel(code),
+    short: shortLanguageCode(code),
+  })).sort((a, b) => a.label.localeCompare(b.label, getUiLanguage()));
 }
 
 /**
@@ -297,6 +357,63 @@ function sanitizePreferencesBySource(raw: unknown): Record<string, string> {
   return out;
 }
 
+function sanitizePairs(
+  raw: unknown,
+  limit = MAX_RELEVANT_TRANSLATION_PAIRS,
+): TranslationPair[] {
+  const pairs: TranslationPair[] = [];
+  if (!Array.isArray(raw)) return pairs;
+  for (const entry of raw as unknown[]) {
+    if (pairs.length === limit) break;
+    const { source, target } = (entry ?? {}) as Partial<TranslationPair>;
+    if (typeof source !== "string" || typeof target !== "string") continue;
+    const src = normalizeTranslationLanguageTag(source);
+    const tgt = normalizeTranslationLanguageTag(target);
+    if (
+      src &&
+      tgt &&
+      !areSameTranslationLanguage(src, tgt) &&
+      !pairs.some((pair) => pair.source === src && pair.target === tgt)
+    ) {
+      pairs.push({ source: src, target: tgt });
+    }
+  }
+  return pairs;
+}
+
+/** The few pairs worth checking with Chrome: in use, then chosen before. */
+export function relevantTranslationPairs(
+  preferences: Pick<TranslationLanguagePreferences, "recentPairs" | "bySource">,
+  current?: TranslationPair,
+): TranslationPair[] {
+  return sanitizePairs([
+    ...(current ? [current] : []),
+    ...preferences.recentPairs,
+    ...Object.entries(preferences.bySource).map(([source, target]) => ({
+      source,
+      target,
+    })),
+  ]);
+}
+
+/** Remembers a pair for Settings, without changing any language in use. */
+export async function rememberTranslationPair(
+  source: string,
+  target: string,
+): Promise<TranslationLanguagePreferences> {
+  const current = await getTranslationPreferences();
+  const recentPairs = sanitizePairs([
+    { source, target },
+    ...current.recentPairs,
+  ]);
+  try {
+    await chrome.storage.local.set({ [RECENT_PAIRS_KEY]: recentPairs });
+  } catch {
+    // The pair is still usable; it is only not listed next time.
+  }
+  return { ...current, recentPairs };
+}
+
 export async function getTranslationPreferences(): Promise<TranslationLanguagePreferences> {
   let globalTarget = "";
   let bySource: Record<string, string> = {};
@@ -304,6 +421,8 @@ export async function getTranslationPreferences(): Promise<TranslationLanguagePr
   let autoDetectSource = true;
   let defaultSourceLanguage = "";
   let autoReloadRecovery = false;
+  let recentPairs: TranslationPair[] = [];
+  let memoShortcut = DEFAULT_MEMO_SHORTCUT;
   try {
     if (typeof chrome !== "undefined" && chrome.storage?.local) {
       const localData = await chrome.storage.local.get([
@@ -313,7 +432,11 @@ export async function getTranslationPreferences(): Promise<TranslationLanguagePr
         AUTO_DETECT_SOURCE_KEY,
         DEFAULT_SOURCE_LANGUAGE_KEY,
         AUTO_RELOAD_RECOVERY_KEY,
+        RECENT_PAIRS_KEY,
+        MEMO_SHORTCUT_KEY,
       ]);
+      memoShortcut = normalizeMemoShortcut(localData[MEMO_SHORTCUT_KEY]);
+      recentPairs = sanitizePairs(localData[RECENT_PAIRS_KEY]);
       const localSaved = localData[TARGET_LANGUAGE_STORAGE_KEY];
       if (typeof localSaved === "string") {
         globalTarget = normalizeTranslationLanguageTag(localSaved) ?? "";
@@ -360,15 +483,22 @@ export async function getTranslationPreferences(): Promise<TranslationLanguagePr
     autoDetectSource,
     defaultSourceLanguage,
     autoReloadRecovery,
+    recentPairs,
+    memoShortcut,
   };
 }
 
-export async function saveUserPreferences(patch: {
+export interface UserPreferencesPatch {
   readonly fixedTarget?: string | null;
   readonly autoDetectSource?: boolean;
   readonly defaultSourceLanguage?: string;
   readonly autoReloadRecovery?: boolean;
-}): Promise<TranslationLanguagePreferences> {
+  readonly memoShortcut?: MemoShortcut;
+}
+
+export async function saveUserPreferences(
+  patch: UserPreferencesPatch,
+): Promise<TranslationLanguagePreferences> {
   const current = await getTranslationPreferences();
   const nextFixed =
     patch.fixedTarget === undefined
@@ -390,6 +520,7 @@ export async function saveUserPreferences(patch: {
     patch.autoReloadRecovery === undefined
       ? current.autoReloadRecovery
       : Boolean(patch.autoReloadRecovery);
+  const memoShortcut = patch.memoShortcut ?? current.memoShortcut;
   const nextGlobalTarget = nextFixed || current.globalTarget;
   const next: TranslationLanguagePreferences = {
     ...current,
@@ -398,6 +529,7 @@ export async function saveUserPreferences(patch: {
     autoDetectSource: nextAutoDetect,
     defaultSourceLanguage: nextDefaultSource,
     autoReloadRecovery: nextAutoReload,
+    memoShortcut,
   };
   try {
     if (typeof chrome !== "undefined" && chrome.storage?.local) {
@@ -407,6 +539,7 @@ export async function saveUserPreferences(patch: {
         [AUTO_DETECT_SOURCE_KEY]: nextAutoDetect,
         [DEFAULT_SOURCE_LANGUAGE_KEY]: nextDefaultSource,
         [AUTO_RELOAD_RECOVERY_KEY]: nextAutoReload,
+        [MEMO_SHORTCUT_KEY]: memoShortcut,
       });
     }
     if (typeof chrome !== "undefined" && chrome.storage?.session) {
@@ -434,16 +567,22 @@ export async function saveSourceTargetPreference(
   if (normSource && !areSameTranslationLanguage(normSource, normTarget)) {
     nextBySource[normSource] = normTarget;
   }
+  const recentPairs = sanitizePairs([
+    { source: normSource, target: normTarget },
+    ...current.recentPairs,
+  ]);
   const next: TranslationLanguagePreferences = {
     ...current,
     globalTarget: normTarget,
     bySource: nextBySource,
+    recentPairs,
   };
   try {
     if (typeof chrome !== "undefined" && chrome.storage?.local) {
       await chrome.storage.local.set({
         [TARGET_LANGUAGE_STORAGE_KEY]: normTarget,
         [PREFERENCES_BY_SOURCE_KEY]: nextBySource,
+        [RECENT_PAIRS_KEY]: recentPairs,
       });
     }
     if (typeof chrome !== "undefined" && chrome.storage?.session) {

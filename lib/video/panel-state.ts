@@ -957,6 +957,31 @@ export function shouldAutoTranslateAfterLanguageChange(
 }
 
 /**
+ * The view after a language change. A view the user picked stays. Otherwise a
+ * finished translation is shown, as a new one would be: the original may be in
+ * view only because the language before could not be translated.
+ */
+export function viewAfterLanguageChange(
+  existing: Pick<TabPanelState, "view" | "viewChosen">,
+  hasTranslation: boolean,
+): SubtitleViewMode {
+  return hasTranslation && !existing.viewChosen ? "translated" : existing.view;
+}
+
+/**
+ * What to show for the chosen view. Without any translation, one that failed or
+ * waits for a download leaves the original readable instead of nothing.
+ */
+export function displayedSubtitleView(state: TabPanelState): SubtitleViewMode {
+  const blocked =
+    state.translationStatus.state === "error" ||
+    state.translationStatus.state === "needs_consent";
+  return state.view === "translated" && !state.translatedTrack && blocked
+    ? "original"
+    : state.view;
+}
+
+/**
  * Explicit overlay closure stops viewing-only jobs (and always stops
  * selected-tab listening), while preserving a separately requested complete
  * export intent for direct/readable media.

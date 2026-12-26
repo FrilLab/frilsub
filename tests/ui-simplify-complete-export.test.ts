@@ -3,10 +3,11 @@ import { resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LanguageFields } from "../components/language-fields";
+import { LanguageControl } from "../components/language-control";
 import { SettingsView } from "../components/settings-view";
 import { StartAction } from "../components/start-action";
 import { SubtitleToolbar } from "../components/subtitle-toolbar";
+import { TRANSLATION_CATALOG_LANGUAGES } from "../lib/ai/languages";
 import type { ChromeAIGlobalScope } from "../lib/ai/types";
 import {
   NO_END,
@@ -1017,6 +1018,8 @@ describe("UI simplification, Settings layout, and single language control across
             autoDetectSource: true,
             defaultSourceLanguage: "",
             autoReloadRecovery: false,
+            recentPairs: [],
+            memoShortcut: "shift-enter",
           },
           currentSourceLanguage: "en",
           currentTargetLanguage: "ko",
@@ -1073,20 +1076,19 @@ describe("UI simplification, Settings layout, and single language control across
     expect(html).not.toContain('aria-label="Language settings"');
   });
 
-  it("enforces one unified language control in SubtitleToolbar (no separate Globe + Translate buttons)", () => {
+  it("has one language control, next to the translation icon, and no video picker in the toolbar", () => {
     stubLocaleChrome("en");
-    const htmlWithLang = renderToStaticMarkup(
+    const html = renderToStaticMarkup(
       createElement(SubtitleToolbar, {
         view: "original",
         onChangeView: () => undefined,
         hasTranslation: false,
         sourceLanguage: "",
-        detectedSourceLanguage: "en",
-        targetLanguage: "ko",
+        detectedSourceLanguage: "ko",
+        targetLanguage: "en",
         onChangeSourceLanguage: () => undefined,
         onChangeTargetLanguage: () => undefined,
         translating: false,
-        showLanguageControl: true,
         canCopy: true,
         onCopy: () => undefined,
         canExport: true,
@@ -1097,66 +1099,53 @@ describe("UI simplification, Settings layout, and single language control across
         onToggleEditorMode: () => undefined,
         isEdited: false,
         onRevertEdits: () => undefined,
-        players: [],
-        selectedPlayerId: null,
-        onSelectPlayer: () => undefined,
       }),
     );
-    expect(
-      (htmlWithLang.match(/aria-label="Language settings"/g) ?? []).length,
-    ).toBe(1);
-    expect(htmlWithLang).not.toContain('aria-label="Translate"');
-
-    // When StartAction owns language control before subtitles exist, toolbar hides its trigger.
-    const htmlWithoutLang = renderToStaticMarkup(
-      createElement(SubtitleToolbar, {
-        view: "original",
-        onChangeView: () => undefined,
-        hasTranslation: false,
-        sourceLanguage: "",
-        detectedSourceLanguage: "",
-        targetLanguage: "ko",
-        onChangeSourceLanguage: () => undefined,
-        onChangeTargetLanguage: () => undefined,
-        translating: false,
-        showLanguageControl: false,
-        canCopy: false,
-        onCopy: () => undefined,
-        canExport: false,
-        canExportTimed: false,
-        onExport: () => undefined,
-        hasTimedCues: false,
-        editorMode: "text",
-        onToggleEditorMode: () => undefined,
-        isEdited: false,
-        onRevertEdits: () => undefined,
-        players: [],
-        selectedPlayerId: null,
-        onSelectPlayer: () => undefined,
-      }),
+    expect(html.match(/<fieldset/g)).toHaveLength(1);
+    // Always there, with nothing to open first and no row of its own.
+    expect(html.match(/<select/g)).toHaveLength(2);
+    expect(html).toContain("Auto (KO)");
+    expect(html).toContain('title="Source: Auto (Korean)"');
+    expect(html).toContain('title="Target: English"');
+    expect(html).not.toContain('role="tablist"');
+    expect(html).not.toContain('aria-label="Translate"');
+    expect(html.indexOf("<fieldset")).toBeLessThan(
+      html.indexOf('aria-label="Translation"'),
     );
-    expect(htmlWithoutLang).not.toContain('aria-label="Language settings"');
-    expect(htmlWithoutLang).not.toContain('role="tablist"');
-    expect(htmlWithoutLang).toContain('aria-label="Translation"');
-    expect(htmlWithoutLang).toContain('aria-pressed="false"');
+    const popup = readFileSync(
+      resolve(process.cwd(), "entrypoints/popup/App.tsx"),
+      "utf8",
+    );
+    expect(popup).not.toContain("<LanguageControl");
+    expect(popup).not.toContain("Globe");
   });
 
-  it("renders LanguageFields as a compact single row [Auto (EN)] -> [Target]", () => {
-    stubLocaleChrome("en");
-    const html = renderToStaticMarkup(
-      createElement(LanguageFields, {
-        sourceLanguage: "",
-        detectedSourceLanguage: "en",
-        targetLanguage: "ko",
-        onChangeSourceLanguage: () => undefined,
-        onChangeTargetLanguage: () => undefined,
-      }),
-    );
-    expect(html).toContain("language-pair-row");
-    expect(html).toContain("Auto (EN)");
-    expect(html).toContain('aria-label="Source"');
-    expect(html).toContain('aria-label="Target"');
-  });
+  for (const [locale, auto, german, title] of [
+    ["en", "Auto", "German", "Source"],
+    ["ko", "자동", "독일어", "원문 언어"],
+    ["ja", "自動", "ドイツ語", "原文言語"],
+  ] as const) {
+    it(`shows short codes over lists of localized names (${locale})`, () => {
+      stubLocaleChrome(locale);
+      const html = renderToStaticMarkup(
+        createElement(LanguageControl, {
+          sourceLanguage: "",
+          detectedSourceLanguage: "de",
+          targetLanguage: "zh-Hant",
+          onChangeSourceLanguage: () => undefined,
+          onChangeTargetLanguage: () => undefined,
+        }),
+      );
+      expect(html).toContain(`${auto} (DE)`);
+      expect(html).toContain(`${auto} (${german})`);
+      expect(html).toContain(">ZH-Hant<");
+      expect(html).toContain(`aria-label="${title}"`);
+      expect(html.match(/<select/g)).toHaveLength(2);
+      expect(html.match(/<option/g)).toHaveLength(
+        TRANSLATION_CATALOG_LANGUAGES.length * 2 + 1,
+      );
+    });
+  }
 
   it("preserves original subtitle download bytes without alteration", () => {
     const raw =
@@ -1227,7 +1216,6 @@ describe("PR #161 review regressions (P1 & P2)", () => {
     expect(extractBlock("const exportView =")).toContain(
       "exportTrack(format, view)",
     );
-    expect(popupSrc.match(/showLanguageControl=\{false\}/g)).toHaveLength(2);
     expect(popupSrc).not.toContain("languages={jobLanguages}");
   });
 

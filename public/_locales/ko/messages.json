@@ -126,7 +126,7 @@
     "message": "취소"
   },
   "languageUndetermined": {
-    "message": "언어를 확인하지 못했습니다"
+    "message": "언어를 감지하지 못했습니다. 원문 언어를 선택하세요."
   },
   "languageUnavailable": {
     "message": "언어 감지를 사용할 수 없습니다"
@@ -255,7 +255,7 @@
     "message": "이 동영상에는 여러 언어의 오디오가 있습니다. 듣고 있는 언어를 원본 언어로 선택한 뒤 다시 시도하세요."
   },
   "translationRouteUnavailable": {
-    "message": "이 언어 쌍에 사용할 수 있는 로컬 번역 경로가 없습니다."
+    "message": "이 기기의 Chrome에서 번역할 수 없는 언어 쌍입니다. 다른 언어를 선택하세요."
   },
   "translationRouteSameLanguage": {
     "message": "원본 언어와 대상 언어가 같습니다."
@@ -534,13 +534,28 @@
     "message": "시스템"
   },
   "settingsGroupLanguage": {
-    "message": "언어"
+    "message": "자막 언어"
   },
   "settingsGroupModels": {
     "message": "로컬 모델"
   },
   "settingsGroupGeneral": {
     "message": "일반"
+  },
+  "settingsMemoShortcut": {
+    "message": "텍스트 번역 단축키"
+  },
+  "shortcutOff": {
+    "message": "사용 안 함"
+  },
+  "shortcutTranslate": {
+    "message": "번역 또는 원문으로 돌아가기"
+  },
+  "shortcutOriginal": {
+    "message": "원문으로 돌아가기"
+  },
+  "newLine": {
+    "message": "줄바꿈"
   },
   "settingsDefaultTarget": {
     "message": "기본 번역 언어"
@@ -564,10 +579,7 @@
     "message": "사용 중"
   },
   "settingsTranslation": {
-    "message": "Chrome 내장 번역"
-  },
-  "settingsTranslationSupported": {
-    "message": "지원됨"
+    "message": "번역 모델"
   },
   "settingsTranslationUnsupported": {
     "message": "사용 불가"
@@ -581,8 +593,17 @@
   "settingsPairUnavailable": {
     "message": "사용 불가"
   },
+  "settingsPairDownloading": {
+    "message": "다운로드 중"
+  },
+  "settingsPairSame": {
+    "message": "같은 언어"
+  },
+  "settingsPairViaEnglish": {
+    "message": "영어를 거쳐 번역합니다"
+  },
   "settingsTranslationManaged": {
-    "message": "내장 번역 모델은 Chrome이 이 기기에서 직접 관리합니다."
+    "message": "이 기기의 번역 모델과 지원 언어 쌍은 Chrome이 관리합니다. 언어 쌍을 조회해도 내려받지 않으며, 다운로드 버튼을 눌러야만 내려받습니다."
   },
   "settingsAutoReloadRecovery": {
     "message": "자동 새로고침 복구"

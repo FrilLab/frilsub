@@ -18,6 +18,8 @@ export interface OverlayCue {
 export interface FloatingPanelLanguageOption {
   readonly code: string;
   readonly label: string;
+  /** Code shown while the list is closed. */
+  readonly short?: string;
 }
 
 export type PanelEmptyHintKind =
@@ -73,10 +75,10 @@ export interface FloatingPanelPayload {
   readonly tabRevision: number;
   readonly panelClosedEpoch: number;
   readonly playerId: string | null;
-  readonly players: readonly Pick<
+  readonly players: readonly (Pick<
     VideoPlayer,
     "id" | "width" | "height" | "duration" | "frameId" | "frameOrigin"
-  >[];
+  > & { readonly detail?: string })[];
   readonly showPlayerSelector?: boolean;
   readonly view: SubtitleViewMode;
   /** The user picked this view, so nothing but another click changes it. */
@@ -2505,7 +2507,8 @@ export function mountFloatingSubtitlePanel(
       payload.targetLanguage,
     );
     const shortLanguage = (code: string) =>
-      code ? (code.split("-")[0] ?? code).toUpperCase() : labels.autoLanguage;
+      payload.languageOptions.find((o) => o.code === code)?.short ??
+      (code.toUpperCase() || labels.autoLanguage);
     srcShortLabel.textContent = payload.sourceLanguage
       ? shortLanguage(payload.sourceLanguage)
       : payload.detectedSourceLanguage
@@ -2519,7 +2522,7 @@ export function mountFloatingSubtitlePanel(
         playerSelect,
         payload.players.map((p, idx) => ({
           value: p.id,
-          text: `${labels.videoPlayer} ${idx + 1} · ${p.width}×${p.height}${p.duration ? ` · ${Math.round(p.duration)}s` : ""}`,
+          text: `${labels.videoPlayer} ${idx + 1}${p.detail ?? ""}`,
         })),
         payload.playerId ?? "",
       );

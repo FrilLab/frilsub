@@ -57,7 +57,7 @@ import {
   WHISPER_AUTO_LANGUAGE,
 } from "./languages";
 import { trimOverlappingBoundaryDuplicate } from "./pipeline";
-import { STT_INTERRUPTED } from "./whisper-model";
+import { STT_ENGINE_LOST, STT_INTERRUPTED } from "./whisper-model";
 import { createWindowFeed, type WindowFeed } from "./window-feed";
 
 export type ProgressiveJobMode = "generate-only" | "generate-and-translate";
@@ -1430,6 +1430,16 @@ export async function runProgressiveSubtitleJob(
             elapsedMs: Math.max(0, now() - startTime),
           };
         }
+        if (error instanceof Error && error.message === STT_ENGINE_LOST) {
+          // Choosing a language would not help.
+          return {
+            ok: false,
+            status: "failed",
+            errorCode: STT_ENGINE_LOST,
+            message: "Speech recognition stopped working.",
+            elapsedMs: Math.max(0, now() - startTime),
+          };
+        }
         return {
           ok: false,
           status: "language_required",
@@ -1781,6 +1791,10 @@ export async function runProgressiveSubtitleJob(
         }
         feed.settle("failed");
         failedSttChunkIndices.push(i);
+        if (error instanceof Error && error.message === STT_ENGINE_LOST) {
+          // What was recognized stays, and the rest can be resumed.
+          break;
+        }
       } finally {
         // Release window audio immediately after transcription.
         currentChunk = null;

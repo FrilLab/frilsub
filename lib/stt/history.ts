@@ -5,7 +5,7 @@ import { NO_END } from "../audio/windowed-decoder";
 import { isAutoSpeechLanguage, normalizeWhisperLanguage } from "./languages";
 
 export const MAX_GENERATED_PER_TAB = 10;
-/** Two hours of fast speech. The text counts twice: as a whole and per cue. */
+/** Four hours of fast speech. The whole text only repeats the cues. */
 export const MAX_GENERATED_TRACK_CHARS = 400_000;
 export const MAX_CACHED_TRANSLATIONS_PER_RECORD = 6;
 /** Records in use are kept beyond this; Chrome's own limit is 10 MB. */
@@ -377,11 +377,9 @@ export function findMatchingCachedTranslation(
 }
 
 function trackCharCount(track: SubtitleTrack): number {
-  const cueChars =
-    track.timing === "timed"
-      ? track.cues.reduce((sum, cue) => sum + cue.text.length, 0)
-      : 0;
-  return track.plainText.length + cueChars;
+  return track.timing === "timed"
+    ? track.cues.reduce((sum, cue) => sum + cue.text.length, 0)
+    : track.plainText.length;
 }
 
 function stripOriginalBytes(track: SubtitleTrack): SubtitleTrack {

@@ -14,6 +14,8 @@ import {
   isAutoSpeechLanguage,
   isWhisperModelCached,
   normalizeWhisperLanguage,
+  STT_ENGINE_LOST,
+  STT_INTERRUPTED,
   WHISPER_BASE_Q8_ENGINE_ID,
   WHISPER_BASE_Q8_TOTAL_BYTES,
   type WhisperSupportedLanguage,
@@ -74,6 +76,16 @@ export function recognitionThreads(
  */
 const MIN_THREADS_BEFORE_GPU = 3;
 
+/**
+ * A worker that runs out of memory can die without any event. No piece of sound
+ * takes a slow computer this long. Counted in steps, so that the time a
+ * computer sleeps is not counted.
+ */
+const ANSWER_CHECK_MS = 10_000;
+const MAX_ANSWER_CHECKS = 24;
+/** New workers in one job; one that keeps dying will not get better. */
+const MAX_RESTARTS = 2;
+
 type WorkerPayload =
   | {
       readonly type: "init";
@@ -106,10 +118,14 @@ function createStopFlag(): Int32Array | undefined {
     : undefined;
 }
 
+const isAbortError = (error: unknown): boolean =>
+  error instanceof DOMException && error.name === "AbortError";
+
 class WorkerRpcClient {
   readonly stopFlag = createStopFlag();
   private nextId = 1;
   private disposed = false;
+  private failure: Error | null = null;
   private readonly pending = new Map<
     number,
     {
@@ -128,8 +144,21 @@ class WorkerRpcClient {
       else entry.reject(new Error(response.error));
     };
     this.worker.onerror = (event) => {
-      this.failAll(new Error(event.message || "Whisper worker error"));
+      this.fail(new Error(event.message || "Whisper worker error"));
     };
+  }
+
+  /** The worker died by itself, and was not closed or cancelled. */
+  get lost(): boolean {
+    return this.failure !== null;
+  }
+
+  /** Gives the worker up; `lost` tells so from now on. */
+  fail(error: Error): void {
+    if (this.disposed) return;
+    this.failure = error;
+    this.failAll(error);
+    this.terminate();
   }
 
   private failAll(error: Error): void {
@@ -148,7 +177,9 @@ class WorkerRpcClient {
     },
   ): Promise<WhisperWorkerResponse> {
     if (this.disposed) {
-      return Promise.reject(new Error("Whisper worker already disposed"));
+      return Promise.reject(
+        this.failure ?? new Error("Whisper worker already disposed"),
+      );
     }
     if (options?.signal?.aborted) {
       return Promise.reject(new DOMException("Aborted", "AbortError"));
@@ -156,6 +187,7 @@ class WorkerRpcClient {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const onAbort = () => {
+        settled();
         this.pending.delete(id);
         this.terminate();
         reject(new DOMException("Aborted", "AbortError"));
@@ -167,7 +199,15 @@ class WorkerRpcClient {
       options?.interrupt?.addEventListener("abort", onInterrupt, {
         once: true,
       });
+      let checks = 0;
+      const watch = setInterval(() => {
+        checks += 1;
+        if (checks >= MAX_ANSWER_CHECKS) {
+          this.fail(new Error("Whisper worker does not answer"));
+        }
+      }, ANSWER_CHECK_MS);
       const settled = () => {
+        clearInterval(watch);
         options?.signal?.removeEventListener("abort", onAbort);
         options?.interrupt?.removeEventListener("abort", onInterrupt);
       };
@@ -393,13 +433,14 @@ export function createWhisperLocalSttEngine(
       try {
         // A failed start leaves the runtime unusable, so retry in a new worker.
         const threads = recognitionThreads();
-        const { client: activeClient, backend } = await start(
+        let active = await start(
           threads,
           threads < MIN_THREADS_BEFORE_GPU,
         ).catch((error: unknown) => {
           if (threads === 1 || prepOptions.signal?.aborted) throw error;
           return start(1, true);
         });
+        const { backend } = active;
         prepOptions.onStateChange?.({
           engineId: WHISPER_BASE_Q8_ENGINE_ID,
           state: "ready",
@@ -408,6 +449,43 @@ export function createWhisperLocalSttEngine(
           modelSizeBytes: WHISPER_BASE_Q8_TOTAL_BYTES,
         });
 
+        let restarts = 0;
+        /** Asks the worker, and once it died, a new one on the processor. */
+        const request = async (
+          // The samples are transferred, so each attempt needs its own copy and
+          // the caller's buffer stays safe to clear.
+          payload: () => Extract<WorkerPayload, { samples: Float32Array }>,
+          requestOptions?: { signal?: AbortSignal; interrupt?: AbortSignal },
+        ): Promise<WhisperWorkerResponse> => {
+          while (true) {
+            if (active.client.lost) {
+              if (restarts >= MAX_RESTARTS) throw new Error(STT_ENGINE_LOST);
+              restarts += 1;
+              active = await start(1, false).catch((error: unknown) => {
+                if (isAbortError(error)) throw error;
+                throw new Error(STT_ENGINE_LOST);
+              });
+            }
+            const message = payload();
+            try {
+              return await active.client.request(message, {
+                ...requestOptions,
+                transfer: [message.samples.buffer as ArrayBuffer],
+              });
+            } catch (error) {
+              // A lost GPU answers every later request with an error too.
+              if (
+                active.backend === "webgpu" &&
+                !isAbortError(error) &&
+                !(error instanceof Error && error.message === STT_INTERRUPTED)
+              ) {
+                active.client.fail(error as Error);
+              }
+              if (!active.client.lost) throw error;
+            }
+          }
+        };
+
         const session: LocalSttSession = {
           engineId: `${WHISPER_BASE_Q8_ENGINE_ID}:${backend}`,
           timingProvenance: "accurate",
@@ -415,20 +493,14 @@ export function createWhisperLocalSttEngine(
             input: LocalSttLanguageDetectInput,
             detectOptions?: { signal?: AbortSignal },
           ): Promise<LocalSttLanguageDetectionResult> {
-            const copy = new Float32Array(input.samples);
             const reply = await timed("detect-language", () =>
-              activeClient.request(
-                {
+              request(
+                () => ({
                   type: "detectLanguage",
-                  samples: copy,
+                  samples: new Float32Array(input.samples),
                   sampleRate: input.sampleRate,
-                },
-                {
-                  ...(detectOptions?.signal
-                    ? { signal: detectOptions.signal }
-                    : {}),
-                  transfer: [copy.buffer],
-                },
+                }),
+                detectOptions,
               ),
             );
             if (!reply.ok || reply.type !== "detectLanguage") {
@@ -448,20 +520,15 @@ export function createWhisperLocalSttEngine(
                 `Unsupported Whisper speech language: ${input.language}`,
               );
             }
-            // Transfer a dedicated copy so the caller's chunk buffer stays safe to zero.
-            const copy = new Float32Array(input.samples);
             const reply = await timed("recognize", () =>
-              activeClient.request(
-                {
+              request(
+                () => ({
                   type: "transcribe",
-                  samples: copy,
+                  samples: new Float32Array(input.samples),
                   durationMs: input.durationMs,
                   language: chunkLang,
-                },
-                {
-                  ...chunkOptions,
-                  transfer: [copy.buffer],
-                },
+                }),
+                chunkOptions,
               ),
             );
             if (!reply.ok || reply.type !== "transcribe") {
@@ -469,7 +536,7 @@ export function createWhisperLocalSttEngine(
             }
             return reply.output;
           },
-          destroy: () => activeClient.destroy(),
+          destroy: () => active.client.destroy(),
         };
 
         return { ok: true, session };

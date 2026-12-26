@@ -1028,6 +1028,7 @@ describe("UI simplification, Settings layout, and single language control across
           isGenerating: false,
           onUpdatePreferences: () => undefined,
           onDeleteModel: () => undefined,
+          onOpenGuide: () => undefined,
           onPreparePair: async () => true,
           onClose: () => undefined,
         }),

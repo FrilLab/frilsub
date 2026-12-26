@@ -39,6 +39,7 @@ export function SettingsView({
   onUpdatePreferences,
   onDeleteModel,
   onPreparePair,
+  onOpenGuide,
   onClose,
 }: {
   uiLocale?: UiLocalePreference;
@@ -56,6 +57,7 @@ export function SettingsView({
     pair: TranslationPair,
     options: PreparePairOptions,
   ) => Promise<unknown>;
+  onOpenGuide: () => void;
   onClose: () => void;
 }) {
   const hasTranslatorApi = inspectAIEnvironment().hasTranslator;
@@ -411,6 +413,18 @@ export function SettingsView({
             {message("settingsPrivacySummary")}
           </p>
         )}
+
+        <div className="settings-row">
+          <span className="settings-label">{message("guideTitle")}</span>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs"
+            onClick={onOpenGuide}
+          >
+            {message("guideOpen")}
+          </Button>
+        </div>
       </div>
     </section>
   );

@@ -1,4 +1,11 @@
-import { Clock, Copy, Download, Languages, RotateCcw } from "lucide-react";
+import {
+  Clock,
+  Copy,
+  Download,
+  Languages,
+  RotateCcw,
+  Trash2,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { uiMessage } from "../lib/ui-locale";
 import type { SubtitleViewMode } from "../lib/video/panel-state";
@@ -23,6 +30,7 @@ export function SubtitleToolbar({
   onChangeTargetLanguage,
   canCopy,
   onCopy,
+  onClear,
   canExport,
   canExportTimed,
   onExport,
@@ -47,6 +55,8 @@ export function SubtitleToolbar({
   translating: boolean;
   canCopy: boolean;
   onCopy: () => void;
+  /** Empties the text editor. Subtitles of a video have no such button. */
+  onClear?: (() => void) | undefined;
   canExport: boolean;
   canExportTimed: boolean;
   /** Immediately export currently available cues. */
@@ -132,18 +142,6 @@ export function SubtitleToolbar({
           <Button
             variant="ghost"
             size="icon"
-            className="toolbar-icon-btn"
-            aria-label={message("copy")}
-            title={message("copy")}
-            disabled={!canCopy}
-            onClick={onCopy}
-          >
-            <Copy size={14} aria-hidden="true" />
-          </Button>
-
-          <Button
-            variant="ghost"
-            size="icon"
             className={`toolbar-icon-btn ${openMenu === "export" ? "active" : ""}`}
             aria-label={message("exportSubtitles")}
             aria-expanded={openMenu === "export"}
@@ -155,6 +153,32 @@ export function SubtitleToolbar({
             }
           >
             <Download size={14} aria-hidden="true" />
+          </Button>
+
+          {onClear && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="toolbar-icon-btn"
+              aria-label={message("memoClear")}
+              title={message("memoClear")}
+              disabled={!canCopy}
+              onClick={onClear}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+            </Button>
+          )}
+
+          <Button
+            variant="ghost"
+            size="icon"
+            className="toolbar-icon-btn"
+            aria-label={message("copy")}
+            title={message("copy")}
+            disabled={!canCopy}
+            onClick={onCopy}
+          >
+            <Copy size={14} aria-hidden="true" />
           </Button>
         </div>
       </div>

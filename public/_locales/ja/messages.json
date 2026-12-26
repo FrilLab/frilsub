@@ -266,9 +266,6 @@
   "generateAndTranslateSubtitles": {
     "message": "生成して翻訳"
   },
-  "cachePartialNotice": {
-    "message": "途中まで生成された字幕です。"
-  },
   "resumeRemaining": {
     "message": "字幕を再開"
   },
@@ -455,9 +452,6 @@
   "help": {
     "message": "ヘルプ"
   },
-  "listenHelp": {
-    "message": "検証済みの字幕を優先して使用し、ない場合は許可されたメディアを読み取るか、再生中のタブ音声を聞き取ります。聞き取り方式は再生した部分だけが数秒遅れて生成されます。動画に字幕がある場合は、プレーヤーで字幕をオフ・オンにする方が速く済みます。モデルと設定は設定画面で管理できます。"
-  },
   "activityPreparing": {
     "message": "準備中"
   },
@@ -619,5 +613,47 @@
   },
   "settingsPrivacySummary": {
     "message": "音声と字幕はこの端末内でのみ処理されます。アカウント・テレメトリ・外部AI APIは使用しません。生音声は保存されず、タブのデータは移動・OFF・タブを閉じると消去されます。"
+  },
+  "startConfirm": {
+    "message": "開始"
+  },
+  "guideTitle": {
+    "message": "使い方"
+  },
+  "guideOpen": {
+    "message": "表示"
+  },
+  "guideDetectTitle": {
+    "message": "サイトでオンにする"
+  },
+  "guideDetectText": {
+    "message": "右上のスイッチを ON にすると、そのサイトの動画の字幕を探します。"
+  },
+  "guideStartTitle": {
+    "message": "字幕を表示"
+  },
+  "guideStartText": {
+    "message": "上の字幕アイコンを押します。字幕のない動画は、音声を読み取るか、このタブの音を聞いて字幕を作ります。すべて端末内で処理します。"
+  },
+  "guideTranslateTitle": {
+    "message": "翻訳する"
+  },
+  "guideTranslateText": {
+    "message": "言語を選び、翻訳アイコンで原文と翻訳を切り替えます。"
+  },
+  "guideTextTitle": {
+    "message": "自分のテキストを翻訳"
+  },
+  "guideTextText": {
+    "message": "OFF のままでもテキストの入力や貼り付けができます。右側のボタンで保存、消去、コピーします。"
+  },
+  "memoClear": {
+    "message": "テキストを消去"
+  },
+  "memoCleared": {
+    "message": "テキストを消去しました"
+  },
+  "undo": {
+    "message": "元に戻す"
   }
 }

@@ -266,9 +266,6 @@
   "generateAndTranslateSubtitles": {
     "message": "Generate & translate"
   },
-  "cachePartialNotice": {
-    "message": "Unfinished subtitles."
-  },
   "resumeRemaining": {
     "message": "Resume subtitles"
   },
@@ -455,9 +452,6 @@
   "help": {
     "message": "Help"
   },
-  "listenHelp": {
-    "message": "FrilSub uses verified captions first, then reads authorized media, or listens to this tab while the video plays. Listening only subtitles played parts a few seconds behind. Turning captions off and on in the player is faster when available. Manage models and preferences in Settings."
-  },
   "activityPreparing": {
     "message": "Preparing"
   },
@@ -619,5 +613,47 @@
   },
   "settingsPrivacySummary": {
     "message": "Audio and subtitles stay on this device. No account, no telemetry, no remote AI APIs. Raw audio is never saved, and tab data clears on navigation, OFF, or tab close."
+  },
+  "startConfirm": {
+    "message": "Start"
+  },
+  "guideTitle": {
+    "message": "How to use"
+  },
+  "guideOpen": {
+    "message": "Show"
+  },
+  "guideDetectTitle": {
+    "message": "Turn it on for a site"
+  },
+  "guideDetectText": {
+    "message": "Switch ON at the top right, and FrilSub finds the subtitles of that site's videos."
+  },
+  "guideStartTitle": {
+    "message": "Get subtitles"
+  },
+  "guideStartText": {
+    "message": "Press the subtitle icon at the top. If a video has none, FrilSub makes them from its audio or by listening to this tab. Everything stays on your device."
+  },
+  "guideTranslateTitle": {
+    "message": "Translate"
+  },
+  "guideTranslateText": {
+    "message": "Choose the languages, then switch between original and translation with the translate icon."
+  },
+  "guideTextTitle": {
+    "message": "Translate your own text"
+  },
+  "guideTextText": {
+    "message": "Type or paste text even when FrilSub is OFF. You can save, clear or copy it on the right."
+  },
+  "memoClear": {
+    "message": "Clear text"
+  },
+  "memoCleared": {
+    "message": "Text cleared"
+  },
+  "undo": {
+    "message": "Undo"
   }
 }

@@ -7,11 +7,13 @@ import {
 import {
   areSameTranslationLanguage,
   getTranslationPreferences,
+  isSameSpokenLanguage,
   normalizeTranslationLanguageTag,
   resolveDefaultTargetLanguage,
   resolveSourceLanguage,
   saveSourceTargetPreference,
 } from "../lib/ai/languages";
+import { detectLanguageWithoutModel } from "../lib/ai/subtitle-language";
 import {
   describeVideoElementMedia,
   detectAudioResource,
@@ -60,6 +62,7 @@ import {
   isPanelRuntimeMessage,
   isRunnerRuntimeMessage,
 } from "../lib/messaging";
+import { videoPageKey } from "../lib/page-key";
 import {
   hasHostAccess,
   isReplayable,
@@ -92,17 +95,25 @@ import { isAutoSpeechLanguage } from "../lib/stt/languages";
 import { detectSubtitle } from "../lib/subtitles/detector";
 import { evaluateTabExportCoverage } from "../lib/subtitles/export-coverage";
 import { buildExportFile } from "../lib/subtitles/export-file";
-import { fetchSubtitle } from "../lib/subtitles/fetcher";
-import { parseSubtitleTrack } from "../lib/subtitles/parser";
+import {
+  fetchSubtitle,
+  isPermanentFetchFailure,
+} from "../lib/subtitles/fetcher";
+import {
+  encodeSubtitleBytes,
+  parseSubtitleTrack,
+} from "../lib/subtitles/parser";
 import {
   createDerivedTimedTrack,
   createUntimedSubtitleTrack,
+  serializeSubtitleTrack,
 } from "../lib/subtitles/serializer";
 import {
   assessSubtitleOwnership,
   validateNativeSubtitleTrack,
   validateParsedSubtitleContent,
 } from "../lib/subtitles/validation";
+import { createTabRevisions } from "../lib/tab-revisions";
 import {
   audioActionHistory,
   isAcquisitionFailure,
@@ -205,10 +216,10 @@ import type {
 
 const MAX_IN_FLIGHT = 2;
 const requests = new Map<AbortController, number>();
-let queue: Promise<void> = Promise.resolve();
-let sequence = 0;
-let globalRevision = 0;
-const tabRevisions = new Map<number, number>();
+const revisions = createTabRevisions();
+// Nothing is compared or stored before the revisions of an earlier service
+// worker are back.
+let queue: Promise<void> = revisions.ready;
 
 /** The page that runs subtitle jobs. */
 const runner = createRunnerLauncher();
@@ -274,7 +285,7 @@ const NO_SUBTITLES = {
 } as const satisfies Partial<TabPanelState>;
 
 function revisionFor(tabId: number): number {
-  return Math.max(globalRevision, tabRevisions.get(tabId) ?? 0);
+  return revisions.current(tabId);
 }
 
 function serial<T>(operation: () => Promise<T>): Promise<T> {
@@ -287,11 +298,7 @@ function serial<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 function invalidate(tabId?: number) {
-  sequence += 1;
-  if (tabId === undefined) {
-    globalRevision = sequence;
-    tabRevisions.clear();
-  } else tabRevisions.set(tabId, sequence);
+  revisions.invalidate(tabId);
   for (const [controller, id] of requests) {
     if (tabId === undefined || id === tabId) controller.abort();
   }
@@ -941,12 +948,35 @@ const capture = createCaptureListener((details): undefined => {
     )?.value ?? "";
   const contentType = headerValue("content-type");
 
+  if (
+    details.type === "sub_frame" &&
+    details.statusCode >= 200 &&
+    details.statusCode !== 204 &&
+    (details.statusCode < 300 || details.statusCode >= 400) &&
+    !/^\s*attachment/i.test(headerValue("content-disposition"))
+  ) {
+    // The frame of the chosen player goes to another page; Chrome tells
+    // nothing about that when only the tab's own address is watched.
+    void serial(async () => {
+      const state = await getTabPanelState(details.tabId);
+      const player = state?.players.find(
+        ({ id }) => id === state.selectedPlayerId,
+      );
+      if (!player || player.frameId !== details.frameId) return;
+      const tab = await chrome.tabs.get(details.tabId);
+      invalidate(details.tabId);
+      await forgetPage(details.tabId, tab.url);
+    }).catch(() => undefined);
+    return;
+  }
+
   if (isReplayable(details.method, details.statusCode, details.type)) {
     if (isSafeSubtitleMime(contentType)) {
       const candidate = detectSubtitle(details.url, contentType);
       if (candidate && webOrigin(details.url)) {
-        const observedRevision = revisionFor(details.tabId);
+        const observed = revisions.observe(details.tabId);
         void serial(async () => {
+          const observedRevision = await observed;
           const origin = await authorizedOrigin(details.tabId);
           if (
             !origin ||
@@ -989,8 +1019,9 @@ const capture = createCaptureListener((details): undefined => {
       { initiatorType: details.type },
     );
     if (!audioCandidate || !webOrigin(details.url)) return;
-    const observedRevision = revisionFor(details.tabId);
+    const observed = revisions.observe(details.tabId);
     void serial(async () => {
+      const observedRevision = await observed;
       const origin = await authorizedOrigin(details.tabId);
       if (
         !origin ||
@@ -1776,7 +1807,10 @@ async function startGenerationForTab(
       status === "partial" &&
       // Another spoken language means recognizing it all again.
       (params.sourceLanguage
-        ? cacheIdentity?.outputLanguage === params.sourceLanguage
+        ? isSameSpokenLanguage(
+            cacheIdentity?.outputLanguage ?? "",
+            params.sourceLanguage,
+          )
         : isAutoSpeechLanguage(cacheIdentity?.requestedLanguage ?? "")),
   );
 
@@ -1991,6 +2025,64 @@ async function shouldListenInstead(
     // An open popup sees the failure and goes on by itself.
     !(await isPopupOpen())
   );
+}
+
+/** The page each tab shows, to tell a new video from a jump within one. */
+const videoPages = new Map<number, string>();
+let videoPagesRestored = false;
+void revisions.ready
+  .then(() => chrome.storage.session.get(null))
+  .then((data) => {
+    for (const [key, value] of Object.entries(data)) {
+      const pageKey = (value as TabPanelState | null)?.pageKey;
+      const tabId = Number(/^panelState:(\d+)$/.exec(key)?.[1] ?? Number.NaN);
+      if (pageKey && !Number.isNaN(tabId) && !videoPages.has(tabId)) {
+        videoPages.set(tabId, pageKey);
+      }
+    }
+  })
+  .catch(() => undefined)
+  .finally(() => {
+    videoPagesRestored = true;
+  });
+
+/** Whether the tab still holds the very document its players were found in. */
+async function showsSamePage(tabId: number, pageKey: string): Promise<boolean> {
+  const state = await getTabPanelState(tabId);
+  if (!state?.documentId || state.pageKey !== pageKey) return false;
+  const [injected] = await chrome.scripting
+    .executeScript({
+      target: { tabId, frameIds: [0] },
+      func: () =>
+        (
+          globalThis as typeof globalThis & {
+            __frilsubPlayers?: { documentId?: string };
+          }
+        ).__frilsubPlayers?.documentId ?? null,
+    })
+    .catch(() => []);
+  return injected?.result === state.documentId;
+}
+
+/** Forgets everything about the page, or the player's frame, a tab has left. */
+async function forgetPage(tabId: number, nextUrl: string | undefined) {
+  await cancelRunnerJob(tabId);
+  await stopVideoOverlay(tabId);
+  await clearTab(tabId);
+  await clearTabAudioResources(tabId);
+  await clearTabGeneratedTranscripts(tabId);
+  await clearTabPanelState(tabId);
+  await cancelPendingForTab(tabId);
+  const nextOrigin = webOrigin(nextUrl);
+  const existingRecovery = await getTabReloadRecovery(tabId);
+  if (
+    existingRecovery &&
+    nextOrigin &&
+    existingRecovery.origin !== nextOrigin
+  ) {
+    await clearTabReloadRecovery(tabId);
+  }
+  await stateFor(tabId);
 }
 
 async function registerDiscoveredMediaForTab(
@@ -2248,12 +2340,17 @@ async function registerDiscoveredMediaForTab(
     }
   }
 
+  const pageKey = videoPageKey(
+    (await chrome.tabs.get(tabId).catch(() => undefined))?.url,
+  );
+  if (pageKey) videoPages.set(tabId, pageKey);
   const { unmatchedSource: _prevUnmatched, ...basePanelForReplacement } =
     existingPanel;
   const updatedPanel: TabPanelState = {
     ...(mediaReplaced ? basePanelForReplacement : existingPanel),
     revision: currentRevision,
     documentId: discovered.documentId,
+    ...(pageKey ? { pageKey } : {}),
     players,
     selectedPlayerId: nextPlayerId,
     selectedPlayerManual: preserveManualPlayer,
@@ -3022,6 +3119,10 @@ async function runPrimaryActionForTab(
           candidate.name,
           candidate.format,
           controller.signal,
+          {
+            authorizeUrl: hasHostAccess,
+            ...(candidate.language ? { language: candidate.language } : {}),
+          },
         );
         const analysis = parseSubtitleTrack(fetched.text, candidate.format, {
           trackId: candidate.id,
@@ -3136,7 +3237,7 @@ async function runPrimaryActionForTab(
         if (applied.status === "done") {
           return { status: "done", reply: applied.reply };
         }
-      } catch {
+      } catch (error) {
         if (
           controller.signal.aborted ||
           requestRevision !== revisionFor(tabId)
@@ -3152,13 +3253,16 @@ async function runPrimaryActionForTab(
             },
           };
         }
-        // An unreachable file is not captions; go on to the next source.
-        await setSubtitleStatus(
-          tabId,
-          { id: candidate.id },
-          "inaccessible",
-          "inaccessible",
-        );
+        // An unreachable file is not captions; go on to the next source. One
+        // that only failed for now is tried again at the next click.
+        if (isPermanentFetchFailure(error)) {
+          await setSubtitleStatus(
+            tabId,
+            { id: candidate.id },
+            "inaccessible",
+            "inaccessible",
+          );
+        }
       } finally {
         if (registered) requests.delete(controller);
       }
@@ -3450,6 +3554,24 @@ async function streamIdFromPopup(
   return reply ?? null;
 }
 
+/**
+ * The language to translate into follows from the detected one. An export that
+ * waits for the job is still the one the user asked for.
+ */
+function withIntentTarget(
+  state: TabPanelState,
+  targetLanguage: string,
+): Pick<TabPanelState, "exportIntent"> {
+  const intent = state.exportIntent ?? null;
+  return {
+    exportIntent:
+      intent?.status === "preparing" &&
+      intent.targetLanguage === state.targetLanguage
+        ? { ...intent, targetLanguage }
+        : intent,
+  };
+}
+
 async function handleRunnerMessage(
   message: RunnerRuntimeMessage,
 ): Promise<Record<string, unknown>> {
@@ -3460,6 +3582,13 @@ async function handleRunnerMessage(
 
   if (message.type === "RUNNER_CHECK_ACCESS") {
     return { ok: await hasHostAccess(message.origin) };
+  }
+
+  if (message.type === "RUNNER_DETECT_LANGUAGE") {
+    return {
+      ok: true,
+      language: await detectLanguageWithoutModel(message.sample),
+    };
   }
 
   if (message.type === "RUNNER_REPORT_PLAYBACK") {
@@ -3591,6 +3720,8 @@ async function handleRunnerMessage(
         ...existing,
         detectedSourceLanguage,
         targetLanguage,
+        activeJob: { ...existing.activeJob, targetLanguage },
+        ...withIntentTarget(existing, targetLanguage),
       };
       const res = await persistAndPushPanelState(message.tabId, nextState);
       return {
@@ -4076,12 +4207,15 @@ async function handleRunnerMessage(
       detectedSourceLanguage:
         message.detectedSourceLanguage ?? existing.detectedSourceLanguage,
       targetLanguage: resolvedNextTarget,
+      ...withIntentTarget(existing, resolvedNextTarget),
       view: nextView,
       // Explicitly preserve existing panelOpen & panelClosedEpoch — late updates
       // NEVER reopen a panel closed by the user.
       panelOpen: existing.panelOpen,
       panelClosedEpoch: existing.panelClosedEpoch,
-      activeJob: ended ? null : nextJob,
+      activeJob: ended
+        ? null
+        : { ...nextJob, targetLanguage: resolvedNextTarget },
       generationStatus: nextGenStatus,
       translationStatus: nextTrStatus,
       // What was heard belongs to the earlier video, not to this one. After a
@@ -4106,8 +4240,26 @@ async function handleRunnerMessage(
     );
 
     const res = await persistAndPushPanelState(message.tabId, nextState);
+    if (!res.ok) {
+      // No room for more. Keep what is stored and end the job, which would
+      // otherwise seem to go on forever.
+      await cancelRunnerJob(message.tabId, activeJob.jobId);
+      const translating = activeJob.kind === "translate";
+      await persistAndPushPanelState(message.tabId, {
+        ...existing,
+        cachedTranslations: {},
+        exportIntent: null,
+        activeJob: null,
+        generationStatus: translating
+          ? existing.generationStatus
+          : { state: "error", errorKey: NOT_STORED },
+        translationStatus: translating
+          ? { state: "error", errorKey: NOT_STORED }
+          : { state: "idle" },
+      });
+      return { ok: false, error: NOT_STORED };
+    }
     if (
-      res.ok &&
       message.status === "completed" &&
       activeJob.kind !== "translate" &&
       nextState.exportIntent?.status === "preparing" &&
@@ -4132,7 +4284,7 @@ async function handleRunnerMessage(
         allowed?.allowSttModelDownload === true,
       );
     }
-    return { ok: res.ok };
+    return { ok: true };
   });
 }
 
@@ -4218,26 +4370,23 @@ export default defineBackground(() => {
       return;
     }
     if (changeInfo.status !== "loading" && !changeInfo.url) return;
+    const pageKey = videoPageKey(changeInfo.url);
+    const known = videoPages.get(tabId);
+    if (pageKey) videoPages.set(tabId, pageKey);
+    if (pageKey && (known === pageKey || (!known && !videoPagesRestored))) {
+      // A jump to another time or part of the page. A page that was really
+      // loaded again has another document.
+      void serial(async () => {
+        if (await showsSamePage(tabId, pageKey)) return;
+        invalidate(tabId);
+        await forgetPage(tabId, changeInfo.url);
+      }).catch(() => undefined);
+      return;
+    }
     invalidate(tabId);
-    void serial(async () => {
-      await cancelRunnerJob(tabId);
-      await stopVideoOverlay(tabId);
-      await clearTab(tabId);
-      await clearTabAudioResources(tabId);
-      await clearTabGeneratedTranscripts(tabId);
-      await clearTabPanelState(tabId);
-      await cancelPendingForTab(tabId);
-      const nextOrigin = webOrigin(changeInfo.url ?? tab.url);
-      const existingRecovery = await getTabReloadRecovery(tabId);
-      if (
-        existingRecovery &&
-        nextOrigin &&
-        existingRecovery.origin !== nextOrigin
-      ) {
-        await clearTabReloadRecovery(tabId);
-      }
-      await stateFor(tabId);
-    }).catch(() => undefined);
+    void serial(() => forgetPage(tabId, changeInfo.url ?? tab.url)).catch(
+      () => undefined,
+    );
   });
   chrome.tabs.onActivated.addListener(({ tabId }) => {
     if (runner.isOwnTab(tabId)) return;
@@ -4282,7 +4431,8 @@ export default defineBackground(() => {
       await clearTabPanelState(tabId);
       await clearTabReloadRecovery(tabId);
       await cancelPendingForTab(tabId);
-      tabRevisions.delete(tabId);
+      revisions.forget(tabId);
+      videoPages.delete(tabId);
     }).catch(() => undefined);
   });
   chrome.permissions.onAdded.addListener((permission) => {
@@ -4323,7 +4473,8 @@ export default defineBackground(() => {
         if (typeof sender.tab?.id === "number") {
           runner.setTab(sender.tab.id);
         }
-        void handleRunnerMessage(message)
+        void revisions.ready
+          .then(() => handleRunnerMessage(message))
           .then(sendResponse)
           .catch((error: unknown) => {
             sendResponse({
@@ -4335,7 +4486,8 @@ export default defineBackground(() => {
       }
 
       if ((fromPopup || fromRunner) && isExtensionMessage(message)) {
-        void handle(message)
+        void revisions.ready
+          .then(() => handle(message))
           .then(sendResponse)
           .catch((error: unknown) => {
             sendResponse({
@@ -4373,12 +4525,15 @@ export default defineBackground(() => {
         const senderTabId = sender.tab.id;
         const senderOrigin = webOrigin(sender.url);
         if (!senderOrigin) return;
-        void handlePanelMessage(
-          senderTabId,
-          senderOrigin,
-          sender.frameId ?? 0,
-          message,
-        )
+        void revisions.ready
+          .then(() =>
+            handlePanelMessage(
+              senderTabId,
+              senderOrigin,
+              sender.frameId ?? 0,
+              message,
+            ),
+          )
           .then(sendResponse)
           .catch((error: unknown) => {
             sendResponse({
@@ -5702,11 +5857,15 @@ async function handle(
     });
 
     if (entry.sourceKind === "native-track" && entry.nativeTrack) {
+      const vtt = serializeSubtitleTrack(entry.nativeTrack, "vtt");
       return {
         ok: true,
         content: {
-          base64: btoa(
-            unescape(encodeURIComponent(entry.nativeTrack.plainText)),
+          // There is no file; write one that really is WebVTT.
+          base64: encodeSubtitleBytes(
+            new TextEncoder().encode(
+              vtt.ok ? vtt.content : entry.nativeTrack.plainText,
+            ),
           ),
           contentType: "text/vtt",
           filename: `${entry.name.replace(/[^\w.-]+/g, "_") || "subtitles"}.vtt`,
@@ -5723,11 +5882,16 @@ async function handle(
         entry.name,
         entry.format,
         controller.signal,
+        {
+          authorizeUrl: hasHostAccess,
+          ...(entry.language ? { language: entry.language } : {}),
+        },
       );
     } catch (error) {
       if (
         !controller.signal.aborted &&
-        requestRevision === revisionFor(message.tabId)
+        requestRevision === revisionFor(message.tabId) &&
+        isPermanentFetchFailure(error)
       ) {
         await setSubtitleStatus(
           message.tabId,

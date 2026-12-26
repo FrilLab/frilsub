@@ -375,6 +375,9 @@ export function isRunnerRuntimeMessage(
   if (message.type === "RUNNER_CHECK_ACCESS") {
     return typeof message.origin === "string" && message.origin.length <= 2048;
   }
+  if (message.type === "RUNNER_DETECT_LANGUAGE") {
+    return typeof message.sample === "string" && message.sample.length <= 8192;
+  }
   if (message.type === "RUNNER_GET_STREAM_ID") {
     return validRevision(message.tabId) && validId(message.jobId);
   }

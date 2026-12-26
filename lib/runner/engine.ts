@@ -10,6 +10,7 @@ import {
   areSameTranslationLanguage,
   formatTranslationLanguageLabel,
   normalizeTranslationLanguageTag,
+  resolveSourceLanguage,
 } from "../ai/languages";
 import { TranslatorSessionPool } from "../ai/session-pool";
 import { detectSubtitleLanguage } from "../ai/subtitle-language";
@@ -199,6 +200,17 @@ async function authorizeUrl(url: string): Promise<boolean> {
     } satisfies RunnerRuntimeMessage)
     .catch(() => null)) as { ok?: boolean } | null;
   return reply?.ok === true;
+}
+
+/** The engine's own document has no `chrome.i18n`. */
+async function detectInServiceWorker(sample: string): Promise<string | null> {
+  const reply = (await chrome.runtime
+    .sendMessage({
+      type: "RUNNER_DETECT_LANGUAGE",
+      sample,
+    } satisfies RunnerRuntimeMessage)
+    .catch(() => null)) as { language?: string | null } | null;
+  return reply?.language ?? null;
 }
 
 /** Only the page can read its own file, and only the service worker asks it. */
@@ -413,10 +425,6 @@ function mapKnownErrorKey(error: unknown, fallback: string): string {
     "audioDecoderUnavailable",
     "listenNeedsClick",
     "listenFailed",
-    "http403",
-    "http404",
-    "http429",
-    "http500",
     "languageUndetermined",
     "languageUnavailable",
     "translationRouteSameLanguage",
@@ -428,7 +436,7 @@ function mapKnownErrorKey(error: unknown, fallback: string): string {
     "sttLanguageRequired",
     "sttIntegrityFailed",
   ];
-  return known.includes(key) ? key : fallback;
+  return known.includes(key) || /^http\d{3}$/.test(key) ? key : fallback;
 }
 
 const SNAPSHOT_INTERVAL_MS = 250;
@@ -643,9 +651,14 @@ async function executeGenerationInsideTask(
       return "ready";
     };
 
-    // For tab-audio listening there is no file to pre-validate before model
-    // setup, so prepare the speech model before requesting tab capture.
-    if (cmd.resource.kind === "tab-audio") {
+    // Nothing is captured before the user agreed to the speech model. After
+    // that, the capture comes first: Chrome's permission from the click lasts
+    // only a few seconds, much less than the download.
+    if (
+      cmd.resource.kind === "tab-audio" &&
+      cap.state !== "ready" &&
+      !cmd.allowSttModelDownload
+    ) {
       const ready = await ensureSpeechModelReady();
       if (ready !== "ready" || !isCurrent()) return;
     }
@@ -921,10 +934,8 @@ async function executeGenerationInsideTask(
 
     // Now that the audio source is verified valid and no complete cache hit
     // exists, prepare/download the speech model if not already installed.
-    if (cmd.resource.kind !== "tab-audio") {
-      const ready = await ensureSpeechModelReady();
-      if (ready !== "ready" || !isCurrent()) return;
-    }
+    const ready = await ensureSpeechModelReady();
+    if (ready !== "ready" || !isCurrent()) return;
     task.stage = "recognition";
 
     const finishedRanges = cachedMatch?.completedRanges ?? [];
@@ -1481,10 +1492,12 @@ async function executeTranslationInsideTask(
   try {
     resolvedSource =
       extra?.resolvedSourceOverride ||
-      cmd.sourceLanguage ||
-      cmd.detectedSourceLanguage ||
-      cmd.sourceTrack.language ||
-      "";
+      resolveSourceLanguage({
+        explicitSourceLanguage: cmd.sourceLanguage,
+        // As before, what was heard or found goes before the file's own tag.
+        trackLanguage: cmd.detectedSourceLanguage,
+        detectedSourceLanguage: cmd.sourceTrack.language,
+      });
 
     if (!resolvedSource) {
       task.status = { key: "detectingLanguage" };
@@ -1499,6 +1512,7 @@ async function executeTranslationInsideTask(
       });
       const detected = await detectSubtitleLanguage(cmd.sourceTrack.plainText, {
         signal: controller.signal,
+        withoutModel: detectInServiceWorker,
       });
       if (!isCurrent()) return;
       if (!detected) {

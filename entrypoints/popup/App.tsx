@@ -291,6 +291,8 @@ function downloadBlob(blob: Blob, filename: string): boolean {
 
 export default function App() {
   const [tabId, setTabId] = useState<number | null>(null);
+  /** Names the video on sites whose player does not. */
+  const [tabUrl, setTabUrl] = useState<string | null>(null);
   const [state, setState] = useState<DetectionState | null>(null);
   const [panelState, setPanelState] = useState<TabPanelState | null>(null);
   const [items, setItems] = useState<SubtitleEntry[]>([]);
@@ -347,6 +349,8 @@ export default function App() {
   >(null);
   /** The user's last keystroke in a subtitle. */
   const lastEditRef = useRef({ id: "", at: 0 });
+  /** The subtitles whose edited times cannot be saved until they are right. */
+  const unsavedCuesRef = useRef("");
   // Set only after automatic matching could not identify the video's stream.
 
   // Independent session memo state (never overwritten by detection or subtitle updates).
@@ -466,10 +470,10 @@ export default function App() {
       : null;
   // Captions FrilSub has read (or the player holds) are preferred; audio stays
   // one compact click away.
-  const hasUsableSubtitles = filterSubtitlesForPlayer(
-    items,
-    selectedPlayer,
-  ).some(isUsableSubtitle);
+  const hasUsableSubtitles = filterSubtitlesForPlayer(items, selectedPlayer, {
+    tabUrl,
+    documentId: panelState?.documentId ?? null,
+  }).some(isUsableSubtitle);
   // Listening only moves while the video plays with its sound on; say why it waits.
   const listenNotice =
     activeJob?.noticeKey === "listenMuted"
@@ -488,6 +492,9 @@ export default function App() {
     const { id, at } = lastEditRef.current;
     // The echo of an edit is older than what was typed since.
     if (ps?.selectedSourceId === id && Date.now() - at < OWN_EDIT_MS) return;
+    if (ps?.selectedSourceId && ps.selectedSourceId === unsavedCuesRef.current)
+      return;
+    unsavedCuesRef.current = "";
     if (!ps?.selectedSourceId) {
       setDraft(null);
       setCueSession(null);
@@ -929,7 +936,13 @@ export default function App() {
   // Observe authoritative background storage updates (NEVER aborts jobs on popup unmount!)
   useEffect(() => {
     if (tabId === null) return;
-    const update = () => void refresh(tabId).catch(() => undefined);
+    const update = () => {
+      void refresh(tabId).catch(() => undefined);
+      void chrome.tabs
+        .get(tabId)
+        .then((tab) => setTabUrl(tab.url ?? null))
+        .catch(() => undefined);
+    };
     update();
     const onChanged = (
       changes: Record<string, chrome.storage.StorageChange>,
@@ -1049,7 +1062,7 @@ export default function App() {
   const prepareTranslationPair = async (
     source: string,
     target = targetLanguage,
-  ): Promise<boolean> => {
+  ): Promise<boolean | "again"> => {
     const preparation = preparationRef.current;
     if (preparation.running === 0) preparation.progress = 0;
     preparation.running += 1;
@@ -1067,8 +1080,12 @@ export default function App() {
           if (progress !== undefined) preparation.progress = progress;
         },
       });
-      if (prepared.ok) prepared.translator.destroy();
-      return prepared.ok;
+      if (prepared.ok) {
+        prepared.translator.destroy();
+        return true;
+      }
+      // Chrome wants another click for the rest; nothing has failed.
+      return prepared.status.state === "downloadable" ? "again" : false;
     } catch {
       return false;
     } finally {
@@ -1194,20 +1211,18 @@ export default function App() {
       players: foundPlayers,
       selectedPlayer: chosen,
     });
-    const mountHint = panelHintForAudioAction(
-      resolveAudioAction({
-        mediaAvailability: latestCap.mediaAvailability,
-        selectedPlayer: chosen,
-        ...audioActionHistory(mountState),
-      }),
-      {
-        hasOriginal: Boolean(
-          mountState.originalTrack ?? mountState.recognizedOriginalTrack,
-        ),
-        hasCandidates:
-          latestCap.subtitleCount > 0 || latestCap.generatedCount > 0,
-      },
-    );
+    const action = resolveAudioAction({
+      mediaAvailability: latestCap.mediaAvailability,
+      selectedPlayer: chosen,
+      ...audioActionHistory(mountState),
+    });
+    const mountHint = panelHintForAudioAction(action, {
+      hasOriginal: Boolean(
+        mountState.originalTrack ?? mountState.recognizedOriginalTrack,
+      ),
+      hasCandidates:
+        latestCap.subtitleCount > 0 || latestCap.generatedCount > 0,
+    });
     const mountHintKind: PanelEmptyHintKind = active
       ? mountHint.hintKind
       : "detection_off";
@@ -1230,6 +1245,12 @@ export default function App() {
       players: foundPlayers,
     })) as Reply<{ panelState: TabPanelState }>;
     if (res.ok && res.panelState) setPanelState(res.panelState);
+    return {
+      player: chosen,
+      subtitles: latestSubtitles,
+      generated: latestGenerated,
+      action,
+    };
   };
 
   const handleUpdatePreferences = async (patch: {
@@ -1289,6 +1310,7 @@ export default function App() {
   const changeText = (text: string) => {
     if (loading || isGenerating || !draft || tabId === null) return;
     const nextText = text.slice(0, MAX_DRAFT_LENGTH);
+    unsavedCuesRef.current = "";
     lastEditRef.current = { id: draft.id, at: Date.now() };
     if (
       draft.originalTrack &&
@@ -1347,6 +1369,7 @@ export default function App() {
     lastEditRef.current = { id: draft.id, at: Date.now() };
     setCueSession(nextSession);
     const built = buildEditedTimedTrack(nextSession);
+    unsavedCuesRef.current = built.ok ? "" : draft.id;
     if (built.ok) {
       setDraft({ ...draft, text: built.track.plainText, track: built.track });
       void chrome.runtime
@@ -1369,6 +1392,7 @@ export default function App() {
 
   const handleRevertAll = () => {
     if (!draft || loading || isGenerating || tabId === null) return;
+    unsavedCuesRef.current = "";
     const originalTrack = draft.originalTrack;
     const restoredText = draft.originalText ?? draft.text;
     const { track: _prev, ...rest } = draft;
@@ -1617,6 +1641,7 @@ export default function App() {
         panelState?.originalTrack?.language ||
         filterSubtitlesForPlayer(items, selectedPlayer, {
           requireOwnership: true,
+          tabUrl,
           documentId: panelState?.documentId ?? null,
           documentRevision: tabRevisionRef.current,
         }).find((entry) => entry.language)?.language ||
@@ -1632,7 +1657,8 @@ export default function App() {
         void prepareTranslationPair(normalizedKnownSource);
       }
 
-      if (!panelOpen) await openFloatingPanel();
+      // Opening looks at the page again; go by what is there now.
+      const found = panelOpen ? undefined : await openFloatingPanel();
 
       if (showsChosen) {
         const effectiveChosenSource =
@@ -1658,13 +1684,13 @@ export default function App() {
         return;
       }
       const listensAtOnce =
-        audioAction.kind === "listen" &&
+        (found?.action ?? audioAction).kind === "listen" &&
         // The streams of a broadcast are first checked for encryption.
-        !selectedPlayer?.isLive &&
+        !(found ? found.player : selectedPlayer)?.isLive &&
         (preferAudio ||
           resumes ||
-          (generatedRecords.every(isBroadcastRecord) &&
-            !items.some(mayBeCaptions)));
+          ((found?.generated ?? generatedRecords).every(isBroadcastRecord) &&
+            !(found?.subtitles ?? items).some(mayBeCaptions)));
       const started = listensAtOnce
         ? "listen"
         : selectedAmbiguousResource
@@ -1720,9 +1746,14 @@ export default function App() {
         detectedSourceLanguage ||
         panelState?.originalTrack?.language ||
         "";
-      if (resolvedSrc && !(await prepareTranslationPair(resolvedSrc))) {
-        toast.error(message("translationFailed"));
-        return;
+      if (resolvedSrc) {
+        const ready = await prepareTranslationPair(resolvedSrc);
+        // The question stays, so the next click goes on with it.
+        if (ready === "again") return;
+        if (!ready) {
+          toast.error(message("translationFailed"));
+          return;
+        }
       }
       await handleStartTranslation(true);
       if (panelOpen) setCloseFor("panel");
@@ -2076,8 +2107,7 @@ export default function App() {
       !hasCueTimingErrors &&
       sourceTrack.timing === "timed" &&
       sourceTrack.generated?.timingProvenance !== "unavailable" &&
-      sourceTrack.cues.length > 0 &&
-      sourceTrack.cues.every((cue) => cue.endMs !== null),
+      sourceTrack.cues.length > 0,
   );
   const { coverage } = coverageOf(view);
   const canExport = Boolean(
@@ -2398,10 +2428,11 @@ export default function App() {
         requireOwnership: true,
         allPlayers: players,
         playerCount: players.length,
+        tabUrl,
         documentId: panelState?.documentId ?? null,
         documentRevision: tabRevisionRef.current,
       }).filter(mayBeCaptions).length,
-    [items, panelState?.documentId, players, selectedPlayer],
+    [items, panelState?.documentId, players, selectedPlayer, tabUrl],
   );
   const reloadEligibility = useMemo(
     () =>
@@ -2569,7 +2600,9 @@ export default function App() {
           storedModelBytes={storedModelBytes}
           isGenerating={isGenerating}
           onUpdatePreferences={(patch) => void handleUpdatePreferences(patch)}
-          onPreparePair={prepareTranslationPair}
+          onPreparePair={async (source, target) =>
+            (await prepareTranslationPair(source, target)) === true
+          }
           onDeleteModel={() => void handleDeleteModel()}
           onClose={() => setSettingsOpen(false)}
         />

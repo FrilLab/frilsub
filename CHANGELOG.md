@@ -13,7 +13,10 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Translation models in Settings: choose any source and target language, see whether Chrome has the model, can download it or does not support the pair, and download or cancel it there. Recently used pairs are listed with their current state. Looking at a pair never downloads anything.
 - Translate the text editor with Shift + Enter and go back the same way or with Escape. Typing or pasting on the translation continues in the original at the last caret position. The shortcut can be viewed, changed or switched off in Settings.
 - Lithuanian as a translation language.
-- Compact captions action in the popup header, preserving concise mandatory listening/privacy and first-use speech-model size disclosures. A single translation-view icon replaces Original/Translation tabs in the popup and floating overlay; automatic source-language labels expand to fit.
+- Compact captions action in the popup header. The first start on a device says that FrilSub may listen to the tab, that sound stays local and how large the speech model is; afterwards the button's tooltip says so instead of a permanent line of text.
+- A short usage guide in Settings.
+- Clear button for the text editor, with undo. The toolbar now ends with download, clear and copy, and has more room between its controls.
+- A single translation-view icon replaces Original/Translation tabs in the popup and floating overlay; automatic source-language labels expand to fit.
 - Immediate TXT, SRT and VTT export of available original or translated cues, with incomplete coverage clearly marked. Completing missing ranges on export is deferred until after v2.0. The existing intent recovery code remains for legacy session state.
 - Documented deferred post-v2.0 mixed-language speech recognition and candidate source-language proposal in `docs/MULTILINGUAL_PROPOSAL.md`.
 - Generate subtitles on the device from recorded MP4, WebM, HLS and DASH video, read in parts instead of as whole files.

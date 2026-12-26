@@ -1,7 +1,6 @@
 import {
   Check,
   CircleAlert,
-  CircleHelp,
   Download,
   RotateCw,
   Settings,
@@ -10,6 +9,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
 import { CueEditor } from "../../components/cue-editor";
+import { GuideView } from "../../components/guide-view";
 import { JobProgress } from "../../components/job-progress";
 import { MemoEditor } from "../../components/memo-editor";
 import { SettingsView } from "../../components/settings-view";
@@ -57,6 +57,10 @@ import {
   type SubtitleDraft,
   saveSessionMemo,
 } from "../../lib/editor";
+import {
+  saveListeningNoticeAccepted,
+  wasListeningNoticeAccepted,
+} from "../../lib/listening-notice";
 import {
   createMemoTranslations,
   DEFAULT_MEMO_SHORTCUT,
@@ -342,7 +346,14 @@ export default function App() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [permissionPending, setPermissionPending] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [startHelpOpen, setStartHelpOpen] = useState(false);
+  /** The user has started once after reading the listening notice. */
+  const [noticeAccepted, setNoticeAccepted] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  /** The start waiting for its notice to be read, and whether from audio. */
+  const [startAsked, setStartAsked] = useState<{ audio: boolean } | null>(null);
+  /** The model download was part of a click next to which its size was shown. */
+  const modelAllowedRef = useRef(false);
+  const clearedToastRef = useRef<string | number | null>(null);
   const [reloadPending, setReloadPending] = useState(false);
   const [preferredTarget, setPreferredTarget] = useState<string>(
     DEFAULT_TARGET_LANGUAGE,
@@ -648,6 +659,12 @@ export default function App() {
           setMemoSourceLanguage((prev) => prev || prefs.defaultSourceLanguage);
         }
       })
+      .catch(() => undefined);
+    void wasListeningNoticeAccepted()
+      .then((accepted) => {
+        if (mounted) setNoticeAccepted(accepted);
+      })
+      // The notice is then shown once more.
       .catch(() => undefined);
     void getSessionMemo()
       .then((savedMemo) => {
@@ -1552,7 +1569,7 @@ export default function App() {
         sourceLanguage,
         targetLanguage,
         withTranslation: true,
-        allowSttModelDownload: modelMissing !== null,
+        allowSttModelDownload: modelAllowedRef.current,
         allowTranslationDownload: false,
         ...(selectedPlayer?.currentTimeMs !== undefined
           ? { priorityStartMs: selectedPlayer.currentTimeMs }
@@ -1610,7 +1627,7 @@ export default function App() {
       tabId,
       revision: tabRevisionRef.current,
       preferAudio,
-      allowSttModelDownload: modelMissing !== null,
+      allowSttModelDownload: modelAllowedRef.current,
       allowTranslationDownload,
     })) as Reply<{ panelState?: TabPanelState }> & {
       needsListening?: boolean;
@@ -1637,7 +1654,7 @@ export default function App() {
 
   /** Hears the tab. The button that led here says so, and what stays private. */
   const startListening = async (
-    allowSttModelDownload = modelMissing !== null,
+    allowSttModelDownload = modelAllowedRef.current,
   ) => {
     if (tabId === null) return;
     if (!(await chrome.permissions.contains(TAB_AUDIO_PERMISSION))) {
@@ -1770,6 +1787,26 @@ export default function App() {
       if (started === "listen") await startListening();
       else if (started === "started") setCloseFor("start");
     });
+
+  /** The first start says what it may do; later ones have it in the tooltip. */
+  const requestStart = (audio: boolean) => {
+    if (startNotices.length > 0 && !noticeAccepted) {
+      setStartAsked({ audio });
+      return;
+    }
+    modelAllowedRef.current = false;
+    void showSubtitles(audio);
+  };
+
+  const confirmStart = () => {
+    if (!startAsked) return;
+    // Within this click, because Chrome asks for permissions only there.
+    modelAllowedRef.current = modelMissing === true;
+    void showSubtitles(startAsked.audio);
+    setStartAsked(null);
+    setNoticeAccepted(true);
+    void saveListeningNoticeAccepted().catch(() => undefined);
+  };
 
   const handleStartTranslation = async (
     allowTranslationDownload = false,
@@ -2225,12 +2262,24 @@ export default function App() {
   };
 
   const changeMemo = (text: string) => {
+    if (clearedToastRef.current !== null) {
+      toast.dismiss(clearedToastRef.current);
+      clearedToastRef.current = null;
+    }
     const clamped = text.slice(0, MAX_MEMO_LENGTH);
     setMemo(clamped);
     invalidateMemoTranslation();
     if (memoView !== "original") setMemoView("original");
     void saveSessionMemo(clamped).catch(() => {
       toast.error(message("memoSaveFailed"));
+    });
+  };
+
+  const clearMemo = () => {
+    const cleared = memo;
+    changeMemo("");
+    clearedToastRef.current = toast(message("memoCleared"), {
+      action: { label: message("undo"), onClick: () => changeMemo(cleared) },
     });
   };
 
@@ -2476,10 +2525,7 @@ export default function App() {
           ...(modelMissing ? [message("startModelNotice", MODEL_SIZE)] : []),
         ]
       : [];
-  const startHelp = [
-    ...(partialRecord ? [message("cachePartialNotice")] : []),
-    message("listenHelp"),
-  ].join(" ");
+  const asksToStart = startAsked !== null && startNotices.length > 0;
 
   const isModelDownloading =
     activeJob?.status === "downloading_stt" ||
@@ -2617,13 +2663,13 @@ export default function App() {
               <StartAction
                 action={startLabel}
                 active={panelOpen}
+                notice={startNotices.join("\n")}
                 describedBy={
                   startNotices.length ? "start-disclosure" : undefined
                 }
                 disabled={!showStartAction || primaryPending || isTranslating}
                 onAction={() => {
-                  setStartHelpOpen(false);
-                  void showSubtitles(!offersStart);
+                  requestStart(!offersStart);
                 }}
               />
             )}
@@ -2635,6 +2681,7 @@ export default function App() {
               aria-pressed={settingsOpen}
               title={message("settingsTitle")}
               onClick={() => {
+                setGuideOpen(false);
                 setSettingsOpen((prev) => !prev);
               }}
             >
@@ -2671,37 +2718,41 @@ export default function App() {
           </div>
         </header>
         {!settingsOpen && startNotices.length > 0 && (
-          <>
-            <div className="header-start-disclosure">
-              <div id="start-disclosure" className="start-notices">
-                {startNotices.map((notice) => (
-                  <p key={notice} className="m-0">
-                    {notice}
-                  </p>
-                ))}
-              </div>
+          <span id="start-disclosure" className="sr-only">
+            {startNotices.join(" ")}
+          </span>
+        )}
+        {!settingsOpen && asksToStart && (
+          <div className="consent-banner" role="status">
+            {startNotices.map((notice) => (
+              <p key={notice} className="m-0 text-xs">
+                {notice}
+              </p>
+            ))}
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="sm"
+                className="h-7 px-2.5 text-xs"
+                onClick={confirmStart}
+              >
+                {message("startConfirm")}
+              </Button>
               <Button
                 variant="ghost"
-                size="icon"
-                className="toolbar-icon-btn"
-                aria-label={message("help")}
-                title={message("help")}
-                aria-expanded={startHelpOpen}
-                onClick={() => setStartHelpOpen((prev) => !prev)}
+                size="sm"
+                className="h-7 px-2 text-xs"
+                onClick={() => setStartAsked(null)}
               >
-                <CircleHelp size={14} aria-hidden="true" />
+                {message("cancelAi")}
               </Button>
             </div>
-            {startHelpOpen && (
-              <p className="toolbar-popover help-text" role="status">
-                {startHelp}
-              </p>
-            )}
-          </>
+          </div>
         )}
       </div>
 
-      {settingsOpen ? (
+      {settingsOpen && guideOpen ? (
+        <GuideView onClose={() => setGuideOpen(false)} />
+      ) : settingsOpen ? (
         <SettingsView
           uiLocale={uiLocale}
           onChangeUiLocale={(locale) => void changeUiLocale(locale)}
@@ -2714,6 +2765,7 @@ export default function App() {
           onUpdatePreferences={(patch) => void handleUpdatePreferences(patch)}
           onPreparePair={handlePreparePair}
           onDeleteModel={() => void handleDeleteModel()}
+          onOpenGuide={() => setGuideOpen(true)}
           onClose={() => setSettingsOpen(false)}
         />
       ) : (
@@ -2889,7 +2941,8 @@ export default function App() {
                         disabled={
                           primaryPending || isGenerating || isTranslating
                         }
-                        onClick={() => void showSubtitles(true)}
+                        title={startNotices.join("\n")}
+                        onClick={() => requestStart(true)}
                       >
                         {message("generateFromAudio")}
                       </Button>
@@ -3227,6 +3280,7 @@ export default function App() {
                 translating={memoTranslating}
                 canCopy={Boolean(memoDisplayText)}
                 onCopy={() => void copyMemo()}
+                onClear={clearMemo}
                 canExport={Boolean(memoDisplayText.trim())}
                 canExportTimed={false}
                 onExport={(format) => exportMemo(format)}

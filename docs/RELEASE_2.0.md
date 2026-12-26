@@ -519,6 +519,20 @@ Google Chrome 159.0.8154.113 on macOS (arm64), build of the branch `feat/v2-mult
 
 Chrome reported every listed pair as directly available, so the route through English was tested only with mocks. Chrome does not offer Urdu, Malayalam, Gujarati or Punjabi here. Not tested: the toolbar's own popup window, the permission prompt, real sites, other systems and Chrome versions before 159.
 
+### Quieter popup, first start and guide, 2026-12-27
+
+Same Chrome, device and method as above, branch `feat/v2-first-use-guide`, in English, Korean and Japanese.
+
+| Checked | Result | Evidence |
+| --- | --- | --- |
+| No permanent notice under the header | PASS | The start button's tooltip carries it |
+| First start | PASS | Shows the listening notice and the model size; no job and no panel before "Start"; cancel starts nothing |
+| "Start" (English) | PASS | The speech model download began; the notice was stored as accepted |
+| Clear button and undo | PASS | Text emptied and restored; order is download, clear, copy on one row at 360 px |
+| Guide | PASS | Does not open by itself; opened from Settings, "Back" returns there |
+
+Not tested: listening to a tab after this change, because Chrome allows it only from the toolbar's own popup; and the question for the speech model on a later start without the model.
+
 ## Maintainer decisions
 
 Approved on 2026-12-18:

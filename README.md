@@ -28,8 +28,8 @@ FrilSub is an open-source Chrome extension for working with subtitles from web v
 
 1. Open a supported web video.
 2. Turn FrilSub **ON** for the site.
-3. Click **Generate subtitles**.
-4. Watch automatically translated subtitles in the floating overlay where supported.
+3. Click the captions icon (**Generate subtitles**) in the popup header.
+4. Watch automatically translated subtitles in the floating overlay where supported; use the translation icon to switch between the original and translation.
 5. Optionally edit text or timestamps, copy, or export TXT, SRT, VTT, or the unchanged original subtitle file.
 
 ## Features

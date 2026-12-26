@@ -16,13 +16,13 @@ const message = (key: string, substitution?: string) =>
 export function SubtitleToolbar({
   view,
   onChangeView,
-  hasTranslation,
+  canSwitchView = true,
+  translating,
   sourceLanguage,
   detectedSourceLanguage,
   targetLanguage,
   onChangeSourceLanguage,
   onChangeTargetLanguage,
-  translating,
   showLanguageControl = true,
   canCopy,
   onCopy,
@@ -42,6 +42,7 @@ export function SubtitleToolbar({
   view: SubtitleViewMode;
   onChangeView: (view: SubtitleViewMode) => void;
   hasTranslation: boolean;
+  canSwitchView?: boolean;
   sourceLanguage: string;
   detectedSourceLanguage: string;
   targetLanguage: string;
@@ -91,31 +92,23 @@ export function SubtitleToolbar({
   return (
     <div className="subtitle-toolbar-wrap" ref={toolbarRef}>
       <div className="subtitle-toolbar">
-        <div
-          className="subtitle-tabs"
-          role="tablist"
-          aria-label={message("subtitleView")}
+        <Button
+          variant="ghost"
+          size="icon"
+          className={`toolbar-icon-btn ${view === "translated" ? "active" : ""}`}
+          aria-label={message("viewTranslated")}
+          aria-pressed={view === "translated"}
+          aria-busy={view === "translated" && translating}
+          disabled={!canSwitchView}
+          title={message(
+            view === "translated" ? "viewOriginal" : "viewTranslated",
+          )}
+          onClick={() =>
+            onChangeView(view === "translated" ? "original" : "translated")
+          }
         >
-          <button
-            type="button"
-            role="tab"
-            className="subtitle-tab"
-            aria-selected={view === "original"}
-            onClick={() => onChangeView("original")}
-          >
-            {message("viewOriginal")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="subtitle-tab"
-            aria-selected={view === "translated"}
-            onClick={() => onChangeView("translated")}
-          >
-            {message("viewTranslated")}
-            {!hasTranslation && translating ? "…" : ""}
-          </button>
-        </div>
+          <Languages size={15} aria-hidden="true" />
+        </Button>
 
         <div className="subtitle-toolbar-actions">
           {view === "original" && hasTimedCues && (

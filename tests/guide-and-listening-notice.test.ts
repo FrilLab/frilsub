@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GuideView } from "../components/guide-view";
+import { LanguageControl } from "../components/language-control";
 import { StartAction } from "../components/start-action";
 import { SubtitleToolbar } from "../components/subtitle-toolbar";
 import {
@@ -88,6 +89,33 @@ describe("guide and listening notice", () => {
       'title="Generate subtitles\nMay listen to this tab"',
     );
     expect(html).toContain('aria-describedby="start-disclosure"');
+  });
+});
+
+describe("swapping the languages", () => {
+  const control = (props: Partial<Parameters<typeof LanguageControl>[0]>) =>
+    renderToStaticMarkup(
+      createElement(LanguageControl, {
+        sourceLanguage: "en",
+        detectedSourceLanguage: "",
+        targetLanguage: "ko",
+        onChangeSourceLanguage: () => undefined,
+        onChangeTargetLanguage: () => undefined,
+        onSwap: () => undefined,
+        ...props,
+      }),
+    );
+
+  it("is a button between the two languages", () => {
+    expect(control({})).toMatch(/<button[^>]*aria-label="languageSwap"/);
+    expect(
+      control({ sourceLanguage: "", detectedSourceLanguage: "en" }),
+    ).toContain("<button");
+  });
+
+  it("is not offered without a known source or for a video", () => {
+    expect(control({ sourceLanguage: "" })).not.toContain("<button");
+    expect(control({ onSwap: undefined })).not.toContain("<button");
   });
 });
 

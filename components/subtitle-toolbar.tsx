@@ -28,6 +28,7 @@ export function SubtitleToolbar({
   targetLanguage,
   onChangeSourceLanguage,
   onChangeTargetLanguage,
+  onSwapLanguages,
   canCopy,
   onCopy,
   onClear,
@@ -52,6 +53,7 @@ export function SubtitleToolbar({
   targetLanguage: string;
   onChangeSourceLanguage: (lang: string) => void;
   onChangeTargetLanguage: (lang: string) => void;
+  onSwapLanguages?: (() => void) | undefined;
   translating: boolean;
   canCopy: boolean;
   onCopy: () => void;
@@ -91,6 +93,7 @@ export function SubtitleToolbar({
           targetLanguage={targetLanguage}
           onChangeSourceLanguage={onChangeSourceLanguage}
           onChangeTargetLanguage={onChangeTargetLanguage}
+          onSwap={onSwapLanguages}
         />
         <Button
           variant="ghost"

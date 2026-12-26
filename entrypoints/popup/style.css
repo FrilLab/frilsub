@@ -469,6 +469,39 @@ body {
   color: var(--muted);
 }
 
+button.language-swap {
+  cursor: pointer;
+}
+
+.language-swap {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.language-swap .swap-idle,
+.language-swap .swap-hint {
+  grid-area: 1 / 1;
+}
+
+.language-swap .swap-hint {
+  color: var(--foreground);
+  opacity: 0;
+}
+
+.language-swap:is(:hover, :focus-visible) .swap-idle {
+  opacity: 0;
+}
+
+.language-swap:is(:hover, :focus-visible) .swap-hint {
+  opacity: 1;
+}
+
 .language-chip {
   position: relative;
   justify-content: space-between;

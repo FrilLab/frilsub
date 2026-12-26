@@ -2323,6 +2323,37 @@ export default function App() {
     }
   };
 
+  /**
+   * Turns the direction around. A translation on screen becomes the text, as it
+   * is what the other direction starts from; turning back brings the first text
+   * back unchanged.
+   */
+  const swapMemoLanguages = () => {
+    const nextTarget = memoSourceLanguage || memoDetectedLanguage;
+    const nextSource = targetLanguage;
+    if (!nextTarget) return;
+    if (memoView === "translated" && memoTranslatedText) {
+      memoTranslations.set(
+        memoTranslations.keyOf(memoTranslatedText, nextSource, nextTarget),
+        { text: memo, sourceLanguage: nextSource },
+      );
+      changeMemo(memoTranslatedText);
+    } else invalidateMemoTranslation();
+    setMemoSourceLanguage(nextSource);
+    setPreferredTarget(nextTarget);
+    void saveSourceTargetPreference(nextSource, nextTarget).catch(
+      () => undefined,
+    );
+    if (tabId !== null && state?.origin) {
+      // What is spoken in the tab's video has not changed.
+      void handleChangeLanguages(
+        panelState?.sourceLanguage ?? "",
+        nextTarget,
+        true,
+      );
+    }
+  };
+
   const handleTranslateMemo = async (
     allowDownload = false,
     sourceOverride?: string,
@@ -3281,6 +3312,7 @@ export default function App() {
                 canCopy={Boolean(memoDisplayText)}
                 onCopy={() => void copyMemo()}
                 onClear={clearMemo}
+                onSwapLanguages={swapMemoLanguages}
                 canExport={Boolean(memoDisplayText.trim())}
                 canExportTimed={false}
                 onExport={(format) => exportMemo(format)}

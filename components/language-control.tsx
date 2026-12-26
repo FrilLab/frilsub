@@ -1,4 +1,4 @@
-import { ArrowRight, ChevronDown } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, ChevronDown } from "lucide-react";
 import {
   formatTranslationLanguageLabel,
   shortLanguageCode,
@@ -57,12 +57,15 @@ export function LanguageControl({
   targetLanguage,
   onChangeSourceLanguage,
   onChangeTargetLanguage,
+  onSwap,
 }: {
   sourceLanguage: string;
   detectedSourceLanguage: string;
   targetLanguage: string;
   onChangeSourceLanguage: (lang: string) => void;
   onChangeTargetLanguage: (lang: string) => void;
+  /** Not for a video, whose spoken language is a fact. */
+  onSwap?: (() => void) | undefined;
 }) {
   const auto = uiMessage("languageAuto");
   const withDetected = (name: string) =>
@@ -87,7 +90,20 @@ export function LanguageControl({
         options={options}
         onChange={onChangeSourceLanguage}
       />
-      <ArrowRight size={10} aria-hidden="true" />
+      {onSwap && (sourceLanguage || detectedSourceLanguage) ? (
+        <button
+          type="button"
+          className="language-swap"
+          aria-label={uiMessage("languageSwap")}
+          title={uiMessage("languageSwap")}
+          onClick={onSwap}
+        >
+          <ArrowRight className="swap-idle" size={12} aria-hidden="true" />
+          <ArrowLeftRight className="swap-hint" size={12} aria-hidden="true" />
+        </button>
+      ) : (
+        <ArrowRight className="mx-1" size={12} aria-hidden="true" />
+      )}
       <CompactSelect
         label={uiMessage("targetLanguage")}
         shown={shortLanguageCode(targetLanguage)}

@@ -655,5 +655,8 @@
   },
   "undo": {
     "message": "Undo"
+  },
+  "languageSwap": {
+    "message": "Swap languages"
   }
 }

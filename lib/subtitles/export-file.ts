@@ -1,5 +1,6 @@
 import type { SubtitleExportFormat, SubtitleTrack } from "../../types/subtitle";
 import { withoutEmptyCues } from "./export-coverage";
+import { withKnownEnds } from "./open-cues";
 import { serializeSubtitleTrack, subtitleExportFilename } from "./serializer";
 
 export interface ExportFile {
@@ -22,7 +23,7 @@ export function buildExportFile(params: {
 }): ExportFile | null {
   const { original, translated, format, generated } = params;
   const result = serializeSubtitleTrack(
-    translated ? withoutEmptyCues(translated) : original,
+    withKnownEnds(withoutEmptyCues(translated ?? original)),
     format,
   );
   if (!result.ok) return null;

@@ -52,9 +52,11 @@ export interface ParseSubtitleTrackOptions {
 
 export function normalizeLanguageTag(value?: string): string | undefined {
   if (!value) return undefined;
-  const trimmed = value.trim();
+  const trimmed = value.trim().replaceAll("_", "-");
   if (!trimmed || trimmed.length > 35 || !LANGUAGE_TAG.test(trimmed))
     return undefined;
+  // "Undetermined" and the like must not pass for a known language.
+  if (/^(?:und|mul|mis|zxx|unk|qaa)(?:-|$)/i.test(trimmed)) return undefined;
   const [primary, ...rest] = trimmed.split("-");
   if (!primary) return undefined;
   const normalized = [
@@ -249,6 +251,59 @@ function extractSrtVttCues(
   };
 }
 
+/** `H:MM:SS.fff` with any number of digits, as in SBV, ASS and TTML. */
+function parseLooseClock(raw: string | undefined): number | null {
+  const match = /^\s*(\d+):(\d{1,2}):(\d{1,2})(?:[.,](\d+))?\s*$/.exec(
+    raw ?? "",
+  );
+  if (!match) return null;
+  const [hours, minutes, seconds] = [match[1], match[2], match[3]].map(Number);
+  if (
+    hours === undefined ||
+    minutes === undefined ||
+    seconds === undefined ||
+    hours > MAX_HOURS ||
+    minutes >= 60 ||
+    seconds >= 60
+  ) {
+    return null;
+  }
+  const fraction = match[4] ? Number(`0.${match[4]}`) : 0;
+  return Math.round(
+    hours * 3_600_000 + minutes * 60_000 + (seconds + fraction) * 1000,
+  );
+}
+
+/** Nothing for a cue without a usable start. */
+function cueTimes(
+  startMs: number | null | undefined,
+  endMs: number | null | undefined,
+): { startMs?: number; endMs?: number | null } {
+  if (typeof startMs !== "number" || !Number.isSafeInteger(startMs)) return {};
+  return {
+    startMs,
+    endMs:
+      typeof endMs === "number" &&
+      Number.isSafeInteger(endMs) &&
+      endMs >= startMs
+        ? endMs
+        : null,
+  };
+}
+
+/** Timed only if all of its cues are, so that no text is lost. */
+function timedDocument(
+  document: Pick<ExtractedDocument, "format" | "cues" | "language">,
+): ExtractedDocument {
+  return {
+    ...document,
+    supportsTiming:
+      document.cues.length > 0 &&
+      document.cues.every(({ startMs }) => startMs !== undefined),
+    malformedBlocks: 0,
+  };
+}
+
 function extractSbvCues(raw: string): ExtractedDocument {
   const cues: ExtractedCue[] = [];
   for (const block of raw.split(/\n[ \t]*\n+/)) {
@@ -256,10 +311,17 @@ function extractSbvCues(raw: string): ExtractedDocument {
     const index = lines.findIndex((line) => SBV_TIMING.test(line.trim()));
     if (index >= 0 && index <= 1) {
       const text = cleanCue(lines.slice(index + 1).join("\n"));
-      if (text) cues.push({ sourceIndex: cues.length, text });
+      const [start, end] = (lines[index] ?? "").trim().split(",");
+      if (text) {
+        cues.push({
+          sourceIndex: cues.length,
+          text,
+          ...cueTimes(parseLooseClock(start), parseLooseClock(end)),
+        });
+      }
     }
   }
-  return { format: "sbv", supportsTiming: false, cues, malformedBlocks: 0 };
+  return timedDocument({ format: "sbv", cues });
 }
 
 function parseJson3Ms(value: unknown): number | "absent" | "invalid" {
@@ -424,6 +486,97 @@ function* xmlTokens(raw: string): Generator<string> {
   }
 }
 
+function xmlAttribute(token: string, name: string): string | undefined {
+  const match = new RegExp(
+    `\\s(?:[\\w.-]+:)?${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`,
+    "i",
+  ).exec(token);
+  return match?.[1] ?? match?.[2];
+}
+
+interface TtmlClock {
+  readonly frameRate: number;
+  readonly tickRate: number;
+}
+
+function readTtmlClock(rootToken: string): TtmlClock {
+  const positive = (name: string) => {
+    const value = Number(xmlAttribute(rootToken, name));
+    return Number.isFinite(value) && value > 0 ? value : null;
+  };
+  const [numerator, denominator] = (
+    xmlAttribute(rootToken, "frameRateMultiplier") ?? ""
+  )
+    .trim()
+    .split(/[\s:]+/)
+    .map(Number);
+  const multiplier = numerator && denominator ? numerator / denominator : 1;
+  const stated = positive("frameRate");
+  const frameRate = (stated ?? 30) * multiplier;
+  return {
+    frameRate,
+    tickRate:
+      positive("tickRate") ??
+      (stated ? frameRate * (positive("subFrameRate") ?? 1) : 1),
+  };
+}
+
+/** A TTML time expression: clock time, frames, ticks or an offset. */
+function parseTtmlTime(
+  raw: string | undefined,
+  clock: TtmlClock,
+): number | null {
+  const value = raw?.trim();
+  if (!value) return null;
+  const frames = /^(\d+:\d{1,2}:\d{1,2}):(\d+)(?:\.\d+)?$/.exec(value);
+  if (frames) {
+    const base = parseLooseClock(frames[1]);
+    return base === null
+      ? null
+      : Math.round(base + (Number(frames[2]) / clock.frameRate) * 1000);
+  }
+  const offset = /^(\d+(?:\.\d+)?)(h|ms|m|s|f|t)$/.exec(value);
+  if (!offset) return parseLooseClock(value);
+  const amount = Number(offset[1]);
+  const unitMs = {
+    h: 3_600_000,
+    m: 60_000,
+    s: 1000,
+    ms: 1,
+    f: 1000 / clock.frameRate,
+    t: 1000 / clock.tickRate,
+  }[offset[2] as "h" | "m" | "s" | "ms" | "f" | "t"];
+  return Math.round(amount * unitMs);
+}
+
+/** YouTube writes whole milliseconds in `t`/`d`, and seconds in `start`/`dur`. */
+function parseYouTubeXmlTimes(token: string): {
+  startMs?: number;
+  endMs?: number | null;
+} {
+  const number = (name: string) => {
+    const raw = xmlAttribute(token, name);
+    const value = raw === undefined || !raw.trim() ? Number.NaN : Number(raw);
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  };
+  const inMs = number("t");
+  const inSeconds = number("start");
+  const startMs =
+    inMs ?? (inSeconds === null ? null : Math.round(inSeconds * 1000));
+  if (startMs === null) return {};
+  const seconds = number("dur");
+  const lengthMs =
+    inMs !== null
+      ? number("d")
+      : seconds === null
+        ? null
+        : Math.round(seconds * 1000);
+  return cueTimes(
+    Math.round(startMs),
+    lengthMs === null ? null : Math.round(startMs + lengthMs),
+  );
+}
+
 function extractXmlLanguage(rootToken: string): string | undefined {
   const match = /\b(?:xml:)?lang\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(
     rootToken,
@@ -445,6 +598,13 @@ function extractXmlCues(
   let language: string | undefined;
   let cueDepth = 0;
   let cue = "";
+  let times: { startMs?: number; endMs?: number | null } = {};
+  let clock: TtmlClock = { frameRate: 30, tickRate: 1 };
+  /** When each open element begins; TTML times count from their parent. */
+  const begins: number[] = [];
+  /** From the parts of a cue that has no times of its own. */
+  let partStartMs: number | null = null;
+  let partEndMs: number | null = null;
   const inMetadata = () =>
     stack.some((entry) =>
       ["metadata", "head"].includes(
@@ -473,9 +633,21 @@ function extractXmlCues(
     if (tag[1]) {
       if (stack.pop() !== qualified)
         return { format, supportsTiming: false, cues: [], malformedBlocks: 0 };
+      begins.pop();
       if (cueDepth && stack.length < cueDepth) {
         const trimmed = normalizeSubtitlePresentationText(cue);
-        if (trimmed) cues.push({ sourceIndex: cues.length, text: trimmed });
+        if (trimmed) {
+          cues.push({
+            sourceIndex: cues.length,
+            text: trimmed,
+            ...(times.startMs === undefined
+              ? cueTimes(partStartMs, partEndMs)
+              : times),
+          });
+        }
+        times = {};
+        partStartMs = null;
+        partEndMs = null;
         cueDepth = 0;
         cue = "";
       }
@@ -486,6 +658,7 @@ function extractXmlCues(
         return { format, supportsTiming: false, cues: [], malformedBlocks: 0 };
       root = name;
       language = extractXmlLanguage(token);
+      if (root === "tt") clock = readTtmlClock(token);
     }
     if (token.endsWith("/>")) {
       if (cueDepth && name === "br" && !inMetadata()) cue += "\n";
@@ -494,6 +667,22 @@ function extractXmlCues(
     if (stack.length >= 128)
       return { format, supportsTiming: false, cues: [], malformedBlocks: 0 };
     stack.push(qualified);
+    const parentMs = begins.at(-1) ?? 0;
+    const begin =
+      root === "tt" ? parseTtmlTime(xmlAttribute(token, "begin"), clock) : null;
+    const beginMs = parentMs + (begin ?? 0);
+    begins.push(beginMs);
+    const endOf = () => {
+      const end = parseTtmlTime(xmlAttribute(token, "end"), clock);
+      if (end !== null) return parentMs + end;
+      const length = parseTtmlTime(xmlAttribute(token, "dur"), clock);
+      return length === null ? null : beginMs + length;
+    };
+    if (cueDepth && begin !== null) {
+      partStartMs = Math.min(partStartMs ?? beginMs, beginMs);
+      const endMs = endOf();
+      if (endMs !== null) partEndMs = Math.max(partEndMs ?? endMs, endMs);
+    }
     if (
       !cueDepth &&
       !inMetadata() &&
@@ -501,20 +690,21 @@ function extractXmlCues(
         name === "p" &&
         stack.some((entry) => entry.split(":").at(-1) === "body")) ||
         (root === "transcript" && name === "text") ||
-        (root === "timedtext" && name === "p"))
-    )
+        // `srv3` has paragraphs in a body, `srv2` has plain `text` elements.
+        (root === "timedtext" && (name === "p" || name === "text")))
+    ) {
       cueDepth = stack.length;
-    else if (cueDepth && name === "br" && !inMetadata()) cue += "\n";
+      times =
+        root !== "tt"
+          ? parseYouTubeXmlTimes(token)
+          : begin !== null
+            ? cueTimes(beginMs, endOf())
+            : {};
+    } else if (cueDepth && name === "br" && !inMetadata()) cue += "\n";
   }
   return stack.length
     ? { format, supportsTiming: false, cues: [], malformedBlocks: 0 }
-    : {
-        format,
-        supportsTiming: false,
-        cues,
-        ...(language ? { language } : {}),
-        malformedBlocks: 0,
-      };
+    : timedDocument({ format, cues, ...(language ? { language } : {}) });
 }
 
 // ASS drawing mode contains vector commands rather than dialogue.
@@ -556,21 +746,32 @@ function extractAssCues(raw: string, format: "ass" | "ssa"): ExtractedDocument {
     ) {
       let text = line.slice(9);
       let valid = true;
+      const values: string[] = [];
       for (let i = 1; i < columns.length; i += 1) {
         const comma = text.indexOf(",");
         if (comma < 0) {
           valid = false;
           break;
         }
+        values.push(text.slice(0, comma));
         text = text.slice(comma + 1);
       }
       if (valid) {
         const cleaned = normalizeSubtitlePresentationText(cleanAssCue(text));
-        if (cleaned) cues.push({ sourceIndex: cues.length, text: cleaned });
+        if (cleaned) {
+          cues.push({
+            sourceIndex: cues.length,
+            text: cleaned,
+            ...cueTimes(
+              parseLooseClock(values[columns.indexOf("start")]),
+              parseLooseClock(values[columns.indexOf("end")]),
+            ),
+          });
+        }
       }
     }
   }
-  return { format, supportsTiming: false, cues, malformedBlocks: 0 };
+  return timedDocument({ format, cues });
 }
 
 function extractSamiCues(
@@ -580,15 +781,37 @@ function extractSamiCues(
   if (!/<sami(?:\s|>)/i.test(raw))
     return { format, supportsTiming: false, cues: [], malformedBlocks: 0 };
   const cues: ExtractedCue[] = [];
-  for (const block of raw.split(/<sync\b[^>]*>/i).slice(1)) {
-    const paragraphs = block.split(/<p\b[^>]*>/i).slice(1);
-    for (const paragraph of paragraphs) {
+  /** A cue of each language stays until the next `<sync>` for that language. */
+  const open = new Map<string, number>();
+  for (const [, attributes = "", block = ""] of raw.matchAll(
+    /<sync\b([^>]*)>([\s\S]*?)(?=<sync\b|$)/gi,
+  )) {
+    const start = /\bstart\s*=\s*["']?\s*(\d+)/i.exec(attributes)?.[1];
+    const startMs = start === undefined ? null : Number(start);
+    for (const [, tag = "", paragraph = ""] of block.matchAll(
+      /<p\b([^>]*)>([\s\S]*?)(?=<p\b|$)/gi,
+    )) {
       const text = paragraph.split(/<\/(?:p|sync|body|sami)\s*>/i)[0] ?? "";
+      const language = /\bclass\s*=\s*["']?([\w-]+)/i.exec(tag)?.[1] ?? "";
+      const previous = cues[open.get(language) ?? -1];
+      if (previous && startMs !== null) {
+        cues[previous.sourceIndex] = {
+          ...previous,
+          ...cueTimes(previous.startMs, startMs),
+        };
+      }
+      open.delete(language);
       const cleaned = cleanCue(text);
-      if (cleaned) cues.push({ sourceIndex: cues.length, text: cleaned });
+      if (!cleaned) continue;
+      open.set(language, cues.length);
+      cues.push({
+        sourceIndex: cues.length,
+        text: cleaned,
+        ...cueTimes(startMs, null),
+      });
     }
   }
-  return { format, supportsTiming: false, cues, malformedBlocks: 0 };
+  return timedDocument({ format, cues });
 }
 
 function extractMpsubCues(raw: string): ExtractedDocument {
@@ -600,6 +823,9 @@ function extractMpsubCues(raw: string): ExtractedDocument {
       malformedBlocks: 0,
     };
   const cues: ExtractedCue[] = [];
+  const rate = Number(/^FORMAT=(\d+(?:\.\d+)?)/i.exec(raw)?.[1] ?? 1);
+  /** Times count from the end of the cue before, in seconds or frames. */
+  let atMs = 0;
   for (const block of raw.split(/\n[ \t]*\n+/)) {
     const lines = block.split("\n");
     const timing = lines.findIndex((line) =>
@@ -609,10 +835,22 @@ function extractMpsubCues(raw: string): ExtractedDocument {
       const text = normalizeSubtitlePresentationText(
         lines.slice(timing + 1).join("\n"),
       );
-      if (text) cues.push({ sourceIndex: cues.length, text });
+      const [wait = 0, length = 0] = (lines[timing] ?? "")
+        .trim()
+        .split(/\s+/)
+        .map((value) => (Number(value) / (rate || 1)) * 1000);
+      const startMs = atMs + wait;
+      atMs = startMs + length;
+      if (text) {
+        cues.push({
+          sourceIndex: cues.length,
+          text,
+          ...cueTimes(Math.round(startMs), Math.round(atMs)),
+        });
+      }
     }
   }
-  return { format: "mpsub", supportsTiming: false, cues, malformedBlocks: 0 };
+  return timedDocument({ format: "mpsub", cues });
 }
 
 export type SubtitleAnalysis =
@@ -620,18 +858,35 @@ export type SubtitleAnalysis =
   | { kind: "thumbnail"; text: null }
   | { kind: "unreadable"; text: null };
 
-// Require a whole cue with an image path and explicit spatial fragment.
-// A bare URL, filename, chapter title, or unsupported format is ambiguous.
+// Require a whole cue with an explicit spatial fragment, which dialogue never
+// has. The image address itself may lack an extension.
 function isThumbnailCue(cue: string): boolean {
   if (/\s|[<>]/.test(cue)) return false;
-  const hash = cue.indexOf("#");
-  if (hash < 0) return false;
-  const path = cue.slice(0, hash).split("?", 1)[0] ?? "";
-  if (!/\.(?:jpe?g|png|webp|avif|gif)$/i.test(path)) return false;
-  const fragment = /^#xywh=(?:pixel:|percent:)?\d+,\d+,(\d+),(\d+)$/i.exec(
-    cue.slice(hash),
+  const fragment = /^[^#]+#xywh=(?:pixel:|percent:)?\d+,\d+,(\d+),(\d+)$/i.exec(
+    cue,
   );
   return !!fragment && Number(fragment[1]) > 0 && Number(fragment[2]) > 0;
+}
+
+/** Nothing but the address of an image, or of anything on the web. */
+function isBareAddress(cue: string): boolean {
+  return (
+    !/\s|[<>]/.test(cue) &&
+    (/^https?:\/\/\S+$/i.test(cue) ||
+      /\.(?:jpe?g|png|webp|avif|gif)(?:[?#].*)?$/i.test(cue))
+  );
+}
+
+/**
+ * Previews of the seek bar rather than captions. One cue that names a picture
+ * may be dialogue, a whole file of them is not.
+ */
+export function areThumbnailCues(cues: readonly { text: string }[]): boolean {
+  return (
+    cues.length > 0 &&
+    (cues.every(({ text }) => isThumbnailCue(text)) ||
+      (cues.length >= 2 && cues.every(({ text }) => isBareAddress(text))))
+  );
 }
 
 function extractDocument(
@@ -696,8 +951,7 @@ export function analyzeSubtitle(
   const document = extractDocument(raw, format);
   if (!document || document.cues.length === 0)
     return { kind: "unreadable", text: null };
-  if (document.cues.every((cue) => isThumbnailCue(cue.text)))
-    return { kind: "thumbnail", text: null };
+  if (areThumbnailCues(document.cues)) return { kind: "thumbnail", text: null };
   // Preserve mixed and ambiguous cues; avoid deleting legitimate dialogue
   // that happens to mention an image reference.
   return {
@@ -714,8 +968,7 @@ export function parseSubtitleTrack(
   const document = extractDocument(raw, format);
   if (!document || document.cues.length === 0)
     return { kind: "unreadable", text: null };
-  if (document.cues.every((cue) => isThumbnailCue(cue.text)))
-    return { kind: "thumbnail", text: null };
+  if (areThumbnailCues(document.cues)) return { kind: "thumbnail", text: null };
 
   const plainText = document.cues.map((cue) => cue.text).join("\n");
   const trackId = options?.trackId?.trim() || stableTrackId(raw, format);

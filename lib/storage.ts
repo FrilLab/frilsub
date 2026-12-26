@@ -81,6 +81,60 @@ function mergeSubtitleOwnership(
   return changed ? next : null;
 }
 
+/** Files of a stream that only differ in their number, before it is certain. */
+const MAX_NUMBERED_SIBLINGS = 3;
+
+/** The address without its numbers, equal for all parts of a stream. */
+function seriesOf(url: string): string | null {
+  try {
+    const { origin, pathname } = new URL(url);
+    const series = pathname.replace(/\d+/g, "#");
+    return series === pathname ? null : origin + series;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Players load the subtitles of a stream as many short numbered files. Each is
+ * only a few seconds, and together they would fill the list. The stream's own
+ * manifest offers them as a whole.
+ */
+async function isStreamPart(
+  tabId: number,
+  entry: SubtitleEntry,
+  list: SubtitleEntry[],
+): Promise<boolean> {
+  if (entry.sourceKind !== "network" && entry.sourceKind !== "performance") {
+    return false;
+  }
+  const series = seriesOf(entry.url);
+  if (!series) return false;
+  const siblings = list.filter(
+    (item) => !item.playerId && seriesOf(item.url) === series,
+  );
+  if (siblings.length < MAX_NUMBERED_SIBLINGS) return false;
+  const audioKey = `audioTab:${tabId}`;
+  const media = (await chrome.storage.session.get(audioKey))[audioKey] as
+    | readonly { readonly kind: string }[]
+    | undefined;
+  if (
+    !media?.some(
+      ({ kind }) => kind === "hls-manifest" || kind === "dash-manifest",
+    )
+  ) {
+    return false;
+  }
+  if (siblings.some((item) => !item.excluded)) {
+    await chrome.storage.session.set({
+      [key(tabId)]: list.map((item) =>
+        siblings.includes(item) ? { ...item, excluded: true } : item,
+      ),
+    });
+  }
+  return true;
+}
+
 export async function addSubtitle(
   tabId: number,
   entry: SubtitleEntry,
@@ -97,6 +151,7 @@ export async function addSubtitle(
       await chrome.storage.session.set({ [key(tabId)]: list });
       return true;
     }
+    if (await isStreamPart(tabId, entry, list)) return false;
     if (list.length >= MAX_ENTRIES_PER_TAB) return false;
     const session = await chrome.storage.session.get(null);
     const total = Object.entries(session)

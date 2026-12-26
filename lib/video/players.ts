@@ -14,6 +14,8 @@ export interface VideoPlayer {
   visibleArea?: number;
   isLive?: boolean;
   drmProtected?: boolean;
+  /** Plays by itself, silently and again and again, like a page background. */
+  ambient?: boolean;
   srcKind?: VideoSourceKind;
   /** Local non-cryptographic fingerprint of exact currentSrc for source matching. */
   srcHash?: string;
@@ -23,6 +25,8 @@ export interface VideoPlayer {
   frameId?: number;
   /** Sanitized origin of the frame containing this player. */
   frameOrigin?: string;
+  /** Origin and path of an embedded YouTube player, which name its video. */
+  embedUrl?: string;
 }
 
 export interface DiscoveredTrackElement {
@@ -83,6 +87,8 @@ export interface DiscoveredPageMedia {
   readonly nativeTracks: readonly DiscoveredNativeSubtitleTrack[];
   readonly directVideoMedia: readonly DiscoveredDirectVideoMedia[];
   readonly resources: readonly DiscoveredResource[];
+  /** Captions inside the page are being read; they are there a moment later. */
+  readonly loadingTracks?: boolean;
 }
 
 interface PlayerRegistry {
@@ -98,7 +104,8 @@ interface PlayerRegistry {
 /**
  * Selects the best default video player for automatic discovery:
  * visible + playing > visible + finite duration > playing + finite duration >
- * any finite duration > any visible video > first video.
+ * any finite duration > any visible video > first video. A silent loop only
+ * comes before videos that are hidden or have no source.
  */
 export function selectPreferredVideoPlayer(
   players: readonly VideoPlayer[],
@@ -109,7 +116,17 @@ export function selectPreferredVideoPlayer(
     const playing = !player.paused;
     const finite = player.duration !== null && player.duration > 0;
     const area = Math.min(player.visibleArea ?? 0, 4_000_000);
+    if (visible && player.ambient) {
+      return (finite ? 2_000_000 : 50_000) + Math.round(area / 100);
+    }
+    // A paused video that has loaded nothing yet, but will.
+    const waiting =
+      visible &&
+      !finite &&
+      (player.srcKind === "direct" || player.srcKind === "blob") &&
+      players.some((other) => other.ambient);
     return (
+      (waiting ? 5_000_000 : 0) +
       (visible && playing ? 1_000_000_000 : 0) +
       (visible && finite ? 100_000_000 : 0) +
       (playing && finite ? 10_000_000 : 0) +
@@ -213,7 +230,10 @@ export function requiresManualPlayerSelection(
     (player) => player.visible !== false && Boolean(player.srcHash),
   );
   if (visibleWithIdentity.length < 2) return false;
-  const visiblePlaying = visibleWithIdentity.filter((player) => !player.paused);
+  // A silent loop always plays, which says nothing about what is watched.
+  const visiblePlaying = visibleWithIdentity.filter(
+    (player) => !player.paused && !player.ambient,
+  );
   return visiblePlaying.length !== 1;
 }
 
@@ -249,6 +269,12 @@ export function discoverPageMediaInDocument(
     return null;
   }
   const frameOrigin = location.origin;
+  const embedUrl =
+    !isTopFrame &&
+    /(?:^|\.)youtube(?:-nocookie)?\.com$/i.test(location.hostname) &&
+    /^\/embed\/[\w-]{6,20}$/.test(location.pathname)
+      ? `${location.origin}${location.pathname}`
+      : undefined;
   const scope = globalThis as typeof globalThis & {
     __frilsubPlayers?: PlayerRegistry;
   };
@@ -282,18 +308,30 @@ export function discoverPageMediaInDocument(
   const vw = window.innerWidth || document.documentElement.clientWidth || 0;
   const vh = window.innerHeight || document.documentElement.clientHeight || 0;
 
+  let loadingTracks = false;
   const players: VideoPlayer[] = [];
   const trackElements: DiscoveredTrackElement[] = [];
   const nativeTracks: DiscoveredNativeSubtitleTrack[] = [];
   const directVideoMedia: DiscoveredDirectVideoMedia[] = [];
 
-  // Collect <video> and <audio> across light DOM and open Shadow DOM roots.
+  // Only a content script may look into closed shadow roots.
+  const shadowOf = (element: Element): ShadowRoot | null => {
+    if (element.shadowRoot) return element.shadowRoot;
+    if (!(element instanceof HTMLElement)) return null;
+    try {
+      return chrome.dom?.openOrClosedShadowRoot?.(element) ?? null;
+    } catch {
+      return null;
+    }
+  };
+  // Collect <video> and <audio> across light DOM and Shadow DOM roots.
   const collectPlayers = (root: Document | ShadowRoot): HTMLMediaElement[] => {
     const found: HTMLMediaElement[] = [];
     const seen = new Set<HTMLMediaElement>();
     const queue: Array<Document | ShadowRoot> = [root];
     let visitedRoots = 0;
-    while (queue.length > 0 && found.length < 100 && visitedRoots < 60) {
+    // Bounded for a page of endless components; players may be far down.
+    while (queue.length > 0 && found.length < 100 && visitedRoots < 3_000) {
       const current = queue.shift();
       if (!current) break;
       visitedRoots += 1;
@@ -307,9 +345,8 @@ export function discoverPageMediaInDocument(
         }
       }
       for (const node of Array.from(current.querySelectorAll("*"))) {
-        if (node.shadowRoot && queue.length < 60) {
-          queue.push(node.shadowRoot);
-        }
+        const shadow = queue.length < 3_000 ? shadowOf(node) : null;
+        if (shadow) queue.push(shadow);
       }
     }
     return found;
@@ -397,10 +434,14 @@ export function discoverPageMediaInDocument(
       visibleArea,
       isLive,
       drmProtected,
+      ...(video.loop && (video.muted || video.volume === 0) && !video.controls
+        ? { ambient: true }
+        : {}),
       srcKind,
       ...(srcHash ? { srcHash } : {}),
       ...(srcCanonicalPath ? { srcCanonicalPath } : {}),
       frameOrigin,
+      ...(embedUrl ? { embedUrl } : {}),
     });
 
     // Inspect HTML <track> elements associated with this video.
@@ -442,8 +483,33 @@ export function discoverPageMediaInDocument(
           continue;
         }
         if ((textTrack.label || "").startsWith("FrilSub")) continue;
-        const cueList = textTrack.cues;
-        if (!cueList || cueList.length === 0) continue;
+        // Chrome hides the cues of a track that is off. A file on the web is
+        // listed by its address and never loaded here; any other track has its
+        // cues in the page already and is only made readable for a moment.
+        const isOff = textTrack.mode === "disabled";
+        const element = isOff
+          ? tracks.find((candidate) => candidate.track === textTrack)
+          : undefined;
+        if (element && /^https?:/i.test(element.src)) continue;
+        if (element && element.readyState === 0) {
+          const restore = () => {
+            if (textTrack.mode === "hidden") textTrack.mode = "disabled";
+          };
+          element.addEventListener("load", restore, { once: true });
+          element.addEventListener("error", restore, { once: true });
+          textTrack.mode = "hidden";
+          loadingTracks = true;
+          continue;
+        }
+        if (element && element.readyState !== 2) {
+          loadingTracks ||= element.readyState === 1;
+          continue;
+        }
+        if (isOff) textTrack.mode = "hidden";
+        // The list empties again with the track, so take the cues out of it.
+        const cueList = Array.from(textTrack.cues ?? []);
+        if (isOff) textTrack.mode = "disabled";
+        if (cueList.length === 0) continue;
         const extracted: DiscoveredNativeCue[] = [];
         let totalChars = 0;
         const limit = Math.min(cueList.length, 5_000);
@@ -583,6 +649,7 @@ export function discoverPageMediaInDocument(
     nativeTracks,
     directVideoMedia,
     resources,
+    ...(loadingTracks ? { loadingTracks } : {}),
   };
 }
 
@@ -635,6 +702,7 @@ export async function assertPlayerAccess(
 }
 
 const FRAMES_WAIT_MS = 1_500;
+const TRACK_LOAD_WAIT_MS = 200;
 const FRAMES_WAIT_WITHOUT_PLAYER_MS = 5_000;
 
 /**
@@ -676,7 +744,11 @@ export async function findPageMedia(
 ): Promise<DiscoveredPageMedia | null> {
   await assertPlayerAccess(tabId, origin);
   // Inspect top-level document and authorized iframes using existing optional scripting permission.
-  const results = await inspectFrames(tabId, origin);
+  let results = await inspectFrames(tabId, origin);
+  if (results.some(({ result }) => result?.loadingTracks)) {
+    await new Promise((resolve) => setTimeout(resolve, TRACK_LOAD_WAIT_MS));
+    results = await inspectFrames(tabId, origin);
+  }
   await assertPlayerAccess(tabId, origin);
 
   const topFrame = results.find((r) => r.frameId === 0)?.result ?? null;

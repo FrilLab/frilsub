@@ -6,6 +6,7 @@ import { NO_END } from "../audio/windowed-decoder";
 import type { GeneratedTranscriptRecord } from "../stt/history";
 import {
   assessSubtitleOwnership,
+  isCurrentDocument,
   type SubtitleOwnershipContext,
 } from "../subtitles/validation";
 import { mayBeCaptions } from "./audio-action";
@@ -97,11 +98,6 @@ export function filterGeneratedTranscriptsForPlayer(
   // Heard while this very player was playing.
   const heardId = tabAudioId(selectedPlayer.id);
   const playerFrame = selectedPlayer.frameId ?? 0;
-  const expectedDocId =
-    context.documentId ||
-    (selectedPlayer.id.includes(":")
-      ? selectedPlayer.id.slice(0, selectedPlayer.id.indexOf(":"))
-      : undefined);
   const playerDurationMs =
     selectedPlayer.duration !== null &&
     Number.isFinite(selectedPlayer.duration) &&
@@ -113,7 +109,9 @@ export function filterGeneratedTranscriptsForPlayer(
     const id = record.cacheIdentity;
     if (id) {
       if (id.frameId !== undefined && id.frameId !== playerFrame) return false;
-      if (id.documentId && expectedDocId && id.documentId !== expectedDocId) {
+      if (
+        !isCurrentDocument(id.documentId, selectedPlayer, context.documentId)
+      ) {
         return false;
       }
       if (

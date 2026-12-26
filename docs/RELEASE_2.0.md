@@ -433,7 +433,7 @@ Speed, with the speech model and language pair already on the computer:
 | Listening, first translated line | 5.7–8.0 s (3 runs) | |
 | Listening, how far lines are behind | median 3–4 s, P95 6 s; at 1.5x with a jump 6 s and 10 s of video time | |
 
-Timing error is separate from this delay. Cues from files start 0.12–0.15 s early at the median, at most 0.5 s at P95. While listening they start 0.3–0.5 s early at the median, because the model places a sentence in the pause before it; the captured sound itself was placed within 60 ms.
+Timing error is separate from this delay. Cues from files start 0.12–0.15 s early at the median, at most 0.5 s at P95. While listening they start 0.3–0.5 s early at the median, because the model places a sentence in the pause before it; the captured sound itself was placed within 60 ms. These medians hid single sentences that were seconds early; see "Subtitle timing, 2026-12-27".
 
 Where the time goes for speech: loading the model 0.65 s, language detection 0.84 s, the first recognition 1.07 s, the first translation 0.05 s. In 16.7 s of translating 1,097 lines, the page used 0.2 s of processor time, the offscreen document 0.03 s and the service worker 1.4 s, part of it the measurement itself. Cue scans, sorting, native cues and drawing are therefore no bottleneck, and nothing was changed there. The service worker writes the whole state with each update (50 MB in that job); this delays nothing the viewer sees, so updates still carry the whole track.
 
@@ -532,6 +532,27 @@ Same Chrome, device and method as above, branch `feat/v2-first-use-guide`, in En
 | Guide | PASS | Does not open by itself; opened from Settings, "Back" returns there |
 
 Not tested: listening to a tab after this change, because Chrome allows it only from the toolbar's own popup; and the question for the speech model on a later start without the model.
+
+### Subtitle timing, 2026-12-27
+
+Google Chrome 159.0.8154.113 on macOS (arm64), Apple M2 with 8 GB, diagnostics builds of `main` at `fcab8b5` and of the branch `fix/v2-cue-sync`, with permissions granted in the test copy's manifest. Synthetic voices reading 26 sentences per file, with pauses of 0.12 to 2.5 s and known sentence times. These four files were not used to tune the method. "Early" is the time a cue appears before its first word.
+
+| File read ahead | Within 0.3 s, before → after | More than 1 s early | Largest error |
+| --- | --- | --- | --- |
+| Korean | 24 → 26 of 26 | 1 → 0 | 5.96 → 0.11 s |
+| English | 23 → 25 of 26 | 0 → 0 | 0.72 → 0.49 s |
+| English over tones and noise | 8 → 26 of 26 | 13 → 0 | 10.49 → 0.10 s |
+| Japanese | 20 → 26 of 26 | 5 → 0 | 7.34 → 0.11 s |
+
+| Checked | Result | Evidence |
+| --- | --- | --- |
+| Subtitles gone after the last word | PASS | P90 1.5–8.2 s before, 0.4 s after |
+| Panel during playback, English over noise, logged at every frame | PASS | From the second sentence on, up to 2.4 s early before; 0.05–0.1 s early after |
+| Recognized text | PASS | Unchanged in two recorded speeches by real people; no sentence lost in any file |
+| Speed | PASS | Same time for whole files with both builds running side by side; finding the pauses takes about 1 ms per window |
+| Listening to a tab | Stored times better, delay unchanged | Six sentences: up to 2.4 s early before, 0.06–0.08 s late after. A line still appears about 6 s after its first word, because a sentence is recognized only after it was heard |
+
+One sentence in an earlier English file with noise stays 5 s early, because the model ran it together with the one before without a full stop. Not tested: real sites, films with loud music or several voices, and other languages. For the two real speeches there are no known sentence times, only the pauses in the sound.
 
 ## Maintainer decisions
 

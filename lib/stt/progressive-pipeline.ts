@@ -43,7 +43,7 @@ import {
   type DerivedTimedCueInput,
 } from "../subtitles/serializer";
 import { timed } from "../timing";
-import { audibleStartMs, findAudibleFrames } from "./cue-start";
+import { alignSegments, mapSpeech } from "./cue-timing";
 import { getDefaultLocalSttEngine } from "./engine";
 import {
   CLEAR_LANGUAGE_PROBABILITY,
@@ -1588,7 +1588,7 @@ export async function runProgressiveSubtitleJob(
       feed.readAhead();
 
       // Read before recognition, which may take the samples away.
-      const audible = findAudibleFrames(chunkSamples, chunkSampleRate);
+      const speech = mapSpeech(chunkSamples, chunkSampleRate);
       currentChunk = new AbortController();
       try {
         const interrupt = currentChunk.signal;
@@ -1677,7 +1677,9 @@ export async function runProgressiveSubtitleJob(
         }
 
         const chunkSegments: NormalizedSegment[] = [];
-        for (const segment of believable ? output.segments : []) {
+        for (const segment of believable
+          ? alignSegments(output.segments, speech)
+          : []) {
           const text = segment.text.replace(/\r\n?/g, "\n").trim();
           if (!text) continue;
 
@@ -1693,12 +1695,7 @@ export async function runProgressiveSubtitleJob(
           const startMs = hasOffsets
             ? Math.round(
                 chunkAbsStartMs +
-                  audibleStartMs(
-                    audible,
-                    segment.startOffsetMs ?? 0,
-                    segment.endOffsetMs ?? 0,
-                  ) *
-                    mediaPerAudioMs,
+                  (segment.startOffsetMs ?? 0) * mediaPerAudioMs,
               )
             : null;
           const endMs = hasOffsets

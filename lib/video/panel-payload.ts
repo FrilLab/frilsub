@@ -2,6 +2,7 @@ import {
   formatTranslationLanguageLabel,
   TRANSLATION_CATALOG_LANGUAGES,
 } from "../ai/languages";
+import { uiMessage } from "../ui-locale";
 import {
   type FailureStage,
   failureStageFor,
@@ -30,7 +31,7 @@ import {
 
 function i18n(key: string, fallback: string, sub?: string): string {
   try {
-    const val = chrome?.i18n?.getMessage?.(key, sub);
+    const val = uiMessage(key, sub);
     return val || fallback;
   } catch {
     return fallback;
@@ -54,9 +55,8 @@ export function describeFailure(
 ): string {
   if (!stage) return text;
   try {
-    const stageLabel = chrome?.i18n?.getMessage?.(STAGE_LABEL_KEYS[stage]);
-    const full =
-      stageLabel && chrome.i18n.getMessage("failedAtStage", [stageLabel, text]);
+    const stageLabel = uiMessage(STAGE_LABEL_KEYS[stage]);
+    const full = stageLabel && uiMessage("failedAtStage", [stageLabel, text]);
     return full || text;
   } catch {
     return text;
@@ -114,7 +114,6 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     resume: i18n("resumeRemaining", "Generate the rest"),
     openPopup: i18n("panelOpenPopup", "Open FrilSub"),
     downloadSpeechModel: i18n("downloadAndGenerate", "Download & generate"),
-    secondsBehind: i18n("panelSecondsBehind", "{s} s behind"),
   };
 }
 

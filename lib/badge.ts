@@ -1,3 +1,4 @@
+import { initializeUiLocale, uiMessage } from "./ui-locale";
 export function badgeText(count: number): string {
   return count > 0 ? String(Math.min(count, 999)) : "";
 }
@@ -22,6 +23,7 @@ export async function setTabAppearance(
   active: boolean,
   count: number,
 ) {
+  await initializeUiLocale();
   const path = active
     ? { 16: "/icon/16.png", 32: "/icon/32.png" }
     : { 16: "/icon/off-16.png", 32: "/icon/off-32.png" };
@@ -30,9 +32,7 @@ export async function setTabAppearance(
     chrome.action
       .setTitle({
         tabId,
-        title: chrome.i18n.getMessage(
-          active ? "actionTitleOn" : "actionTitleOff",
-        ),
+        title: uiMessage(active ? "actionTitleOn" : "actionTitleOff"),
       })
       .catch(() => undefined),
     setTabBadge(tabId, active ? count : 0),

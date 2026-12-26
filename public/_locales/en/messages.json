@@ -350,9 +350,6 @@
   "panelConsentNeeded": {
     "message": "A local model download is needed. Open FrilSub from the toolbar to allow it."
   },
-  "panelSecondsBehind": {
-    "message": "{s} s behind"
-  },
   "runnerActiveSubtitle": {
     "message": "Processing local subtitles in the background. You can return to your video tab."
   },
@@ -520,6 +517,15 @@
   },
   "settingsBack": {
     "message": "Back"
+  },
+  "settingsGroupAppearance": {
+    "message": "Appearance"
+  },
+  "settingsUiLanguage": {
+    "message": "App language"
+  },
+  "settingsUiLanguageSystem": {
+    "message": "System"
   },
   "settingsGroupLanguage": {
     "message": "Language"

@@ -21,7 +21,10 @@ export interface FloatingPanelLanguageOption {
 }
 
 export type PanelEmptyHintKind =
-  "detection_off" | "can_generate" | "unsupported_stream" | "no_subtitles";
+  | "detection_off"
+  | "can_generate"
+  | "unsupported_stream"
+  | "no_subtitles";
 
 /** Something the panel can show, or make subtitles from. */
 export interface PanelSource {
@@ -57,7 +60,6 @@ export interface FloatingPanelLabels {
   readonly openPopup: string;
   readonly downloadSpeechModel: string;
   /** How far a late caption is behind, with `{s}` for the seconds. */
-  readonly secondsBehind: string;
 }
 
 export interface FloatingPanelPayload {
@@ -669,7 +671,6 @@ export function mountFloatingSubtitlePanel(
   let maxTranslatedDurMs = 0;
   let lastRenderedSubtitle = "\u0000";
   let lastRenderedStatus = "\u0000";
-  let lastRenderedLateSeconds = 0;
   let statusAction: "speech" | "popup" | null = null;
   /** The media file the user chose to make subtitles from. */
   let chosenMediaId = "";
@@ -1083,19 +1084,13 @@ export function mountFloatingSubtitlePanel(
     .subtitle-text[data-late="true"] {
       opacity: 0.78;
     }
-    .late-note {
-      display: none;
-      margin: 0;
-      font-size: 11px;
-      color: #a3a3a3;
-    }
     .subtitle-status {
       margin: 0;
       font-size: 12px;
       color: #a3a3a3;
     }
     @media (prefers-color-scheme: light) {
-      .subtitle-status, .late-note {
+      .subtitle-status {
         color: #737373;
       }
     }
@@ -1246,8 +1241,6 @@ export function mountFloatingSubtitlePanel(
   const subtitleTextEl = document.createElement("p");
   subtitleTextEl.className = "subtitle-text";
   // Not a live region: it changes every second.
-  const lateNote = document.createElement("p");
-  lateNote.className = "late-note";
   const statusEl = document.createElement("p");
   statusEl.className = "subtitle-status";
   statusEl.setAttribute("role", "status");
@@ -1264,7 +1257,7 @@ export function mountFloatingSubtitlePanel(
   resizeHandle.type = "button";
   resizeHandle.className = "resize-handle";
   resizeHandle.append(createSvg(["M21 15 15 21", "M21 9 9 21"], 11));
-  body.append(subtitleTextEl, lateNote, statusEl, statusActions, resizeHandle);
+  body.append(subtitleTextEl, statusEl, statusActions, resizeHandle);
 
   panel.append(bar, progressTrack, body);
   // The panel clips its contents; a shadow-root sibling stays visible,
@@ -2035,17 +2028,9 @@ export function mountFloatingSubtitlePanel(
       : "";
     const late = isShowable && !onTime ? lateCaption(cues, timeMs) : null;
     const activeText = onTime || (late?.text ?? "");
-    const lateSeconds = late
-      ? Math.max(1, Math.round((timeMs - late.endMs) / 1000))
-      : 0;
-    if (lateSeconds !== lastRenderedLateSeconds) {
-      lastRenderedLateSeconds = lateSeconds;
-      subtitleTextEl.dataset.late = String(lateSeconds > 0);
-      lateNote.textContent = lateSeconds
-        ? payload.labels.secondsBehind.replace("{s}", String(lateSeconds))
-        : "";
-      lateNote.style.display = lateSeconds ? "block" : "none";
-    }
+    const isLate = String(Boolean(late));
+    if (subtitleTextEl.dataset.late !== isLate)
+      subtitleTextEl.dataset.late = isLate;
     if (nativeTrackActive) syncLateNativeCue(late, timeMs);
 
     if (activeText !== lastRenderedSubtitle) {
@@ -2119,20 +2104,22 @@ export function mountFloatingSubtitlePanel(
         : needsPopup && payload.canOpenPopup
           ? "popup"
           : null;
-    const actionDisplay = nextAction || isProcessing ? "flex" : "none";
+    const actionDisplay = nextAction || waitsForConsent ? "flex" : "none";
     if (statusActions.style.display !== actionDisplay)
       statusActions.style.display = actionDisplay;
     const primaryDisplay = nextAction ? "" : "none";
     if (statusBtn.style.display !== primaryDisplay)
       statusBtn.style.display = primaryDisplay;
-    if (nextAction !== statusAction) {
-      statusAction = nextAction;
-      statusBtn.textContent =
-        nextAction === "speech"
-          ? payload.labels.downloadSpeechModel
-          : payload.labels.openPopup;
-    }
-    const cancelDisplay = waitsForConsent || isProcessing ? "" : "none";
+    statusAction = nextAction;
+    const actionText =
+      nextAction === "speech"
+        ? payload.labels.downloadSpeechModel
+        : nextAction === "popup"
+          ? payload.labels.openPopup
+          : "";
+    if (statusBtn.textContent !== actionText)
+      statusBtn.textContent = actionText;
+    const cancelDisplay = waitsForConsent ? "" : "none";
     if (statusCancelBtn.style.display !== cancelDisplay) {
       statusCancelBtn.style.display = cancelDisplay;
     }

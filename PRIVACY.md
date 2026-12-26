@@ -33,7 +33,7 @@ Generated transcripts, derived edits, cached translations, tab-scoped complete e
 
 The following items are stored locally on your device across browser sessions and contain **no** website URLs, video identifiers, subtitle text, or audio:
 
-- **User preferences (`chrome.storage.local`):** Default/per-source target language preferences, automatic source-language detection setting, optional bounded auto-reload recovery setting, and floating subtitle panel position/width/height.
+- **User preferences (`chrome.storage.local`):** App display language preference, default/per-source target language preferences, automatic source-language detection setting, optional bounded auto-reload recovery setting, and floating subtitle panel position/width/height.
 - **Speech recognition model (Cache Storage):** The Whisper Base Q8 model (~76 MiB) is downloaded **only** after explicit user action directly from Hugging Face (`https://huggingface.co/onnx-community/whisper-base/resolve/27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c/` and its CDN), verified against pinned SHA-256 checksums, and cached locally on-device for offline reuse until you delete it in **Settings**.
 - **Translation models (Chrome-managed):** When you use local translation, Chrome's built-in Translator API downloads and manages on-device language packs directly through Chrome's own browser infrastructure after explicit user activation.
 

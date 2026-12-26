@@ -2,17 +2,24 @@ import { requestTabStreamId } from "../../lib/audio/tab-audio";
 import { startRunner } from "../../lib/runner/engine";
 import { formatProgressText, type RunnerTaskView } from "../../lib/runner/host";
 import { setBackgroundSpeed } from "../../lib/stt/background-speed";
+import {
+  getUiLanguage,
+  initializeUiLocale,
+  uiMessage,
+  watchUiLocale,
+} from "../../lib/ui-locale";
 import type { RunnerRuntimeMessage } from "../../types/subtitle";
 
 // The place for jobs before Chrome 116. Later versions use entrypoints/offscreen.
 
-const msg = (key: string) => chrome.i18n.getMessage(key) || key;
+const msg = (key: string) => uiMessage(key) || key;
 const send = (message: RunnerRuntimeMessage) =>
   void chrome.runtime.sendMessage(message).catch(() => undefined);
 
 const ownTabId = async () => (await chrome.tabs.getCurrent())?.id;
 
 let renderedCards = "";
+let lastRender: (() => void) | undefined;
 const statusElements = new Map<string, HTMLElement>();
 
 function button(label: string, onClick: () => void, primary = false) {
@@ -28,6 +35,7 @@ function render(
   tasks: readonly RunnerTaskView[],
   cancel: (task: RunnerTaskView) => void,
 ) {
+  lastRender = () => render(tasks, cancel);
   setBackgroundSpeed(tasks.length > 0);
   // Progress arrives several times a second. Rebuild only when the cards change
   // so a button is never replaced in the middle of a click.
@@ -83,11 +91,19 @@ function render(
   }
 }
 
-startRunner({
-  render,
-  ownTabId,
-  // These versions give the ID only to the page that will use it.
-  getTabStreamId: async ({ tabId }) =>
-    requestTabStreamId(tabId, await ownTabId()),
-  close: () => send({ type: "RUNNER_IDLE_CLOSE" }),
+void initializeUiLocale().then(() => {
+  document.documentElement.lang = getUiLanguage();
+  watchUiLocale(() => {
+    document.documentElement.lang = getUiLanguage();
+    renderedCards = "";
+    lastRender?.();
+  });
+  startRunner({
+    render,
+    ownTabId,
+    // These versions give the ID only to the page that will use it.
+    getTabStreamId: async ({ tabId }) =>
+      requestTabStreamId(tabId, await ownTabId()),
+    close: () => send({ type: "RUNNER_IDLE_CLOSE" }),
+  });
 });

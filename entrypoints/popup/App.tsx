@@ -85,6 +85,14 @@ import { buildExportFile } from "../../lib/subtitles/export-file";
 import { textFilename } from "../../lib/subtitles/parser";
 import { createUntimedSubtitleTrack } from "../../lib/subtitles/serializer";
 import {
+  getUiLanguage,
+  getUiLocalePreference,
+  setUiLocalePreference,
+  type UiLocalePreference,
+  uiMessage,
+  watchUiLocale,
+} from "../../lib/ui-locale";
+import {
   audioActionHistory,
   failureStageFor,
   isFailureStage,
@@ -158,7 +166,7 @@ type DetectionState = {
 };
 
 const message = (key: string, substitution?: string) =>
-  chrome.i18n.getMessage(key, substitution);
+  uiMessage(key, substitution);
 
 const localizedError = (error: unknown) => {
   const key = error instanceof Error ? error.message : "";
@@ -291,6 +299,21 @@ function downloadBlob(blob: Blob, filename: string): boolean {
 }
 
 export default function App() {
+  const [uiLocale, setUiLocale] = useState(getUiLocalePreference);
+  const syncUiLocale = useCallback(() => {
+    setUiLocale(getUiLocalePreference());
+    document.documentElement.lang = getUiLanguage();
+  }, []);
+  useEffect(() => watchUiLocale(syncUiLocale), [syncUiLocale]);
+  const changeUiLocale = async (next: UiLocalePreference) => {
+    try {
+      await setUiLocalePreference(next);
+      syncUiLocale();
+    } catch {
+      toast.error(message("requestFailed"));
+    }
+  };
+
   const [tabId, setTabId] = useState<number | null>(null);
   /** Names the video on sites whose player does not. */
   const [tabUrl, setTabUrl] = useState<string | null>(null);
@@ -2575,10 +2598,31 @@ export default function App() {
             >
               <Settings size={16} aria-hidden="true" />
             </Button>
-            <div className="flex items-center gap-2">
+            <div
+              className="flex items-center gap-2"
+              title={message(
+                active
+                  ? "detectionToggle"
+                  : state?.enabled
+                    ? "siteInactive"
+                    : "detectionPaused",
+              )}
+            >
               <span>{message(active ? "detectionOn" : "detectionOff")}</span>
               <Switch
                 aria-label={message("detectionToggle")}
+                title={message(
+                  active
+                    ? "detectionToggle"
+                    : state?.enabled
+                      ? "siteInactive"
+                      : "detectionPaused",
+                )}
+                aria-describedby={
+                  state && !state.crossSiteGranted && !active && !settingsOpen
+                    ? "site-access-disclosure"
+                    : undefined
+                }
                 checked={active}
                 disabled={permissionPending || !state?.origin}
                 onCheckedChange={(enabled) => void toggleDetection(enabled)}
@@ -2667,6 +2711,8 @@ export default function App() {
 
       {settingsOpen ? (
         <SettingsView
+          uiLocale={uiLocale}
+          onChangeUiLocale={(locale) => void changeUiLocale(locale)}
           preferences={userPrefs}
           currentSourceLanguage={sourceLanguage || detectedSourceLanguage}
           currentTargetLanguage={targetLanguage}
@@ -2686,24 +2732,25 @@ export default function App() {
           {!state ? (
             <section className="empty-state">{message("loading")}</section>
           ) : !active ? (
-            <section className="empty-state">
-              <p>
-                {message(state.enabled ? "siteInactive" : "detectionPaused")}
-              </p>
-              {!state.crossSiteGranted && (
-                <p>{message("activationDisclosure")}</p>
-              )}
-              {state.enabled && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={permissionPending}
-                  onClick={() => void toggleDetection(false)}
-                >
-                  {message("pauseAll")}
-                </Button>
-              )}
-            </section>
+            (!state.crossSiteGranted || state.enabled) && (
+              <section className="empty-state">
+                {!state.crossSiteGranted && (
+                  <p id="site-access-disclosure">
+                    {message("activationDisclosure")}
+                  </p>
+                )}
+                {state.enabled && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={permissionPending}
+                    onClick={() => void toggleDetection(false)}
+                  >
+                    {message("pauseAll")}
+                  </Button>
+                )}
+              </section>
+            )
           ) : (
             <>
               {sortedItems.length > 0 && (
@@ -2974,6 +3021,7 @@ export default function App() {
                         size="icon"
                         className="h-6 w-6"
                         aria-label={message("exportWaitingCancel")}
+                        title={message("exportWaitingCancel")}
                         onClick={() =>
                           void clearExportIntent(validExportIntent.id)
                         }
@@ -2994,6 +3042,7 @@ export default function App() {
                     size="icon"
                     className="h-6 w-6 shrink-0"
                     aria-label={message("exportWaitingCancel")}
+                    title={message("exportWaitingCancel")}
                     onClick={() => void clearExportIntent(validExportIntent.id)}
                   >
                     <X size={13} aria-hidden="true" />
@@ -3082,6 +3131,7 @@ export default function App() {
                       size="icon"
                       className="h-7 w-7"
                       aria-label={message("cancelAi")}
+                      title={message("cancelAi")}
                       onClick={() => void handleCancelJob()}
                     >
                       <X size={13} aria-hidden="true" />
@@ -3126,7 +3176,7 @@ export default function App() {
             </>
           ) : (
             <>
-              <Separator />
+              {active && <Separator />}
               <SubtitleToolbar
                 view={memoView}
                 onChangeView={(next) => {
@@ -3200,6 +3250,7 @@ export default function App() {
                       size="icon"
                       className="h-7 w-7"
                       aria-label={message("cancelAi")}
+                      title={message("cancelAi")}
                       onClick={() => setMemoNeedsConsent(false)}
                     >
                       <X size={13} aria-hidden="true" />
@@ -3232,7 +3283,9 @@ export default function App() {
                 {sortedItems.length > 0
                   ? message(
                       "subtitleCount",
-                      new Intl.NumberFormat().format(sortedItems.length),
+                      new Intl.NumberFormat(getUiLanguage()).format(
+                        sortedItems.length,
+                      ),
                     )
                   : ""}
               </span>
@@ -3240,7 +3293,7 @@ export default function App() {
                 {!loading
                   ? message(
                       "characterCount",
-                      new Intl.NumberFormat().format(
+                      new Intl.NumberFormat(getUiLanguage()).format(
                         countCodePoints(
                           hasActiveSubtitle ? displayText : memoDisplayText,
                         ),

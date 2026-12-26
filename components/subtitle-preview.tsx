@@ -1,3 +1,4 @@
+import { uiMessage } from "../lib/ui-locale";
 import { Spinner } from "./ui/spinner";
 import { Textarea } from "./ui/textarea";
 
@@ -23,11 +24,11 @@ export function SubtitlePreview({
       {loading ? (
         <div className="preview-loading" role="status">
           <Spinner />
-          <span>{chrome.i18n.getMessage("loading")}</span>
+          <span>{uiMessage("loading")}</span>
         </div>
       ) : (
         <Textarea
-          aria-label={chrome.i18n.getMessage("previewLabel")}
+          aria-label={uiMessage("previewLabel")}
           placeholder={placeholder ?? ""}
           disabled={disabled}
           readOnly={readOnly}

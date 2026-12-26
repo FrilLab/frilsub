@@ -1,4 +1,5 @@
 import type { RunnerProgressText } from "../../types/subtitle";
+import { uiMessage } from "../ui-locale";
 
 /** Named connection that tells the service worker the engine is still alive. */
 export const RUNNER_PORT = "runner";
@@ -47,6 +48,6 @@ export function formatProgressText({
   sub,
   detail,
 }: RunnerProgressText): string {
-  const label = key ? chrome.i18n.getMessage(key, sub) || key : "";
+  const label = key ? uiMessage(key, sub) || key : "";
   return [label, detail].filter(Boolean).join(" · ");
 }

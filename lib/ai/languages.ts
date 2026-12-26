@@ -1,3 +1,4 @@
+import { getUiLanguage } from "../ui-locale";
 import { normalizeLanguageTag, primaryLanguageSubtag } from "./capability";
 
 export const DEFAULT_TARGET_LANGUAGE = "ko" as const;
@@ -157,12 +158,7 @@ export function formatTranslationLanguageLabel(
 ): string {
   const canonical = normalizeTranslationLanguageTag(tag) ?? tag.trim();
   if (!canonical) return tag;
-  const locale =
-    uiLocale ||
-    (typeof chrome !== "undefined" &&
-    typeof chrome.i18n?.getUILanguage === "function"
-      ? chrome.i18n.getUILanguage()
-      : "en");
+  const locale = uiLocale || getUiLanguage();
   try {
     if (
       typeof Intl !== "undefined" &&

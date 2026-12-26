@@ -115,6 +115,7 @@ import {
   validateParsedSubtitleContent,
 } from "../lib/subtitles/validation";
 import { createTabRevisions } from "../lib/tab-revisions";
+import { initializeUiLocale, uiMessage, watchUiLocale } from "../lib/ui-locale";
 import {
   audioActionHistory,
   isAcquisitionFailure,
@@ -473,7 +474,7 @@ async function cancelJobKeepingProgress(
 
 function i18nMessage(key: string, fallback: string): string {
   try {
-    const val = chrome?.i18n?.getMessage?.(key);
+    const val = uiMessage(key);
     return val || fallback;
   } catch {
     return fallback;
@@ -670,6 +671,7 @@ async function panelPayloadFor(
   tabId: number,
   state: TabPanelState,
 ): Promise<FloatingPanelPayload> {
+  await initializeUiLocale();
   const [position, hintInfo] = await Promise.all([
     getFloatingPanelPosition(),
     computePanelHintAndCapability(tabId, state),
@@ -857,6 +859,7 @@ async function completeActivation() {
 }
 
 async function stateFor(tabId: number) {
+  await initializeUiLocale();
   const settings = await getDetectionSettings();
   const tab = await chrome.tabs.get(tabId);
   const origin = webOrigin(tab.url);
@@ -4347,6 +4350,26 @@ async function completeReloadRecoveryAfterLoad(
 }
 
 export default defineBackground(() => {
+  const localeReady = initializeUiLocale();
+  watchUiLocale(() => {
+    // Refresh existing presentation only; never open a panel or launch a job.
+    void serial(async () => {
+      const data = await chrome.storage.session.get(null);
+      for (const key of Object.keys(data)) {
+        if (!/^panelState:\d+$/.test(key)) continue;
+        const tabId = Number(key.slice(11));
+        const state = await getTabPanelState(tabId);
+        if (state?.panelOpen) {
+          await pushFloatingPanelUpdate(
+            tabId,
+            await panelPayloadFor(tabId, state),
+          ).catch(() => false);
+        }
+      }
+      await refreshAllActions();
+    }).catch(() => undefined);
+  });
+
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (runner.isOwnTab(tabId)) return;
     if (changeInfo.status === "complete") {
@@ -4484,7 +4507,7 @@ export default defineBackground(() => {
         if (typeof sender.tab?.id === "number") {
           runner.setTab(sender.tab.id);
         }
-        void revisions.ready
+        void Promise.all([revisions.ready, localeReady])
           .then(() => handleRunnerMessage(message))
           .then(sendResponse)
           .catch((error: unknown) => {
@@ -4497,7 +4520,7 @@ export default defineBackground(() => {
       }
 
       if ((fromPopup || fromRunner) && isExtensionMessage(message)) {
-        void revisions.ready
+        void Promise.all([revisions.ready, localeReady])
           .then(() => handle(message))
           .then(sendResponse)
           .catch((error: unknown) => {
@@ -4536,7 +4559,7 @@ export default defineBackground(() => {
         const senderTabId = sender.tab.id;
         const senderOrigin = webOrigin(sender.url);
         if (!senderOrigin) return;
-        void revisions.ready
+        void Promise.all([revisions.ready, localeReady])
           .then(() =>
             handlePanelMessage(
               senderTabId,

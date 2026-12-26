@@ -3,8 +3,9 @@ import {
   formatTranslationLanguageLabel,
   TRANSLATION_CATALOG_LANGUAGES,
 } from "../lib/ai/languages";
+import { uiMessage } from "../lib/ui-locale";
 
-const message = (key: string) => chrome.i18n.getMessage(key);
+const message = (key: string) => uiMessage(key);
 
 export interface LanguageFieldsProps {
   sourceLanguage: string;

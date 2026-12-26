@@ -18,13 +18,14 @@ import {
   resolveTranslationRoute,
   type TranslationRoutePlan,
 } from "../lib/ai/translation-route";
+import { type UiLocalePreference, uiMessage } from "../lib/ui-locale";
 import { Button } from "./ui/button";
 import { Separator } from "./ui/separator";
 import { Switch } from "./ui/switch";
 import { useDismiss } from "./use-dismiss";
 
 const message = (key: string, substitution?: string) =>
-  chrome.i18n.getMessage(key, substitution);
+  uiMessage(key, substitution);
 
 interface PairAvailabilityRow {
   readonly source: string;
@@ -35,6 +36,8 @@ interface PairAvailabilityRow {
 type HelpTopic = "translation" | "reload" | "privacy";
 
 export function SettingsView({
+  uiLocale = "system",
+  onChangeUiLocale,
   preferences,
   currentSourceLanguage,
   currentTargetLanguage,
@@ -46,6 +49,8 @@ export function SettingsView({
   onPreparePair,
   onClose,
 }: {
+  uiLocale?: UiLocalePreference;
+  onChangeUiLocale?: (locale: UiLocalePreference) => void;
   preferences: TranslationLanguagePreferences;
   currentSourceLanguage: string;
   currentTargetLanguage: string;
@@ -173,6 +178,39 @@ export function SettingsView({
         </Button>
       </div>
 
+      <Separator />
+
+      <div className="settings-group">
+        <h3 className="settings-group-title">
+          {message("settingsGroupAppearance")}
+        </h3>
+        <label className="settings-row">
+          <span className="settings-label">
+            {message("settingsUiLanguage")}
+          </span>
+          <select
+            className="settings-select"
+            aria-label={message("settingsUiLanguage")}
+            value={uiLocale}
+            onChange={(event) =>
+              onChangeUiLocale?.(event.target.value as UiLocalePreference)
+            }
+          >
+            <option value="system">
+              {message("settingsUiLanguageSystem")}
+            </option>
+            <option value="en" lang="en">
+              English
+            </option>
+            <option value="ja" lang="ja">
+              日本語
+            </option>
+            <option value="ko" lang="ko">
+              한국어
+            </option>
+          </select>
+        </label>
+      </div>
       <Separator />
 
       {/* 1. Language */}

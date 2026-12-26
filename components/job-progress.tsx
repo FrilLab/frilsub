@@ -1,4 +1,5 @@
 import { CircleAlert, X } from "lucide-react";
+import { uiMessage } from "../lib/ui-locale";
 import { Button } from "./ui/button";
 import { Spinner } from "./ui/spinner";
 
@@ -36,8 +37,8 @@ export function JobProgress({
             variant="ghost"
             size="icon"
             className="h-6 w-6 shrink-0"
-            aria-label={cancelLabel ?? chrome.i18n.getMessage("cancelAi")}
-            title={cancelLabel ?? chrome.i18n.getMessage("cancelAi")}
+            aria-label={cancelLabel ?? uiMessage("cancelAi")}
+            title={cancelLabel ?? uiMessage("cancelAi")}
             onClick={onCancel}
           >
             <X size={13} aria-hidden="true" />

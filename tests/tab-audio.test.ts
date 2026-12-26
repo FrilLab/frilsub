@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLiveWindowSource } from "../lib/audio/live-window-source";
 import {
   canListenToPlayer,
+  createAudioClock,
   createTabAudioEntry,
   openTabAudioSource,
   requestTabStreamId,
@@ -159,6 +160,19 @@ describe("listening to the selected tab", () => {
       canListenToPlayer(player({ isLive: true, drmProtected: true })),
     ).toBe(false);
     expect(canListenToPlayer(null)).toBe(false);
+  });
+
+  it("finds the time again after the sound device stood still", () => {
+    const clock = createAudioClock();
+    for (let i = 0; i < 100; i += 1) clock.offsetFor(i * 100 + 20, i * 100);
+    // A late message does not move the clock.
+    expect(clock.offsetFor(10_400, 10_000)).toBe(20);
+    // The device paused for five seconds, and the audio clock with it.
+    let offset = 0;
+    for (let i = 0; i < 40; i += 1) {
+      offset = clock.offsetFor(15_120 + i * 100, 10_100 + i * 100);
+    }
+    expect(offset).toBe(5_020);
   });
 
   it("keeps the page address out of the job", () => {

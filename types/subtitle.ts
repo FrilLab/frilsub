@@ -357,6 +357,8 @@ export type RunnerRuntimeMessage =
   | { type: "RUNNER_READY" }
   /** Whether the user lets FrilSub read from this origin. */
   | { type: "RUNNER_CHECK_ACCESS"; origin: string }
+  /** Tells the language of subtitle text, on the device and without a model. */
+  | { type: "RUNNER_DETECT_LANGUAGE"; sample: string }
   | { type: "RUNNER_GET_STREAM_ID"; tabId: number; jobId: string }
   /** A part of the file that the job's own player shows from the page. */
   | {

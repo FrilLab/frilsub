@@ -343,8 +343,15 @@ export function reportPanelClockInDocument(playerId: string | null): boolean {
   let lastSource = media.currentSrc;
   let source = lastSource ? 1 : 0;
   let connected = media.isConnected;
+  /** Since when the service worker, which Chrome may restart, is silent. */
+  let silentSince: number | null = null;
   const send = (event: string) => {
     if (stopped) return;
+    // The extension was updated or removed: nobody will ever answer.
+    if (!chrome.runtime?.sendMessage) {
+      stop();
+      return;
+    }
     const current = media.currentSrc;
     if (current && current !== lastSource) {
       lastSource = current;
@@ -376,9 +383,13 @@ export function reportPanelClockInDocument(playerId: string | null): boolean {
       })
       .then(
         (reply: { ok?: boolean } | undefined) => {
+          silentSince = null;
           if (reply?.ok !== true) stop();
         },
-        () => stop(),
+        () => {
+          silentSince ??= Date.now();
+          if (Date.now() - silentSince > 10_000) stop();
+        },
       );
   };
   const listeners = events.map((event) => {
@@ -605,6 +616,8 @@ export function mountFloatingSubtitlePanel(
     };
   };
   let remote: ReturnType<typeof createRemotePlayer> | null = null;
+  /** When the clock of the remote player was last asked for. */
+  let watchedAt = 0;
   /**
    * Whether the player's frame shows the panel while it is fullscreen. This
    * panel is covered then and stays hidden, and comes back only once the
@@ -2202,6 +2215,9 @@ export function mountFloatingSubtitlePanel(
       return;
     }
     renderSubtitle();
+    if (remote?.isQuiet() && performance.now() - watchedAt > 5_000) {
+      watchRemotePlayer();
+    }
     rafId = requestAnimationFrame(tickRaf);
   };
 
@@ -2235,7 +2251,11 @@ export function mountFloatingSubtitlePanel(
 
   // A player that swaps `src` to change quality keeps the same recording: same
   // length, same position. Decide once the new source reports both.
-  let sourceBeforeSwap: { durationMs: number; timeMs: number } | null = null;
+  let sourceBeforeSwap: {
+    durationMs: number;
+    timeMs: number;
+    at: number;
+  } | null = null;
   let swapTimer: number | null = null;
   let lastKnownTimeMs = 0;
   /** Where the viewer last jumped to. */
@@ -2255,10 +2275,15 @@ export function mountFloatingSubtitlePanel(
     const before = sourceBeforeSwap;
     sourceBeforeSwap = null;
     if (!before || !boundVideo) return;
+    const movedMs = boundVideo.currentTime * 1000 - before.timeMs;
+    // It may have played on meanwhile, at whatever speed.
+    const playedMs =
+      (performance.now() - before.at) * Math.max(1, boundVideo.playbackRate);
     const sameRecording =
       before.timeMs > 1_000 &&
       Math.abs(boundVideo.duration * 1000 - before.durationMs) < 250 &&
-      Math.abs(boundVideo.currentTime * 1000 - before.timeMs) < 5_000;
+      movedMs > -5_000 &&
+      movedMs < playedMs + 5_000;
     if (sameRecording || payload.listeningDurationMs !== undefined) {
       renderSubtitle();
       if (nativeTrackActive) syncNativeTrack();
@@ -2294,6 +2319,7 @@ export function mountFloatingSubtitlePanel(
       sourceBeforeSwap ??= {
         durationMs: lastKnownDurationMs,
         timeMs: lastKnownTimeMs,
+        at: performance.now(),
       };
       renderSubtitle();
       if (nativeTrackActive) syncNativeTrack();
@@ -2301,7 +2327,10 @@ export function mountFloatingSubtitlePanel(
       swapTimer = window.setTimeout(settleSourceSwap, 2_500);
     } else if (!boundVideoSrc && nextSrc) {
       boundVideoSrc = nextSrc;
-      void send({ type: "PANEL_VIDEO_REPLACED" }).catch(() => undefined);
+      // Loaded only now. Subtitles found for it before are still its own.
+      if (!payload.hasOriginalTrack) {
+        void send({ type: "PANEL_VIDEO_REPLACED" }).catch(() => undefined);
+      }
     } else if (nextSrc) {
       boundVideoSrc = nextSrc;
     }
@@ -2401,6 +2430,7 @@ export function mountFloatingSubtitlePanel(
   /** Asks for the clock of a player in a frame; again if it went quiet. */
   const watchRemotePlayer = () => {
     if (!remote || boundVideo !== remote.media) return;
+    watchedAt = performance.now();
     void send({ type: "PANEL_WATCH_PLAYER", playerId: remote.playerId }).catch(
       () => undefined,
     );

@@ -27,6 +27,15 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ### Fixed
 
+- Keep found and generated subtitles usable after Chrome restarts the background worker, and when only the time or section in the page address changes.
+- Read HLS subtitle playlists as a whole instead of listing their parts, subtitle files behind redirects to sites FrilSub may access, and files in UTF-16 or older Korean, Japanese and Chinese encodings.
+- Find captions that a page keeps in memory or has switched off, and players in closed Shadow DOM. Prefer the main video to a silent looping one.
+- Read the times of TTML, YouTube XML, ASS/SSA, SAMI, SBV and MPsub subtitles.
+- Never start a language detector download by itself; use Chrome's built-in extension language detection when the model is not there.
+- Continue speech recognition in a new worker after a crash, and report a failure instead of waiting forever.
+- Follow the tab's sound again after the audio device changes or the computer sleeps, and keep the click's permission to listen while the speech model downloads.
+- Read more DASH manifests, HE-AAC sound, clips that keep the timestamps of a longer recording, and media servers that answer in small parts.
+- End a job with a message when its subtitles no longer fit into storage, and keep unsaved cue edits while their times are invalid.
 - Keep subtitles in fullscreen for players that hide or remove what they do not know, and for players in a shadow tree. They disappeared until fullscreen ended.
 - Show one panel only. After FrilSub was updated or reloaded with a panel open, the old panel stayed on the page next to the new one, with its old language, also in and after fullscreen. Leaving fullscreen in an embedded player also showed two panels for a moment, the returning one with an outdated language.
 - Do not show the panel in the fullscreen frame of an advert. The panel in a player's frame also goes on after Chrome restarted the background worker.

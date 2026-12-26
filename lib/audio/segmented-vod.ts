@@ -435,12 +435,37 @@ function openingTag(block: string): string {
   return /^<[^>]*>/.exec(block)?.[0] ?? "";
 }
 
+/** Whole elements of one name, outermost only, whether or not self-closing. */
 function extractXmlTagBlocks(xml: string, tagName: string): string[] {
-  const re = new RegExp(
-    `<${tagName}\\b[^>]*>[\\s\\S]*?<\\/${tagName}>|<${tagName}\\b[^>]*\\/>`,
+  const tag = new RegExp(
+    `<(/?)${tagName}(?=[\\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>`,
     "gi",
   );
-  return xml.match(re) ?? [];
+  const blocks: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (const match of xml.matchAll(tag)) {
+    const end = match.index + match[0].length;
+    if (match[1]) {
+      if (depth === 0) continue;
+      depth -= 1;
+      if (depth === 0) blocks.push(xml.slice(start, end));
+    } else if (/\/\s*>$/.test(match[0])) {
+      if (depth === 0) blocks.push(match[0]);
+    } else {
+      if (depth === 0) start = match.index;
+      depth += 1;
+    }
+  }
+  return blocks;
+}
+
+/** The element without its children of one name, which have their own values. */
+function withoutChildren(block: string, childTag: string): string {
+  return extractXmlTagBlocks(block, childTag).reduce(
+    (rest, child) => rest.replace(child, () => ""),
+    block,
+  );
 }
 
 function extractDirectChildText(
@@ -495,17 +520,15 @@ function applyDashTemplate(
 ): string {
   return template
     .replace(/\$RepresentationID\$/g, vars.repId)
-    .replace(/\$Bandwidth(?:%0(\d+)d)?\$/g, (_m, width) =>
-      String(vars.bandwidth).padStart(Number(width ?? 0), "0"),
+    .replace(
+      /\$(Bandwidth|Number|Time)(?:%0?(\d*)[diu])?\$/g,
+      (_match, name: "Bandwidth" | "Number" | "Time", width?: string) =>
+        String(
+          { Bandwidth: vars.bandwidth, Number: vars.number, Time: vars.time }[
+            name
+          ] ?? 0,
+        ).padStart(Number(width || 0), "0"),
     )
-    .replace(/\$Number(?:%0(\d+)d)?\$/g, (_m, width) => {
-      const n = String(vars.number ?? 0);
-      return width ? n.padStart(Number(width), "0") : n;
-    })
-    .replace(/\$Time(?:%0(\d+)d)?\$/g, (_m, width) => {
-      const t = String(vars.time ?? 0);
-      return width ? t.padStart(Number(width), "0") : t;
-    })
     .replace(/\$\$/g, "$");
 }
 
@@ -585,6 +608,7 @@ export function parseDashManifest(
     );
   });
   const period = {
+    shell: withoutChildren(periodBlock, "AdaptationSet"),
     manifestUrl,
     baseUrl: periodBaseUrl,
     startMs: periodStartMs,
@@ -645,6 +669,8 @@ interface DashAudioTrack extends AudioRendition {
 }
 
 interface DashPeriod {
+  /** The period without its tracks, for what it states for all of them. */
+  readonly shell: string;
   readonly manifestUrl: string;
   readonly baseUrl: string;
   readonly startMs: number;
@@ -709,33 +735,35 @@ function dashPlanFor(
     ? (resolveHttpUrl(repBaseText, setBaseUrl) ?? setBaseUrl)
     : setBaseUrl;
 
-  const segTemplateBlock =
-    extractXmlTagBlocks(chosenRep, "SegmentTemplate")[0] ??
-    extractXmlTagBlocks(audioSet, "SegmentTemplate")[0];
-  const segListBlock =
-    extractXmlTagBlocks(chosenRep, "SegmentList")[0] ??
-    extractXmlTagBlocks(audioSet, "SegmentList")[0];
+  // What a quality does not state itself holds for its whole track or period.
+  const levels = [
+    chosenRep,
+    withoutChildren(audioSet, "Representation"),
+    period.shell,
+  ];
+  const templates = levels.flatMap((level) =>
+    extractXmlTagBlocks(level, "SegmentTemplate").slice(0, 1),
+  );
+  const segListBlock = levels.flatMap((level) =>
+    extractXmlTagBlocks(level, "SegmentList"),
+  )[0];
 
   const segments: VodSegmentItem[] = [];
   let initSegmentUrl: string | undefined;
   let initByteRange: ByteSpan | undefined;
   let totalDurationMs = 0;
 
-  if (segTemplateBlock) {
-    const tmplOpen =
-      /<SegmentTemplate\b[^>]*>/i.exec(segTemplateBlock)?.[0] ?? "";
-    const timescale = Math.max(
-      1,
-      Number(getXmlAttr(tmplOpen, "timescale") ?? "1"),
-    );
-    const startNumber = Math.max(
-      0,
-      Number(getXmlAttr(tmplOpen, "startNumber") ?? "1"),
-    );
+  if (templates.length > 0) {
+    const templateAttr = (name: string) =>
+      templates
+        .map((template) => getXmlAttr(openingTag(template), name))
+        .find((value) => value !== undefined);
+    const timescale = Math.max(1, Number(templateAttr("timescale") ?? "1"));
+    const startNumber = Math.max(0, Number(templateAttr("startNumber") ?? "1"));
     const offsetTicks =
-      Number(getXmlAttr(tmplOpen, "presentationTimeOffset") ?? "0") || 0;
-    const initTmpl = getXmlAttr(tmplOpen, "initialization");
-    const mediaTmpl = getXmlAttr(tmplOpen, "media");
+      Number(templateAttr("presentationTimeOffset") ?? "0") || 0;
+    const initTmpl = templateAttr("initialization");
+    const mediaTmpl = templateAttr("media");
     if (initTmpl) {
       const resolvedInit = resolveHttpUrl(
         applyDashTemplate(initTmpl, { repId, bandwidth }),
@@ -745,9 +773,8 @@ function dashPlanFor(
     }
 
     if (mediaTmpl) {
-      const timelineBlock = extractXmlTagBlocks(
-        segTemplateBlock,
-        "SegmentTimeline",
+      const timelineBlock = templates.flatMap((template) =>
+        extractXmlTagBlocks(template, "SegmentTimeline"),
       )[0];
       if (timelineBlock) {
         const sNodes = extractXmlTagBlocks(timelineBlock, "S");
@@ -868,7 +895,7 @@ function dashPlanFor(
           };
         }
       } else {
-        const durationTicks = Number(getXmlAttr(tmplOpen, "duration") ?? "0");
+        const durationTicks = Number(templateAttr("duration") ?? "0");
         if (durationTicks > 0 && periodDurationMs > 0) {
           const segDurMs = (durationTicks / timescale) * 1000;
           // Rounding in the stated length must not ask for one more segment.
@@ -1110,6 +1137,8 @@ export function createSegmentedVodWindowedSource(
     readonly targetSampleRate?: number;
     readonly silenceThresholdRms?: number;
     readonly decodeSegment?: typeof decodeMediaSegment;
+    /** Chooses among several languages inside one segment. */
+    readonly sourceLanguage?: string;
     readonly fetchImpl?: typeof fetch;
     readonly signal?: AbortSignal;
     readonly authorizeUrl: (url: string) => Promise<boolean>;
@@ -1187,6 +1216,7 @@ export function createSegmentedVodWindowedSource(
       segment.durationMs + leadMs,
       targetRate,
       signal,
+      options.sourceLanguage,
     );
     media.fill(0);
     bytes.fill(0);
@@ -1396,7 +1426,10 @@ export function extractManifestSubtitleRenditions(
         label: (attrs.NAME || attrs.LANGUAGE || "Subtitles").slice(0, 80),
         language: (attrs.LANGUAGE ?? "").slice(0, 32),
         isDefault: attrs.DEFAULT === "YES",
-        format: /\.vtt(?:[?#]|$)/i.test(resolved) ? "vtt" : "unknown",
+        // A playlist of WebVTT files, which are joined when they are read.
+        format: /\.(?:vtt|webvtt|m3u8)(?:[?#]|$)/i.test(resolved)
+          ? "vtt"
+          : "unknown",
       });
     }
     return results;
@@ -1560,7 +1593,11 @@ export async function matchManifestToDuration(
                 masterText ?? "",
                 baseUrl,
                 manifest.kind,
-              )
+              ).map((rendition) => ({
+                ...rendition,
+                // Its address may have been redirected; it is known by this one.
+                manifestUrl: manifest.url,
+              }))
             : [];
         const observedHit = manifestObservedInUrls(media, children, observed);
         return { manifest, children, subtitles, observedHit };
@@ -1733,7 +1770,16 @@ export async function loadSegmentedVodWindowedSource(
     }
   }
   return {
-    source: createSegmentedVodWindowedSource(plan, { ...meta, kind }, options),
+    source: createSegmentedVodWindowedSource(
+      plan,
+      { ...meta, kind },
+      {
+        ...options,
+        ...(options.selection?.language
+          ? { sourceLanguage: options.selection.language }
+          : {}),
+      },
+    ),
     fingerprint: await fingerprintVodPlan(
       plan,
       [meta.pageOrigin, kind],

@@ -55,7 +55,8 @@ export function isReplayable(
 ): boolean {
   return (
     method === "GET" &&
-    statusCode === 200 &&
+    // 304: the page already has the file, and it is still the same.
+    (statusCode === 200 || statusCode === 304) &&
     ["xmlhttprequest", "media", "other"].includes(type)
   );
 }

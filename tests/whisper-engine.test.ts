@@ -11,6 +11,7 @@ import {
   isWhisperModelCached,
   normalizeWhisperLanguage,
   resolvePinnedArtifactPath,
+  STT_ENGINE_LOST,
   sha256Hex,
   storedWhisperModelBytes,
   verifyArtifactIntegrity,
@@ -322,5 +323,87 @@ describe("Whisper Base Q8 local STT model manifest and integrity (#91)", () => {
     expect(job.track.generated?.engineId).toBe("whisper-base-q8:webgpu");
     expect(terminate).toHaveBeenCalledTimes(1);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("goes on in a new worker when one dies, and gives up after a few", async () => {
+    const cacheStorage = createMemoryCacheStorage();
+    await seedMockWhisperCache(cacheStorage);
+    const run = async (deaths: number) => {
+      let started = 0;
+      const gpuAllowed: (boolean | undefined)[] = [];
+      const engine = createWhisperLocalSttEngine({
+        cacheStorage,
+        createWorker: () => {
+          started += 1;
+          const dies = started <= deaths;
+          const worker: WhisperWorkerAdapter = {
+            onmessage: null,
+            onerror: null,
+            terminate: () => undefined,
+            postMessage(message: WhisperWorkerRequest) {
+              queueMicrotask(() => {
+                if (message.type === "transcribe" && dies) {
+                  worker.onerror?.({ message: "out of memory" } as ErrorEvent);
+                  return;
+                }
+                if (message.type === "init") {
+                  gpuAllowed.push(message.preferWebGpu);
+                }
+                worker.onmessage?.({
+                  data:
+                    message.type === "init"
+                      ? {
+                          id: message.id,
+                          ok: true,
+                          type: "init",
+                          backend: "wasm",
+                        }
+                      : {
+                          id: message.id,
+                          ok: true,
+                          type: "transcribe",
+                          output: {
+                            timingProvenance: "accurate",
+                            segments: [
+                              {
+                                startOffsetMs: 0,
+                                endOffsetMs: 900,
+                                text: "ok",
+                              },
+                            ],
+                          },
+                        },
+                } as MessageEvent<WhisperWorkerResponse>);
+              });
+            },
+          };
+          return worker;
+        },
+      });
+      const prepared = await engine.prepare({ language: "ko" });
+      if (!prepared.ok) throw new Error("unavailable");
+      const samples = new Float32Array(16_000).fill(0.1);
+      const output = await prepared.session
+        .transcribeChunk({
+          samples,
+          sampleRate: 16_000,
+          language: "ko",
+          chunkIndex: 0,
+          sourceStartMs: 0,
+          sourceEndMs: 1_000,
+        } as never)
+        .catch((error: Error) => error.message);
+      return { output, started, gpuAllowed, samples };
+    };
+
+    const recovered = await run(1);
+    expect(recovered.output).toMatchObject({ segments: [{ text: "ok" }] });
+    expect(recovered.started).toBe(2);
+    expect(recovered.gpuAllowed[1]).toBe(false);
+    expect(recovered.samples[0]).toBeCloseTo(0.1);
+
+    const lost = await run(99);
+    expect(lost.output).toBe(STT_ENGINE_LOST);
+    expect(lost.started).toBe(3);
   });
 });

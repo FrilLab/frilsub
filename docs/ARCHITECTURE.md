@@ -13,7 +13,7 @@ The project uses WXT's Manifest V3 structure, strict TypeScript, React, Tailwind
 1. Detection is OFF by default. The user turns it ON for a site; Chrome may then ask for the existing optional webRequest and HTTP/HTTPS host access.
 2. The extension observes request URL and response metadata only. It does not passively read response bodies or create a general network log.
 3. Candidate metadata is bounded and tab-scoped in chrome.storage.session. It is cleared on OFF, navigation, tab close or permission revocation.
-4. Only after the user selects or downloads a candidate does the extension make a bounded request to the registered original URL. The request does not reproduce cookies or credentials; redirects are rejected and response limits apply.
+4. Only after the user selects or downloads a candidate does the extension make a bounded request to the registered original URL. The request does not reproduce cookies or credentials. A redirect is followed, but its answer is read only if FrilSub also has access to the final address. The parts named by a recorded, unencrypted HLS subtitle playlist are read the same way. Response limits apply.
 5. The response bytes remain available for an unchanged original download. Supported text extraction and edits happen locally. Preview, copy and text export render subtitle content as text, never active markup.
 
 ## Generation and translation flow (v2.0, unreleased)

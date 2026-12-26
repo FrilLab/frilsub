@@ -181,6 +181,20 @@ export function formatTranslationLanguageLabel(
 }
 
 /**
+ * Whether two tags name the same spoken language. Scripts are only a matter of
+ * writing: speech recognized as `zh` is what `zh-Hant` and `zh-Hans` ask for.
+ */
+export function isSameSpokenLanguage(a: string, b: string): boolean {
+  const normA = normalizeLanguageTag(a);
+  const normB = normalizeLanguageTag(b);
+  return Boolean(
+    normA &&
+      normB &&
+      primaryLanguageSubtag(normA) === primaryLanguageSubtag(normB),
+  );
+}
+
+/**
  * Resolves the effective source language in strict priority order:
  * 1. Explicit user-selected source language.
  * 2. Reliable subtitle track language metadata.

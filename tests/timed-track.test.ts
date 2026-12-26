@@ -243,15 +243,12 @@ describe("normalized timed subtitle parsing (SRT, WebVTT, JSON3)", () => {
       ).toBe(true);
     }
 
-    // sample.xml is TTML (plain-text verified, timed extraction deferred): preserve untimed plain text.
     const xml = parseSubtitleTrack(readFixtureText("sample.xml"), "ttml");
-    expect(xml.kind).toBe("untimed");
-    if (xml.kind === "untimed") {
-      expect(xml.text).toBe("Hello subtitle");
-      expect(xml.track.plainText).toBe("Hello subtitle");
-      expect(
-        xml.track.diagnostics.some((item) => item.code === "untimed_fallback"),
-      ).toBe(true);
+    expect(xml.kind).toBe("timed");
+    if (xml.kind === "timed") {
+      expect(xml.track.cues).toMatchObject([
+        { startMs: 1000, endMs: 2500, text: "Hello subtitle" },
+      ]);
     }
   });
 

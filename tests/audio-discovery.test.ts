@@ -66,7 +66,8 @@ describe("audio resource discovery (#71)", () => {
       kind: "standalone",
       name: "lecture.mp3",
       contentLength: 1_048_576,
-      timelineOffsetMs: 12_500,
+      // Where playback starts, not where the file does.
+      timelineOffsetMs: 0,
     });
     expect(mp3?.unsupportedReason).toBeUndefined();
 
@@ -80,7 +81,7 @@ describe("audio resource discovery (#71)", () => {
       format: "mp4",
       kind: "muxed",
       contentLength: 4_194_304,
-      timelineOffsetMs: 90_000,
+      timelineOffsetMs: 0,
     });
 
     const hls = detectAudioResource(

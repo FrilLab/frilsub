@@ -12,6 +12,8 @@ import {
 
 /** A chunk was given up on request; the model is still usable. */
 export const STT_INTERRUPTED = "stt_interrupted";
+/** The worker is gone and did not come back; nothing more can be recognized. */
+export const STT_ENGINE_LOST = "stt_engine_lost";
 
 export {
   isAutoSpeechLanguage,

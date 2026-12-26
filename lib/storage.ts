@@ -1,12 +1,18 @@
 import type { SubtitleCandidateStatus, SubtitleEntry } from "../types/subtitle";
 
 const key = (tabId: number) => `tab:${tabId}`;
+const streamPartsKey = (tabId: number) => `tabStreamParts:${tabId}`;
 const MAX_ENTRIES_PER_TAB = 100;
 const MAX_ENTRIES_TOTAL = 500;
+const MAX_STREAM_PARTS_PER_TAB = 3_000;
 let writeQueue: Promise<void> = Promise.resolve();
 async function readTabEntries(tabId: number): Promise<SubtitleEntry[]> {
   const data = await chrome.storage.session.get(key(tabId));
   return (data[key(tabId)] as SubtitleEntry[] | undefined) ?? [];
+}
+async function readStreamPartUrls(tabId: number): Promise<string[]> {
+  const data = await chrome.storage.session.get(streamPartsKey(tabId));
+  return (data[streamPartsKey(tabId)] as string[] | undefined) ?? [];
 }
 export async function getTabSubtitles(tabId: number): Promise<SubtitleEntry[]> {
   return (await readTabEntries(tabId)).filter((entry) => !entry.excluded);
@@ -81,6 +87,58 @@ function mergeSubtitleOwnership(
   return changed ? next : null;
 }
 
+const isPassiveEntry = (entry: SubtitleEntry) =>
+  !entry.playerId &&
+  (entry.sourceKind === "network" || entry.sourceKind === "performance");
+
+const isExplicitEntry = (entry: SubtitleEntry) =>
+  entry.sourceKind === "track-element" ||
+  entry.sourceKind === "native-track" ||
+  entry.sourceKind === "manifest-rendition";
+
+/**
+ * Records verified segment URLs from a parsed subtitle playlist for this tab.
+ * Passive network/performance detections for those exact segment URLs are
+ * removed and suppressed so individual stream parts do not clutter the list,
+ * while unrelated captions and explicit `<track>` elements stay intact.
+ */
+export async function recordSubtitleStreamSegments(
+  tabId: number,
+  urls: readonly string[],
+): Promise<number> {
+  if (urls.length === 0) return 0;
+  const pending = writeQueue.then(async () => {
+    const existingParts = await readStreamPartUrls(tabId);
+    const known = new Set(existingParts);
+    let addedParts = false;
+    for (const url of urls) {
+      if (!url || known.has(url)) continue;
+      if (known.size >= MAX_STREAM_PARTS_PER_TAB) break;
+      known.add(url);
+      addedParts = true;
+    }
+    if (addedParts) {
+      await chrome.storage.session.set({
+        [streamPartsKey(tabId)]: [...known],
+      });
+    }
+    const list = await readTabEntries(tabId);
+    const filtered = list.filter(
+      (entry) => !(isPassiveEntry(entry) && known.has(entry.url)),
+    );
+    const removed = list.length - filtered.length;
+    if (removed > 0) {
+      await chrome.storage.session.set({ [key(tabId)]: filtered });
+    }
+    return removed;
+  });
+  writeQueue = pending.then(
+    () => undefined,
+    () => undefined,
+  );
+  return pending;
+}
+
 export async function addSubtitle(
   tabId: number,
   entry: SubtitleEntry,
@@ -97,15 +155,28 @@ export async function addSubtitle(
       await chrome.storage.session.set({ [key(tabId)]: list });
       return true;
     }
-    if (list.length >= MAX_ENTRIES_PER_TAB) return false;
-    const session = await chrome.storage.session.get(null);
-    const total = Object.entries(session)
-      .filter(([storageKey]) => /^tab:\d+$/.test(storageKey))
-      .reduce(
-        (count, [, value]) => count + (Array.isArray(value) ? value.length : 0),
-        0,
+    if (isPassiveEntry(entry)) {
+      const streamParts = await readStreamPartUrls(tabId);
+      if (streamParts.includes(entry.url)) return false;
+    }
+    if (list.length >= MAX_ENTRIES_PER_TAB) {
+      if (!isExplicitEntry(entry)) return false;
+      const evictIndex = list.findIndex(
+        (item) => !item.excluded && isPassiveEntry(item),
       );
-    if (total >= MAX_ENTRIES_TOTAL) return false;
+      if (evictIndex < 0) return false;
+      list.splice(evictIndex, 1);
+    } else {
+      const session = await chrome.storage.session.get(null);
+      const total = Object.entries(session)
+        .filter(([storageKey]) => /^tab:\d+$/.test(storageKey))
+        .reduce(
+          (count, [, value]) =>
+            count + (Array.isArray(value) ? value.length : 0),
+          0,
+        );
+      if (total >= MAX_ENTRIES_TOTAL) return false;
+    }
     list.push(entry);
     await chrome.storage.session.set({ [key(tabId)]: list });
     return true;
@@ -181,9 +252,10 @@ export async function setSubtitleStatus(
   return pending;
 }
 export async function clearTab(tabId: number): Promise<void> {
-  const pending = writeQueue.then(() =>
-    chrome.storage.session.remove(key(tabId)),
-  );
+  const pending = writeQueue.then(async () => {
+    await chrome.storage.session.remove(key(tabId));
+    await chrome.storage.session.remove(streamPartsKey(tabId));
+  });
   writeQueue = pending.then(
     () => undefined,
     () => undefined,

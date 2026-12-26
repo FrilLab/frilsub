@@ -46,10 +46,6 @@ const STAGE_BY_ERROR: Readonly<Record<string, FailureStage>> = {
   audioTooLarge: "acquisition",
   audioTooLong: "acquisition",
   timeout: "acquisition",
-  http403: "acquisition",
-  http404: "acquisition",
-  http429: "acquisition",
-  http500: "acquisition",
   listenFailed: "acquisition",
   listenNeedsClick: "acquisition",
   listenOtherVideo: "acquisition",
@@ -79,6 +75,7 @@ export function failureStageFor(
   reached?: FailureStage,
 ): FailureStage | undefined {
   if (reached === "model" && errorKey === "sttFailed") return "model";
+  if (errorKey && /^http\d{3}$/.test(errorKey)) return "acquisition";
   return (errorKey ? STAGE_BY_ERROR[errorKey] : undefined) ?? reached;
 }
 

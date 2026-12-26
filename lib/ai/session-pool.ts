@@ -124,14 +124,28 @@ export class TranslatorSessionPool {
 
   private wrapPooled(entry: PooledEntry): ReusableRouteTranslator {
     const inner = entry.translator;
+    let broken = false;
     return {
       routeKind: inner.routeKind,
       sourceLanguage: inner.sourceLanguage,
       targetLanguage: inner.targetLanguage,
-      translateText: (input, signal) => inner.translateText(input, signal),
+      translateText: async (input, signal) => {
+        try {
+          const result = await inner.translateText(input, signal);
+          broken = false;
+          return result;
+        } catch (error) {
+          if (!signal.aborted) broken = true;
+          throw error;
+        }
+      },
       destroy: () => {
         entry.inUse = false;
         entry.lastUsedAt = Date.now();
+        // One that failed last may be dead; a retry gets a new one.
+        if (broken && this.entries.get(entry.key) === entry) {
+          this.entries.delete(entry.key);
+        }
         // If entry was evicted while in use, destroy it now.
         if (this.entries.get(entry.key) !== entry) {
           inner.destroy();

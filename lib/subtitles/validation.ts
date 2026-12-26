@@ -7,6 +7,7 @@ import type {
   SubtitleTrackParseResult,
 } from "../../types/subtitle";
 import type { VideoPlayer } from "../video/players";
+import { areThumbnailCues } from "./parser";
 
 /**
  * Sanitized subtitle validation reasons. Never include URLs, tokens, or
@@ -108,18 +109,6 @@ export function detectVttHeaderNonCaptionKind(
     if (kind === "metadata" || kind === "descriptions") return "metadata";
   }
   return null;
-}
-
-function isThumbnailCueText(cue: string): boolean {
-  if (/\s|[<>]/.test(cue)) return false;
-  const hash = cue.indexOf("#");
-  if (hash < 0) return false;
-  const path = cue.slice(0, hash).split("?", 1)[0] ?? "";
-  if (!/\.(?:jpe?g|png|webp|avif|gif)$/i.test(path)) return false;
-  const fragment = /^#xywh=(?:pixel:|percent:)?\d+,\d+,(\d+),(\d+)$/i.exec(
-    cue.slice(hash),
-  );
-  return !!fragment && Number(fragment[1]) > 0 && Number(fragment[2]) > 0;
 }
 
 /**
@@ -290,7 +279,7 @@ export function validateParsedSubtitleContent(
         timelineCompatible: false,
       };
     }
-    if (track.cues.every((cue) => isThumbnailCueText(cue.text))) {
+    if (areThumbnailCues(track.cues)) {
       return {
         valid: false,
         status: "thumbnail",
@@ -359,6 +348,19 @@ export function validateNativeSubtitleTrack(
 function playerDocumentId(player: VideoPlayer): string | undefined {
   const colon = player.id.indexOf(":");
   return colon > 0 ? player.id.slice(0, colon) : undefined;
+}
+
+/**
+ * What was found in a frame carries the ID of the page or of the frame's own
+ * document, which is also part of the player's ID.
+ */
+export function isCurrentDocument(
+  documentId: string | null | undefined,
+  player: VideoPlayer,
+  pageDocumentId: string | null | undefined,
+): boolean {
+  const current = [pageDocumentId, playerDocumentId(player)].filter(Boolean);
+  return !documentId || current.length === 0 || current.includes(documentId);
 }
 
 function extractYouTubeVideoId(
@@ -485,9 +487,9 @@ export function assessSubtitleOwnership(
   }
 
   // 2. Document identity & revision check.
-  const expectedDocId =
-    context.documentId || playerDocumentId(selectedPlayer) || undefined;
-  if (entry.documentId && expectedDocId && entry.documentId !== expectedDocId) {
+  if (
+    !isCurrentDocument(entry.documentId, selectedPlayer, context.documentId)
+  ) {
     return {
       owned: false,
       eligibleForListing: false,
@@ -580,13 +582,14 @@ export function assessSubtitleOwnership(
 
   // 6. Corroborated media/player identity (YouTube video ID or exact media stem).
   const ytPageId = extractYouTubeVideoId(
-    context.tabUrl ?? selectedPlayer.frameOrigin,
+    selectedPlayer.embedUrl ??
+      ((selectedPlayer.frameId ?? 0) === 0 ? context.tabUrl : null),
   );
   if (ytPageId) {
     try {
       const subUrl = new URL(entry.url);
       if (
-        /(?:^|\.)youtube\.com$/i.test(subUrl.hostname) &&
+        /(?:^|\.)youtube(?:-nocookie)?\.com$/i.test(subUrl.hostname) &&
         subUrl.pathname.toLowerCase() === "/api/timedtext" &&
         subUrl.searchParams.get("v") === ytPageId
       ) {

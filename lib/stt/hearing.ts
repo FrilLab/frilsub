@@ -19,7 +19,8 @@ const probabilityOf = (heard: LocalSttHearing, language: string): number =>
 /**
  * Whether the recognized words were really said. On music, applause and noise
  * the model writes what often ends a video, such as a request to subscribe.
- * A language that is itself only a guess, maybe from music, has to be clear.
+ * A language that is itself only a guess, maybe from music, has to be clear,
+ * unless somebody certainly speaks.
  */
 export function isBelievable(
   heard: LocalSttHearing | undefined,
@@ -31,11 +32,19 @@ export function isBelievable(
   const probability = probabilityOf(heard, language);
   if (confidence < INVENTED_CONFIDENCE) return false;
   if (looped && probability < CLEAR_LANGUAGE_PROBABILITY) return false;
+  // Neither the model nor the language says that this is speech; music can
+  // still bring out words that sound sure.
+  if (
+    noSpeech > NO_SPEECH_PROBABILITY &&
+    probability < CLEAR_LANGUAGE_PROBABILITY
+  ) {
+    return false;
+  }
   return (
     confidence >= UNSURE_CONFIDENCE ||
     (noSpeech <= NO_SPEECH_PROBABILITY &&
       probability >=
-        (languageKnown
+        (languageKnown || noSpeech < CERTAIN_SPEECH_PROBABILITY
           ? UNLIKELY_LANGUAGE_PROBABILITY
           : CLEAR_LANGUAGE_PROBABILITY))
   );

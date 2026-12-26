@@ -20,6 +20,12 @@ export const TAB_AUDIO_PERMISSION: chrome.permissions.Permissions = {
 const FIRST_ANCHOR_TIMEOUT_MS = 5_000;
 /** Media that plays without an end for longer than this is a live stream. */
 const MAX_LOADING_MS = 5_000;
+/**
+ * Sound blocks, a tenth of a second each, that tell how far the audio clock is
+ * behind. Enough to outlast a burst of late messages, few enough to recover
+ * soon after the clock itself stood still.
+ */
+const CLOCK_BLOCKS = 30;
 /** An opening advert is short; a longer video that changes was the video. */
 const MAX_OPENING_ADVERT_MS = 60_000;
 /** What a broadcast can gain in length while its page hides it. */
@@ -111,6 +117,25 @@ async function openTabStream(
   } catch (error) {
     throw new Error(listenErrorKey(error));
   }
+}
+
+/**
+ * Maps audio-clock time to wall-clock time by the least delayed message of the
+ * last few seconds. The audio clock drifts, and it stops for a while when the
+ * output device changes or the computer sleeps.
+ */
+export function createAudioClock() {
+  let delays: number[] = [];
+  return {
+    offsetFor(nowMs: number, audioMs: number): number {
+      delays.push(nowMs - audioMs);
+      if (delays.length > CLOCK_BLOCKS) delays.shift();
+      return Math.min(...delays);
+    },
+    reset() {
+      delays = [];
+    },
+  };
 }
 
 /**
@@ -308,14 +333,27 @@ export async function openTabAudioSource(params: {
     );
     closers.push(() => clearInterval(endCheck));
 
-    // Map audio-clock time to wall-clock time by the least delayed message,
-    // easing up slowly so a drifting audio clock is followed as well.
-    let offset = Number.POSITIVE_INFINITY;
+    const clock = createAudioClock();
+    context.onstatechange = () => {
+      if (context.state === "running") clock.reset();
+      else if (context.state !== "closed") {
+        void context.resume().catch(() => undefined);
+      }
+    };
+    speaker.onstatechange = () => {
+      if (speaker.state !== "running" && speaker.state !== "closed") {
+        void speaker.resume().catch(() => undefined);
+      }
+    };
+    closers.push(() => {
+      context.onstatechange = null;
+      speaker.onstatechange = null;
+    });
     tap.port.onmessage = (
       event: MessageEvent<{ samples: Float32Array; endTime: number }>,
     ) => {
       const { samples, endTime } = event.data;
-      offset = Math.min(offset + 0.01, Date.now() - endTime * 1000);
+      const offset = clock.offsetFor(Date.now(), endTime * 1000);
       source.pushBlock(
         samples,
         offset +

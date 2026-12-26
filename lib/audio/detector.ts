@@ -206,40 +206,6 @@ export function parseAudioContentLength(
   return null;
 }
 
-/**
- * Extracts a W3C Media Fragments start time (`#t=12.5` or `#t=00:01:15`) if
- * present in the resource URL so absolute media-time offsets are preserved.
- */
-export function parseMediaFragmentOffsetMs(url: URL): number {
-  const hash = url.hash.replace(/^#/, "");
-  if (!hash) return 0;
-  for (const part of hash.split("&")) {
-    const [key, rawVal] = part.split("=", 2);
-    if (key !== "t" || !rawVal) continue;
-    const startToken = rawVal.split(",", 1)[0]?.trim() ?? "";
-    if (!startToken) return 0;
-    if (/^\d+(?:\.\d+)?$/.test(startToken)) {
-      const sec = Number(startToken);
-      return Number.isFinite(sec) && sec >= 0 ? Math.round(sec * 1000) : 0;
-    }
-    const clock = /^(?:(\d+):)?(\d{2}):(\d{2})(?:\.(\d{1,3}))?$/.exec(
-      startToken,
-    );
-    if (clock) {
-      const hours = clock[1] ? Number(clock[1]) : 0;
-      const minutes = Number(clock[2]);
-      const seconds = Number(clock[3]);
-      const millis = clock[4] ? Number(clock[4].padEnd(3, "0")) : 0;
-      if (minutes < 60 && seconds < 60) {
-        const ms =
-          hours * 3_600_000 + minutes * 60_000 + seconds * 1_000 + millis;
-        return Number.isSafeInteger(ms) && ms >= 0 ? ms : 0;
-      }
-    }
-  }
-  return 0;
-}
-
 export function inferAudioFormatFromFilename(
   filename: string,
   contentType = "",
@@ -289,9 +255,12 @@ export function detectAudioResource(
   }
 
   const ext = url.pathname.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? "";
-  if (ext && NON_AUDIO_EXT.test(ext)) return null;
-
   const mime = mimeType(contentType);
+  const statesDash = mime === "application/dash+xml";
+  if (ext && NON_AUDIO_EXT.test(ext) && !(ext === "xml" && statesDash)) {
+    return null;
+  }
+
   // Resource Timing shortens DASH's own type to plain XML. Only an address that
   // also names a manifest counts, so that XML feeds stay out.
   const isXmlManifest =
@@ -315,7 +284,9 @@ export function detectAudioResource(
     contentLengthHeader,
     contentRangeHeader,
   );
-  const timelineOffsetMs = parseMediaFragmentOffsetMs(url);
+  // `#t=` only says where playback starts; the player's clock and the file still
+  // count from the beginning.
+  const timelineOffsetMs = 0;
   const urlHash = hashMediaUrl(url.href);
   const canonicalPath = `${url.origin}${url.pathname}`;
   const lastSegment = url.pathname.split("/").filter(Boolean).at(-1);
@@ -456,6 +427,6 @@ export function describeVideoElementMedia(
     urlHash: hashMediaUrl(url.href),
     canonicalPath: `${url.origin}${url.pathname}`,
     contentLength: null,
-    timelineOffsetMs: parseMediaFragmentOffsetMs(url),
+    timelineOffsetMs: 0,
   };
 }

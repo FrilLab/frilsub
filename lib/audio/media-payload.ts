@@ -64,6 +64,27 @@ export function hasMp4ProtectionBoxes(bytes: Uint8Array): boolean {
   return false;
 }
 
+/**
+ * Where an MP4 file goes on after the first boxes, if `head` ends before its
+ * index: many files keep the index behind the media data.
+ */
+export function offsetOfLateMp4Index(head: Uint8Array): number | null {
+  const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+  let offset = 0;
+  for (let boxes = 0; boxes < 64; boxes += 1) {
+    if (offset + 16 > head.length) return offset > head.length ? offset : null;
+    const rawSize = view.getUint32(offset);
+    const type = String.fromCharCode(...head.subarray(offset + 4, offset + 8));
+    if (boxes === 0 && type !== "ftyp") return null;
+    if (type === "moov" || type === "moof") return null;
+    const size =
+      rawSize === 1 ? Number(view.getBigUint64(offset + 8)) : rawSize;
+    if (!Number.isSafeInteger(size) || size < 8) return null;
+    offset += size;
+  }
+  return null;
+}
+
 /** Web pages and JSON answers, which servers send in place of media. */
 export function isKnownNonMediaText(bytes: Uint8Array): boolean {
   const sample = new TextDecoder()

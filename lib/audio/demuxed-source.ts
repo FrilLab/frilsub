@@ -162,10 +162,12 @@ async function decodeRange(
   targetRate: number,
   isCancelled: () => boolean,
 ): Promise<Float32Array> {
-  const sourceRate = await track.getSampleRate();
-  const mono = new Float32Array(
-    Math.max(0, Math.round((endSec - startSec) * sourceRate)),
-  );
+  // HE-AAC is decoded at twice the rate its container states, so only the
+  // samples themselves tell.
+  let sourceRate = targetRate;
+  let mono: Float32Array<ArrayBuffer> | null = null;
+  const lengthAt = (rate: number) =>
+    Math.max(0, Math.round((endSec - startSec) * rate));
   let plane = new Float32Array(0);
   for await (const sample of new AudioSampleSink(track).samples(
     startSec,
@@ -173,6 +175,10 @@ async function decodeRange(
   )) {
     try {
       if (isCancelled()) throw new Error("audioCancelled");
+      if (!mono) {
+        sourceRate = sample.sampleRate;
+        mono = new Float32Array(lengthAt(sourceRate));
+      }
       const offset = Math.round((sample.timestamp - startSec) * sourceRate);
       if (plane.length < sample.numberOfFrames) {
         plane = new Float32Array(sample.numberOfFrames);
@@ -190,7 +196,9 @@ async function decodeRange(
       sample.close();
     }
   }
-  return resampleWindow(mono, sourceRate, targetRate);
+  return mono
+    ? resampleWindow(mono, sourceRate, targetRate)
+    : new Float32Array(lengthAt(targetRate));
 }
 
 /**
@@ -202,13 +210,14 @@ export async function decodeMediaSegment(
   durationMs: number,
   targetRate = DEFAULT_TARGET_SAMPLE_RATE,
   signal?: AbortSignal,
+  sourceLanguage = "",
 ): Promise<Float32Array> {
   const input = new Input({
     formats: FORMATS,
     source: new BufferSource(bytes),
   });
   try {
-    const { track } = await openAudioTrack(input);
+    const { track } = await openAudioTrack(input, sourceLanguage);
     const start = await track.getFirstTimestamp();
     return await decodeRange(
       track,
@@ -252,6 +261,34 @@ async function fingerprintMedia(
     .join("");
 }
 
+/** A later start than this is no encoder delay or short lead-in of the picture. */
+const LATE_START_MS = 1_500;
+
+/**
+ * A clip cut from a longer recording may keep its old timestamps. Players show
+ * it from zero, and its stated length may or may not count what was cut off.
+ * The player's own length decides; without one, only what cannot be otherwise.
+ */
+export async function timelineOf(
+  computeEndSec: () => Promise<number>,
+  statedMs: number,
+  firstMs: number,
+  playerMs: number | null | undefined,
+): Promise<{ durationMs: number; shiftMs: number }> {
+  const asStated = { durationMs: statedMs, shiftMs: 0 };
+  if (firstMs <= LATE_START_MS) return asStated;
+  const endMs = Math.round((await computeEndSec()) * 1000);
+  if (!Number.isFinite(endMs) || endMs <= firstMs) return asStated;
+  const cut = { durationMs: endMs - firstMs, shiftMs: firstMs };
+  if (playerMs && Number.isFinite(playerMs)) {
+    return Math.abs(cut.durationMs - playerMs) < Math.abs(endMs - playerMs)
+      ? cut
+      : { durationMs: Math.max(statedMs, endMs), shiftMs: 0 };
+  }
+  // The stated length ends before the sound itself does.
+  return statedMs < endMs - LATE_START_MS ? cut : asStated;
+}
+
 /**
  * Opens a recorded media file as bounded windows: the container index is parsed
  * first, then only the byte ranges needed for each requested window are read.
@@ -291,17 +328,23 @@ export async function createDemuxedWindowedSource(
     const durationSec =
       (await input.getDurationFromMetadata([track])) ??
       (await input.computeDuration([track]));
-    const durationMs = Math.round(durationSec * 1000);
+    const firstTsSec = await track.getFirstTimestamp().catch(() => 0);
+    const { durationMs, shiftMs } = await timelineOf(
+      () => input.computeDuration([track]),
+      Math.round(durationSec * 1000),
+      Number.isFinite(firstTsSec) ? Math.round(firstTsSec * 1000) : 0,
+      options.expectedPlayerDurationMs,
+    );
     if (!Number.isFinite(durationMs) || durationMs <= 0) {
       throw new Error("audioEmpty");
     }
     if (durationMs > MAX_WINDOWED_DURATION_MS) throw new Error("audioTooLong");
 
-    const firstTsSec = await track.getFirstTimestamp().catch(() => 0);
-    const firstTimestampMs =
-      Number.isFinite(firstTsSec) && firstTsSec > 0
-        ? Math.round(firstTsSec * 1000)
-        : 0;
+    const firstTimestampMs = Math.max(
+      0,
+      Math.round((Number.isFinite(firstTsSec) ? firstTsSec : 0) * 1000) -
+        shiftMs,
+    );
 
     if (
       options.expectedPlayerDurationMs !== undefined &&
@@ -347,8 +390,8 @@ export async function createDemuxedWindowedSource(
     const read = (startMs: number, endMs: number, signal?: AbortSignal) =>
       decodeRange(
         track,
-        startMs / 1000,
-        endMs / 1000,
+        (startMs + shiftMs) / 1000,
+        (endMs + shiftMs) / 1000,
         sampleRate,
         () => options.signal?.aborted === true || signal?.aborted === true,
       );

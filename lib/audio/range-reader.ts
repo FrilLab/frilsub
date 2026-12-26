@@ -1,10 +1,15 @@
 import { webOrigin } from "../permissions";
 import { MAX_AUDIO_INPUT_BYTES } from "../stt-poc/audio";
 import { mimeType } from "../subtitles/formats";
-import { hasMp4ProtectionBoxes, isKnownNonMediaText } from "./media-payload";
+import {
+  hasMp4ProtectionBoxes,
+  isKnownNonMediaText,
+  offsetOfLateMp4Index,
+} from "./media-payload";
 
 export const RANGE_REQUEST_TIMEOUT_MS = 30_000;
 const HEAD_BYTES = 256 * 1024;
+const INDEX_BYTES = 512 * 1024;
 const MAX_ATTEMPTS = 2;
 
 export interface AuthorizedByteReader {
@@ -194,6 +199,20 @@ export async function openAuthorizedByteReader(
   assertReadableMedia(first.bytes);
   let head: Uint8Array | null = first.bytes;
   const ranged = first.status === 206 && first.bytes.byteLength < first.total;
+  // The index names the encryption, and may only come after the media data.
+  const indexAt = ranged ? offsetOfLateMp4Index(first.bytes) : null;
+  if (indexAt !== null && indexAt < first.total) {
+    const index = await request(
+      indexAt,
+      Math.min(first.total, indexAt + INDEX_BYTES),
+    ).catch((error: unknown) => {
+      if (options.signal?.aborted) throw error;
+      return null; // Reading the file itself will say what is wrong.
+    });
+    if (index?.status === 206 && hasMp4ProtectionBoxes(index.bytes)) {
+      throw new Error("audioUnsupportedDrm");
+    }
+  }
 
   return {
     size: first.total,
@@ -203,19 +222,27 @@ export async function openAuthorizedByteReader(
       if (!head) throw new Error("audioCancelled");
       const stop = Math.min(end, first.total);
       if (stop <= head.byteLength) return head.slice(start, stop);
-      const next = await request(start, stop);
-      if (
-        next.status !== 206 ||
-        next.total !== first.total ||
-        next.validator !== first.validator
-      ) {
-        // The resource changed or stopped honoring ranges mid-job.
-        throw new Error("audioUnavailable");
+      let bytes: Uint8Array | null = null;
+      let filled = 0;
+      // Some servers answer with less than asked; the rest is asked for again.
+      while (filled < stop - start) {
+        const next = await request(start + filled, stop);
+        if (
+          next.total !== first.total ||
+          next.validator !== first.validator ||
+          next.bytes.byteLength === 0
+        ) {
+          // The resource changed mid-job.
+          throw new Error("audioUnavailable");
+        }
+        // A small file may also be sent whole.
+        if (next.status === 200) return next.bytes.slice(start, stop);
+        if (next.bytes.byteLength === stop - start) return next.bytes;
+        bytes ??= new Uint8Array(stop - start);
+        bytes.set(next.bytes, filled);
+        filled += next.bytes.byteLength;
       }
-      if (next.bytes.byteLength !== stop - start) {
-        throw new Error("audioUnavailable");
-      }
-      return next.bytes;
+      return bytes ?? new Uint8Array(0);
     },
     release() {
       head?.fill(0);

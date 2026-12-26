@@ -17,7 +17,11 @@ import {
 } from "../lib/audio/segmented-vod";
 import { videoPageKey } from "../lib/page-key";
 import { isReplayable } from "../lib/permissions";
-import { addSubtitle, getTabSubtitles } from "../lib/storage";
+import {
+  addSubtitle,
+  getTabSubtitles,
+  recordSubtitleStreamSegments,
+} from "../lib/storage";
 import { isBelievable } from "../lib/stt/hearing";
 import { buildExportFile } from "../lib/subtitles/export-file";
 import {
@@ -206,6 +210,91 @@ describe("reading subtitle files", () => {
     ]);
   });
 
+  it("honors HLS discontinuities when mapping subtitle timestamps", async () => {
+    respond({
+      "https://cdn.example/subs/disc.m3u8": () =>
+        new Response(
+          [
+            "#EXTM3U",
+            "#EXT-X-TARGETDURATION:10",
+            "#EXTINF:10,",
+            "1.vtt",
+            "#EXTINF:10,",
+            "2.vtt",
+            "#EXT-X-DISCONTINUITY",
+            "#EXTINF:10,",
+            "3.vtt",
+            "#EXT-X-ENDLIST",
+          ].join("\n"),
+          { headers: { "content-type": "application/vnd.apple.mpegurl" } },
+        ),
+      "https://cdn.example/subs/1.vtt": () =>
+        vtt(
+          "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n00:01.000 --> 00:02.000\nOne",
+        ),
+      "https://cdn.example/subs/2.vtt": () =>
+        vtt(
+          "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:1800000,LOCAL:00:00:00.000\n\n00:01.000 --> 00:02.000\nTwo",
+        ),
+      "https://cdn.example/subs/3.vtt": () =>
+        vtt(
+          "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n00:01.000 --> 00:02.000\nThree",
+        ),
+    });
+    const content = await fetchSubtitle(
+      "https://cdn.example/subs/disc.m3u8",
+      "disc",
+      "vtt",
+    );
+    expect(timed(content.text, "vtt")).toEqual([
+      [1_000, 2_000, "One"],
+      [11_000, 12_000, "Two"],
+      [21_000, 22_000, "Three"],
+    ]);
+  });
+
+  it("anchors unmapped HLS subtitle epochs across discontinuities", async () => {
+    respond({
+      "https://cdn.example/subs/unmapped-disc.m3u8": () =>
+        new Response(
+          [
+            "#EXTM3U",
+            "#EXT-X-TARGETDURATION:10",
+            "#EXTINF:10,",
+            "a.vtt",
+            "#EXTINF:10,",
+            "b.vtt",
+            "#EXT-X-DISCONTINUITY",
+            "#EXTINF:10,",
+            "c.vtt",
+            "#EXTINF:10,",
+            "d.vtt",
+            "#EXT-X-ENDLIST",
+          ].join("\n"),
+          { headers: { "content-type": "application/vnd.apple.mpegurl" } },
+        ),
+      "https://cdn.example/subs/a.vtt": () =>
+        vtt("WEBVTT\n\n00:01.000 --> 00:02.000\nA"),
+      "https://cdn.example/subs/b.vtt": () =>
+        vtt("WEBVTT\n\n00:11.000 --> 00:12.000\nB"),
+      "https://cdn.example/subs/c.vtt": () =>
+        vtt("WEBVTT\n\n00:01.000 --> 00:02.000\nC"),
+      "https://cdn.example/subs/d.vtt": () =>
+        vtt("WEBVTT\n\n00:11.000 --> 00:12.000\nD"),
+    });
+    const content = await fetchSubtitle(
+      "https://cdn.example/subs/unmapped-disc.m3u8",
+      "unmapped-disc",
+      "vtt",
+    );
+    expect(timed(content.text, "vtt")).toEqual([
+      [1_000, 2_000, "A"],
+      [11_000, 12_000, "B"],
+      [21_000, 22_000, "C"],
+      [31_000, 32_000, "D"],
+    ]);
+  });
+
   it("refuses live and encrypted subtitle playlists", async () => {
     const playlist = (lines: string) => () =>
       new Response(`#EXTM3U\n#EXT-X-TARGETDURATION:10\n${lines}`, {
@@ -249,21 +338,63 @@ describe("reading subtitle files", () => {
     ).toBe("こん");
   });
 
-  it("keeps the parts of a stream from filling the list", async () => {
+  it("keeps numbered captions unless they belong to a verified subtitle playlist", async () => {
     stubSession(new Map([["audioTab:1", [{ kind: "hls-manifest" }]]]));
-    for (let part = 1; part <= 20; part += 1) {
+    for (let part = 1; part <= 4; part += 1) {
       await addSubtitle(
         1,
         entry({
-          id: `p${part}`,
-          url: `https://cdn.example/subs/seg-${part}.vtt`,
+          id: `c${part}`,
+          url: `https://cdn.example/subs/subtitle-${part}.vtt`,
           sourceKind: "network",
         }),
       );
     }
+    expect(await getTabSubtitles(1)).toHaveLength(4);
     expect(
-      (await getTabSubtitles(1)).filter(({ excluded }) => !excluded),
-    ).toHaveLength(0);
+      await addSubtitle(
+        1,
+        entry({
+          id: "t1",
+          url: "https://cdn.example/subs/subtitle-1.vtt",
+          sourceKind: "track-element",
+          playerId: "doc:1",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      (await getTabSubtitles(1)).find(
+        ({ url }) => url === "https://cdn.example/subs/subtitle-1.vtt",
+      )?.playerId,
+    ).toBe("doc:1");
+
+    // Verified playlist segments are removed and suppressed passively.
+    const segmentUrls = Array.from(
+      { length: 6 },
+      (_, i) => `https://cdn.example/hls/seg-${i + 1}.vtt`,
+    );
+    for (const [i, url] of segmentUrls.slice(0, 3).entries()) {
+      await addSubtitle(
+        1,
+        entry({ id: `seg-${i}`, url, sourceKind: "network" }),
+      );
+    }
+    expect(await recordSubtitleStreamSegments(1, segmentUrls)).toBe(3);
+    for (const [i, url] of segmentUrls.slice(3).entries()) {
+      expect(
+        await addSubtitle(
+          1,
+          entry({ id: `seg-later-${i}`, url, sourceKind: "network" }),
+        ),
+      ).toBe(false);
+    }
+    // Unrelated numbered captions remain intact; verified segments are gone.
+    expect((await getTabSubtitles(1)).map(({ url }) => url)).toEqual([
+      "https://cdn.example/subs/subtitle-1.vtt",
+      "https://cdn.example/subs/subtitle-2.vtt",
+      "https://cdn.example/subs/subtitle-3.vtt",
+      "https://cdn.example/subs/subtitle-4.vtt",
+    ]);
   });
 });
 

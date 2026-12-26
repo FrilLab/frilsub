@@ -77,6 +77,7 @@ import {
   excludeSubtitle,
   findSubtitle,
   getTabSubtitles,
+  recordSubtitleStreamSegments,
   setSubtitleStatus,
 } from "../lib/storage";
 import {
@@ -769,6 +770,9 @@ async function resetCapture(clearActivation = true, clearAllGenerated = true) {
   );
   const data = await chrome.storage.session.get(null);
   const subtitleKeys = Object.keys(data).filter((key) => /^tab:\d+$/.test(key));
+  const streamPartKeys = Object.keys(data).filter((key) =>
+    /^tabStreamParts:\d+$/.test(key),
+  );
   const audioKeys = Object.keys(data).filter((key) =>
     /^audioTab:\d+$/.test(key),
   );
@@ -783,6 +787,7 @@ async function resetCapture(clearActivation = true, clearAllGenerated = true) {
   );
   await chrome.storage.session.remove([
     ...subtitleKeys,
+    ...streamPartKeys,
     ...audioKeys,
     ...panelKeys,
     ...reloadKeys,
@@ -3122,6 +3127,12 @@ async function runPrimaryActionForTab(
           {
             authorizeUrl: hasHostAccess,
             ...(candidate.language ? { language: candidate.language } : {}),
+            onPlaylistSegments: async (urls) => {
+              if (requestRevision !== revisionFor(tabId)) return;
+              if ((await recordSubtitleStreamSegments(tabId, urls)) > 0) {
+                await stateFor(tabId);
+              }
+            },
           },
         );
         const analysis = parseSubtitleTrack(fetched.text, candidate.format, {
@@ -5885,6 +5896,12 @@ async function handle(
         {
           authorizeUrl: hasHostAccess,
           ...(entry.language ? { language: entry.language } : {}),
+          onPlaylistSegments: async (urls) => {
+            if (requestRevision !== revisionFor(message.tabId)) return;
+            if ((await recordSubtitleStreamSegments(message.tabId, urls)) > 0) {
+              await stateFor(message.tabId);
+            }
+          },
         },
       );
     } catch (error) {

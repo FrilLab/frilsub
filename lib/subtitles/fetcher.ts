@@ -22,6 +22,10 @@ export interface FetchSubtitleOptions {
   readonly authorizeUrl?: (url: string) => Promise<boolean>;
   /** Helps to read files older than UTF-8. */
   readonly language?: string;
+  /** Verified segment URLs discovered after parsing an HLS subtitle playlist. */
+  readonly onPlaylistSegments?: (
+    urls: readonly string[],
+  ) => void | Promise<void>;
 }
 
 interface Part {
@@ -133,6 +137,7 @@ async function readSubtitleStream(
   if ((await Promise.all(origins.values())).includes(false)) {
     throw new Error("permissionDenied");
   }
+  await options.onPlaylistSegments?.(segments.map(({ url }) => url));
   const texts: string[] = new Array(segments.length).fill("");
   let next = 0;
   let received = 0;

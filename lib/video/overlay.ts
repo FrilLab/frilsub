@@ -1965,6 +1965,13 @@ export function mountFloatingSubtitlePanel(
     const rate = boundVideo?.playbackRate ?? 1;
     return LATE_LIMIT_MS * Math.min(2, Math.max(1, rate));
   };
+  // Several lines may arrive at once or in quick succession, more so when they
+  // are translated. Those that had no time to be read stay with the newest.
+  const LATE_READ_MS = 1_500;
+  const MAX_LATE_LINES = 3;
+  /** Starts of the first and last late line shown, and since when. */
+  const NO_LATE_LINES = { firstMs: -1, lastMs: -1, sinceMs: -LATE_READ_MS };
+  let lateLines = NO_LATE_LINES;
   const lateCaption = (
     cues: readonly OverlayCue[],
     timeMs: number,
@@ -1990,7 +1997,35 @@ export function mountFloatingSubtitlePanel(
     ) {
       return null;
     }
-    return { text: last.text, endMs: last.endMs };
+    if (last.startMs > lateLines.lastMs) {
+      const wasRead = timeMs - lateLines.sinceMs >= LATE_READ_MS;
+      const afterMs = wasRead ? lateLines.lastMs : lateLines.firstMs - 1;
+      let first = last;
+      for (let i = lo - 2; i >= 0 && i > lo - 1 - MAX_LATE_LINES; i -= 1) {
+        const cue = cues[i];
+        if (
+          !cue ||
+          cue.startMs <= afterMs ||
+          cue.startMs < lastJumpMs - 250 ||
+          timeMs - cue.endMs > lateLimitMs()
+        ) {
+          break;
+        }
+        first = cue;
+      }
+      lateLines = {
+        firstMs: first.startMs,
+        lastMs: last.startMs,
+        sinceMs: timeMs,
+      };
+    }
+    const lines = [last.text];
+    for (let i = lo - 2; i >= 0; i -= 1) {
+      const cue = cues[i];
+      if (!cue || cue.startMs < lateLines.firstMs) break;
+      lines.unshift(cue.text);
+    }
+    return { text: lines.join("\n"), endMs: last.endMs };
   };
 
   /** What is still being made for this moment, or "" if nothing is missing. */
@@ -2024,6 +2059,10 @@ export function mountFloatingSubtitlePanel(
     const onTime = isShowable
       ? lookupCueText(cues, timeMs, activeMaxDurForView())
       : "";
+    // What is seen on time is not repeated with the late lines after it.
+    if (onTime) {
+      lateLines = { firstMs: timeMs, lastMs: timeMs, sinceMs: -LATE_READ_MS };
+    }
     const late = isShowable && !onTime ? lateCaption(cues, timeMs) : null;
     const activeText = onTime || (late?.text ?? "");
     const isLate = String(Boolean(late));
@@ -2160,6 +2199,7 @@ export function mountFloatingSubtitlePanel(
     }
     if (event?.type === "seeking" && boundVideo) {
       lastJumpMs = boundVideo.currentTime * 1000;
+      lateLines = NO_LATE_LINES;
     }
     rememberPlayback();
     renderSubtitle();

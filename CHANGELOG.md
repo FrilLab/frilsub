@@ -39,6 +39,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Keep the original readable, with the reason, when a translation fails or needs a download, and show a finished translation again after switching back from a language that could not be translated.
 - Offer the video selector in the popup only when FrilSub cannot tell which video is meant, as the floating panel does, and name videos by number and length.
 - Keep found and generated subtitles usable after Chrome restarts the background worker, and when only the time or section in the page address changes.
+- Show every line while listening to a tab. When several lines came at once, only the last one was shown, which could cut off the beginning of a sentence.
 - Read HLS subtitle playlists as a whole instead of listing their parts, subtitle files behind redirects to sites FrilSub may access, and files in UTF-16 or older Korean, Japanese and Chinese encodings.
 - Find captions that a page keeps in memory or has switched off, and players in closed Shadow DOM. Prefer the main video to a silent looping one.
 - Read the times of TTML, YouTube XML, ASS/SSA, SAMI, SBV and MPsub subtitles.

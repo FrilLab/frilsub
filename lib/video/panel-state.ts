@@ -7,6 +7,7 @@ import type {
 import {
   areSameTranslationLanguage,
   DEFAULT_TARGET_LANGUAGE,
+  isSameSpokenLanguage,
   normalizeTranslationLanguageTag,
 } from "../ai/languages";
 import {
@@ -207,6 +208,8 @@ export interface TabPanelState {
   readonly revision: number;
   readonly pageOrigin: string;
   readonly documentId: string;
+  /** `videoPageKey` of the address the players were found at. */
+  readonly pageKey?: string;
   readonly selectedSourceKind: "detected" | "generated" | "native" | null;
   readonly selectedSourceId: string | null;
   readonly selectedFilename: string | null;
@@ -741,11 +744,10 @@ export function resolveRunnerUpdateTracks(
 
 function trackCharCount(track: SubtitleTrack | null): number {
   if (!track) return 0;
-  const cueChars =
-    track.timing === "timed"
-      ? track.cues.reduce((sum, cue) => sum + cue.text.length, 0)
-      : 0;
-  return track.plainText.length + cueChars;
+  // The plain text of a timed track only repeats its cues.
+  return track.timing === "timed"
+    ? track.cues.reduce((sum, cue) => sum + cue.text.length, 0)
+    : track.plainText.length;
 }
 
 export function sanitizeTrackForSession(
@@ -796,6 +798,7 @@ export function computeTabPanelStateSignature(state: TabPanelState): string {
     revision: state.revision,
     pageOrigin: state.pageOrigin,
     documentId: state.documentId,
+    pageKey: state.pageKey ?? "",
     selectedSourceKind: state.selectedSourceKind,
     selectedSourceId: state.selectedSourceId,
     selectedFilename: state.selectedFilename,
@@ -928,7 +931,7 @@ export function requiresSpeechRerecognition(
     return recognized?.generated?.languageMode === "manual";
   }
   if (!actualOut) return true;
-  return !areSameTranslationLanguage(nextSource, actualOut);
+  return !isSameSpokenLanguage(nextSource, actualOut);
 }
 
 /**
@@ -1291,6 +1294,17 @@ export async function saveTabPanelState(
     ...sanitized,
     originalTrack: null,
   };
+  // Subtitles too long to keep must not vanish as if they had been saved.
+  if (
+    (!effectiveOriginal &&
+      (state.editedOriginalTrack ??
+        state.recognizedOriginalTrack ??
+        state.originalTrack)) ||
+    (state.editedOriginalTrack && !edited) ||
+    (state.translatedTrack && !sanitized.translatedTrack)
+  ) {
+    return { ok: false, state: sanitized };
+  }
   const signature = computeTabPanelStateSignature(sanitized);
 
   return enqueueStateWrite(async (): Promise<SaveTabPanelStateResult> => {

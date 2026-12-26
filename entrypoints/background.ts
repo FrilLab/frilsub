@@ -127,6 +127,12 @@ import {
   resolveAudioAction,
 } from "../lib/video/audio-action";
 import {
+  captionsAfterPress,
+  pressCaptionButtonInDocument,
+  reachesFarEnough,
+  releaseCaptionButtonInDocument,
+} from "../lib/video/caption-button";
+import {
   hasMedia,
   watchForReturningVideoInDocument,
   withHiddenPlayers,
@@ -2849,6 +2855,94 @@ async function translateFoundSubtitles(
     : { ...reply, error: i18nMessage(reply.error, reply.error) };
 }
 
+/** How long a player may take to request its captions, and to go on doing so. */
+const PLAYER_CAPTIONS_WAIT_MS = 2_500;
+const PLAYER_CAPTIONS_SETTLE_MS = 300;
+
+/**
+ * Turns on the captions of the chosen player and waits for the file it then
+ * requests. Null when it has no button for that. The caller turns them off
+ * again with `release`. Only for a user's click on "Show subtitles".
+ */
+async function captionsFromPlayerButton(
+  tabId: number,
+  authOrigin: string,
+  revision: number,
+  playerId: string,
+): Promise<{
+  readonly candidates: ReturnType<typeof filterSubtitlesForPlayer>;
+  readonly mayBePart: boolean;
+  release(): Promise<void>;
+} | null> {
+  const isCurrent = async () =>
+    revision === revisionFor(tabId) &&
+    (await authorizedOrigin(tabId)) === authOrigin;
+  if (!(await isCurrent())) return null;
+  const panel = await getTabPanelState(tabId);
+  const player = panel?.players.find(({ id }) => id === playerId);
+  if (!panel || !player || player.isLive || player.drmProtected) return null;
+  const frameId = player.frameId ?? 0;
+  const frameOrigin = player.frameOrigin ?? authOrigin;
+  if (frameOrigin !== authOrigin && !(await hasHostAccess(frameOrigin))) {
+    return null;
+  }
+  const known = new Set((await getTabSubtitles(tabId)).map(({ url }) => url));
+  const target = { tabId, frameIds: [frameId] };
+  const [injected] = await chrome.scripting
+    .executeScript({
+      target,
+      func: pressCaptionButtonInDocument,
+      args: [frameOrigin, playerId],
+    })
+    .catch(() => []);
+  diagnose("caption-button", () => ({ pressed: injected?.result === true }));
+  if (!injected?.result) return null;
+  const release = async () => {
+    await chrome.scripting
+      .executeScript({
+        target,
+        func: releaseCaptionButtonInDocument,
+        args: [frameOrigin],
+      })
+      .catch(() => undefined);
+  };
+
+  const mayBePart = true;
+  const tabUrl = (await chrome.tabs.get(tabId).catch(() => undefined))?.url;
+  const fresh = async () =>
+    (await getTabSubtitles(tabId)).filter(({ url }) => !known.has(url));
+  const until = Date.now() + PLAYER_CAPTIONS_WAIT_MS;
+  while (Date.now() < until && (await fresh()).length === 0) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  await new Promise((resolve) =>
+    setTimeout(resolve, PLAYER_CAPTIONS_SETTLE_MS),
+  );
+  if (!(await isCurrent())) return { candidates: [], mayBePart, release };
+  const entries = await fresh();
+  const owned = filterSubtitlesForPlayer(entries, player, {
+    allPlayers: panel.players,
+    tabUrl: tabUrl ?? null,
+    documentId: panel.documentId,
+    documentRevision: revision,
+    requireOwnership: true,
+  }).filter((entry) => entry.sourceKind === "network" && mayBeCaptions(entry));
+  if (owned.length > 0) return { candidates: owned, mayBePart: false, release };
+  const requested = captionsAfterPress(entries, known, {
+    frameId,
+    pageOrigin: authOrigin,
+  });
+  if (!requested) return { candidates: [], mayBePart, release };
+  // Its own button asked for it, so from now on it counts as this player's.
+  const associated = {
+    ...requested,
+    playerId,
+    ...(player.srcHash ? { playerMediaKey: player.srcHash } : {}),
+  };
+  await addSubtitle(tabId, associated);
+  return { candidates: [associated], mayBePart, release };
+}
+
 async function runPrimaryActionForTab(
   tabId: number,
   authOrigin: string,
@@ -3055,6 +3149,8 @@ async function runPrimaryActionForTab(
   // queue with tracked AbortControllers.
   const tryUrlCandidates = async (
     candidates: typeof urlCandidates,
+    /** The file may be only a part of the captions. */
+    mayBePart = false,
   ): Promise<
     | { readonly status: "done"; readonly reply: Record<string, unknown> }
     | { readonly status: "stale"; readonly reply: Record<string, unknown> }
@@ -3181,7 +3277,8 @@ async function runPrimaryActionForTab(
           if (
             analysis.kind === "unreadable" ||
             analysis.kind === "thumbnail" ||
-            !validation.valid
+            !validation.valid ||
+            (mayBePart && !reachesFarEnough(analysis.track, playerDurationMs))
           ) {
             diagnose("subtitle-rejected", () => ({
               sourceKind: candidate.sourceKind,
@@ -3317,6 +3414,27 @@ async function runPrimaryActionForTab(
     if (manifestCandidates.length > 0) {
       const manifestPass = await tryUrlCandidates(manifestCandidates);
       if (manifestPass.status !== "none") return manifestPass.reply;
+    }
+  }
+
+  // The player may have captions that it requests only once they are on.
+  if (!options.preferAudio && expectedPlayerId !== null) {
+    const pressed = await captionsFromPlayerButton(
+      tabId,
+      authOrigin,
+      requestRevision,
+      expectedPlayerId,
+    );
+    if (pressed) {
+      try {
+        const pass = await tryUrlCandidates(
+          pressed.candidates,
+          pressed.mayBePart,
+        );
+        if (pass.status !== "none") return pass.reply;
+      } finally {
+        await pressed.release();
+      }
     }
   }
 

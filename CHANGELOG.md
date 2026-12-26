@@ -15,6 +15,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Lithuanian as a translation language.
 - Compact captions action in the popup header. The first start on a device says that FrilSub may listen to the tab, that sound stays local and how large the speech model is; afterwards the button's tooltip says so instead of a permanent line of text.
 - A short usage guide in Settings.
+- Read a video's own captions when they are only turned off. "Show subtitles" turns on the player's caption button for a moment, reads the file the player then requests, and turns it off again, before it reads the media or listens to the tab.
 - Swap button between the two languages of the text editor. A translation on screen becomes the new text, and swapping back restores the first one.
 - Clear button for the text editor, with undo. The toolbar now ends with download, clear and copy, and has more room between its controls.
 - A single translation-view icon replaces Original/Translation tabs in the popup and floating overlay; automatic source-language labels expand to fit.

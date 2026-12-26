@@ -21,10 +21,7 @@ export interface FloatingPanelLanguageOption {
 }
 
 export type PanelEmptyHintKind =
-  | "detection_off"
-  | "can_generate"
-  | "unsupported_stream"
-  | "no_subtitles";
+  "detection_off" | "can_generate" | "unsupported_stream" | "no_subtitles";
 
 /** Something the panel can show, or make subtitles from. */
 export interface PanelSource {

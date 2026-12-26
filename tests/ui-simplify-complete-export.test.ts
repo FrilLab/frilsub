@@ -619,6 +619,20 @@ describe("tab-scoped export intent binding and lifecycle isolation", () => {
       },
     };
     expect(shouldStopJobOnOverlayClose(exportingState)).toBe(false);
+
+    // The close button says that it stops work exactly when it does.
+    stubLocaleChrome("en");
+    const catalog = loadLocaleCatalog("en");
+    const closeLabel = (state: TabPanelState) =>
+      buildFloatingPanelPayload(state, DEFAULT_FLOATING_PANEL_POSITION).labels
+        .close;
+    const stops = catalog.closePanelAndStop?.message;
+    const closes = catalog.closePanel?.message;
+    expect(stops).toBeTruthy();
+    expect(closeLabel(viewingGen)).toBe(stops);
+    expect(closeLabel(listeningState)).toBe(stops);
+    expect(closeLabel(exportingState)).toBe(closes);
+    expect(closeLabel(base)).toBe(closes);
   });
 });
 

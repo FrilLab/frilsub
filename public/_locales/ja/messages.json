@@ -89,6 +89,9 @@
   "detectionPaused": {
     "message": "オンにすると、このサイトの字幕を検出します。"
   },
+  "detectionUnsupportedPage": {
+    "message": "このページでは字幕検出を利用できません。"
+  },
   "siteInactive": {
     "message": "オンにすると、このサイトも検出します。"
   },
@@ -325,6 +328,9 @@
   },
   "panelDragHandle": {
     "message": "字幕パネルを移動（ドラッグまたは矢印キー）"
+  },
+  "closePanelAndStop": {
+    "message": "閉じて処理を停止"
   },
   "closePanel": {
     "message": "字幕パネルを閉じる"

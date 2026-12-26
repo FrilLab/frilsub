@@ -89,6 +89,9 @@
   "detectionPaused": {
     "message": "ON으로 전환하면 이 사이트의 자막을 감지합니다."
   },
+  "detectionUnsupportedPage": {
+    "message": "이 페이지에서는 자막 감지를 사용할 수 없습니다."
+  },
   "siteInactive": {
     "message": "ON으로 전환하면 이 사이트도 감지합니다."
   },
@@ -325,6 +328,9 @@
   },
   "panelDragHandle": {
     "message": "자막 패널 이동 (드래그 또는 방향키)"
+  },
+  "closePanelAndStop": {
+    "message": "닫고 작업 중지"
   },
   "closePanel": {
     "message": "자막 패널 닫기"

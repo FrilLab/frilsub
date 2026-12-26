@@ -46,6 +46,7 @@ import {
   requestTabStreamId,
   TAB_AUDIO_PERMISSION,
 } from "../../lib/audio/tab-audio";
+import { detectionHintKey } from "../../lib/detection-state";
 import {
   editedTextExport,
   getSessionMemo,
@@ -408,6 +409,10 @@ export default function App() {
   const lastToastedErrorJobRef = useRef<string | null>(null);
 
   const active = !!(state?.enabled && state.allowed && state.granted);
+  const detectionHint = detectionHintKey(state, active);
+  const pageUnsupported = detectionHint === "detectionUnsupportedPage";
+  const showsAccessDisclosure =
+    !!state && !state.crossSiteGranted && !active && !pageUnsupported;
   const selected =
     panelState?.selectedSourceKind === "detected" ||
     panelState?.selectedSourceKind === "native"
@@ -2600,33 +2605,31 @@ export default function App() {
             </Button>
             <div
               className="flex items-center gap-2"
-              title={message(
-                active
-                  ? "detectionToggle"
-                  : state?.enabled
-                    ? "siteInactive"
-                    : "detectionPaused",
-              )}
+              title={message(detectionHint ?? "detectionToggle")}
             >
               <span>{message(active ? "detectionOn" : "detectionOff")}</span>
               <Switch
                 aria-label={message("detectionToggle")}
-                title={message(
-                  active
-                    ? "detectionToggle"
-                    : state?.enabled
-                      ? "siteInactive"
-                      : "detectionPaused",
-                )}
+                title={message(detectionHint ?? "detectionToggle")}
                 aria-describedby={
-                  state && !state.crossSiteGranted && !active && !settingsOpen
-                    ? "site-access-disclosure"
-                    : undefined
+                  [
+                    detectionHint && "detection-hint",
+                    showsAccessDisclosure &&
+                      !settingsOpen &&
+                      "site-access-disclosure",
+                  ]
+                    .filter(Boolean)
+                    .join(" ") || undefined
                 }
                 checked={active}
                 disabled={permissionPending || !state?.origin}
                 onCheckedChange={(enabled) => void toggleDetection(enabled)}
               />
+              {detectionHint && (settingsOpen || !pageUnsupported) && (
+                <span id="detection-hint" className="sr-only">
+                  {message(detectionHint)}
+                </span>
+              )}
             </div>
           </div>
         </header>
@@ -2732,9 +2735,14 @@ export default function App() {
           {!state ? (
             <section className="empty-state">{message("loading")}</section>
           ) : !active ? (
-            (!state.crossSiteGranted || state.enabled) && (
+            (pageUnsupported || showsAccessDisclosure || state.enabled) && (
               <section className="empty-state">
-                {!state.crossSiteGranted && (
+                {pageUnsupported && (
+                  <p id="detection-hint">
+                    {message("detectionUnsupportedPage")}
+                  </p>
+                )}
+                {showsAccessDisclosure && (
                   <p id="site-access-disclosure">
                     {message("activationDisclosure")}
                   </p>

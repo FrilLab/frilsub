@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { validActivation } from "../lib/activation";
 import { badgeText } from "../lib/badge";
-import { addSite, canCapture, normalizeSettings } from "../lib/detection-state";
+import {
+  addSite,
+  canCapture,
+  detectionHintKey,
+  normalizeSettings,
+} from "../lib/detection-state";
 import { isExtensionMessage } from "../lib/messaging";
 
 describe("session detection policy", () => {
@@ -23,6 +28,23 @@ describe("session detection policy", () => {
     expect(
       canCapture({ ...settings, enabled: false }, "https://site.test"),
     ).toBe(false);
+  });
+
+  it("explains the OFF state and never asks to turn ON an unsupported page", () => {
+    const origin = "https://site.test";
+    expect(detectionHintKey(null, false)).toBeNull();
+    expect(detectionHintKey({ enabled: true, origin }, true)).toBeNull();
+    expect(detectionHintKey({ enabled: true, origin }, false)).toBe(
+      "siteInactive",
+    );
+    expect(detectionHintKey({ enabled: false, origin }, false)).toBe(
+      "detectionPaused",
+    );
+    for (const enabled of [true, false]) {
+      expect(detectionHintKey({ enabled, origin: null }, false)).toBe(
+        "detectionUnsupportedPage",
+      );
+    }
   });
 
   it("uses a blank badge for an empty tab and validates control messages", () => {

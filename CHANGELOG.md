@@ -6,7 +6,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ### Added
 
-- Independent app language preference (System, English, Japanese, Korean) across the popup, settings, and floating subtitle panel; localized icon tooltips replace the routine OFF-state instruction. Removed the redundant routine Cancel button and numerical lag label from the floating overlay; close still stops viewing-only work, and consent cancellation remains available.
+- Independent app language preference (System, English, Japanese, Korean) across the popup, settings, and floating subtitle panel; localized icon tooltips replace the routine OFF-state instruction. Removed the redundant routine Cancel button and numerical lag label from the floating overlay; close still stops viewing-only work, says so in its label while it would, and consent cancellation remains available. Pages that cannot be detected now say so instead of asking to turn detection ON, and the OFF-state explanation is announced to screen readers.
 
 - Simplified popup and Settings UI: left-aligned Settings header with far-right Back button, 3-group layout (Language, Local models, General) with group-only separators, compact icon actions, and accessible help popovers across EN/KO/JA and light/dark themes.
 - Unified single language control (`[Auto (EN)] → [Target]`) with automatic translation using ready local models, enforcing exactly one language trigger in the popup at any time and removing redundant manual Translate/Globe buttons.

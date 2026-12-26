@@ -89,6 +89,9 @@
   "detectionPaused": {
     "message": "Turn ON to detect subtitles on this site."
   },
+  "detectionUnsupportedPage": {
+    "message": "Subtitle detection is not available on this page."
+  },
   "siteInactive": {
     "message": "Turn ON here to add this site."
   },
@@ -325,6 +328,9 @@
   },
   "panelDragHandle": {
     "message": "Move subtitle panel (drag or use arrow keys)"
+  },
+  "closePanelAndStop": {
+    "message": "Close and stop processing"
   },
   "closePanel": {
     "message": "Close subtitle panel"

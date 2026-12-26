@@ -56,7 +56,6 @@ export interface FloatingPanelLabels {
   readonly resume: string;
   readonly openPopup: string;
   readonly downloadSpeechModel: string;
-  /** How far a late caption is behind, with `{s}` for the seconds. */
 }
 
 export interface FloatingPanelPayload {

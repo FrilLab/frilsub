@@ -22,6 +22,7 @@ import {
   isActiveJobRunning,
   isTranslationIncomplete,
   panelHostFrameId,
+  shouldStopJobOnOverlayClose,
   type TabPanelState,
 } from "./panel-state";
 import {
@@ -63,7 +64,9 @@ export function describeFailure(
   }
 }
 
-export function buildFloatingPanelLabels(): FloatingPanelLabels {
+export function buildFloatingPanelLabels(
+  closeStopsJob = false,
+): FloatingPanelLabels {
   return {
     dragHandle: i18n("panelDragHandle", "Move subtitle panel"),
     resizeHandle: i18n("panelResizeHandle", "Resize subtitle panel"),
@@ -76,7 +79,10 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     ),
     translating: i18n("translatingSubtitles", "Translating…"),
     cancelJob: i18n("cancelAi", "Cancel"),
-    close: i18n("closePanel", "Close subtitle panel"),
+    // Closing also stops viewing-only work, so the button says when it will.
+    close: closeStopsJob
+      ? i18n("closePanelAndStop", "Close and stop processing")
+      : i18n("closePanel", "Close subtitle panel"),
     sourceLanguage: i18n("sourceLanguage", "Source"),
     targetLanguage: i18n("targetLanguage", "Target"),
     autoLanguage: i18n("languageAuto", "Auto"),
@@ -315,7 +321,7 @@ export function buildFloatingPanelPayload(
           ? { noticeMessage: i18n(broadcastNotice, "") }
           : {}),
     position,
-    labels: buildFloatingPanelLabels(),
+    labels: buildFloatingPanelLabels(shouldStopJobOnOverlayClose(state)),
   };
 }
 

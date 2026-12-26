@@ -5,10 +5,11 @@ import {
   type CueValidationSummary,
   isCueModified,
 } from "../lib/subtitles/cue-editor";
+import { uiMessage } from "../lib/ui-locale";
 import { Button } from "./ui/button";
 
 const message = (key: string, substitution?: string) =>
-  chrome.i18n.getMessage(key, substitution);
+  uiMessage(key, substitution);
 
 function issueMessage(issue: CueValidationIssue): string {
   return message(`cueIssue_${issue.code}`);

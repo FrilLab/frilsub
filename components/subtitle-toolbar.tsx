@@ -1,5 +1,6 @@
 import { Clock, Copy, Download, Languages, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { uiMessage } from "../lib/ui-locale";
 import type { SubtitleViewMode } from "../lib/video/panel-state";
 import {
   filterMeaningfulVideoPlayers,
@@ -11,7 +12,7 @@ import { Button } from "./ui/button";
 import { useDismiss } from "./use-dismiss";
 
 const message = (key: string, substitution?: string) =>
-  chrome.i18n.getMessage(key, substitution);
+  uiMessage(key, substitution);
 
 export function SubtitleToolbar({
   view,

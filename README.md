@@ -40,6 +40,7 @@ FrilSub is an open-source Chrome extension for working with subtitles from web v
 - **Local speech recognition and translation:** Runs multilingual Whisper Base Q8 locally on-device (WebGPU or WASM) and translates locally using Chrome's built-in Translator API when supported.
 - **Fullscreen subtitle overlay:** Draggable, resizable subtitle panel synchronized to video playback, moving into fullscreen elements and frames with a native `<track>` fallback when the `<video>` element itself enters fullscreen.
 - **Unified language preferences:** Compact single-row `[Source] → [Target]` selector with automatic translation when models are ready, plus default target and source preferences in Settings.
+- **Interface language:** Choose System (Chrome interface language), English, Japanese, or Korean in Settings independently of subtitle translation languages.
 - **Subtitle export:** Instantly save available original or translated subtitles as TXT, SRT, or VTT (timed formats require valid timestamps). Incomplete coverage is marked; saving does not start or resume processing.
 - **Local speech model management:** Inspect installed model status and size, pre-download Chrome translation pairs, or delete the cached speech model in Settings.
 - **Offline session memo:** Edit, copy, and translate pasted text in the popup even when site detection is OFF.

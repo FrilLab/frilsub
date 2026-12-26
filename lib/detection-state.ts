@@ -49,3 +49,13 @@ export function canCapture(
 ): boolean {
   return settings.enabled && !!origin && settings.sites.includes(origin);
 }
+
+/** Message key that says why detection is off, or null when nothing needs saying. */
+export function detectionHintKey(
+  state: { readonly enabled: boolean; readonly origin: string | null } | null,
+  active: boolean,
+): "detectionUnsupportedPage" | "siteInactive" | "detectionPaused" | null {
+  if (!state || active) return null;
+  if (!state.origin) return "detectionUnsupportedPage";
+  return state.enabled ? "siteInactive" : "detectionPaused";
+}

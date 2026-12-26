@@ -89,6 +89,9 @@
   "detectionPaused": {
     "message": "オンにすると、このサイトの字幕を検出します。"
   },
+  "detectionUnsupportedPage": {
+    "message": "このページでは字幕検出を利用できません。"
+  },
   "siteInactive": {
     "message": "オンにすると、このサイトも検出します。"
   },
@@ -326,6 +329,9 @@
   "panelDragHandle": {
     "message": "字幕パネルを移動（ドラッグまたは矢印キー）"
   },
+  "closePanelAndStop": {
+    "message": "閉じて処理を停止"
+  },
   "closePanel": {
     "message": "字幕パネルを閉じる"
   },
@@ -349,9 +355,6 @@
   },
   "panelConsentNeeded": {
     "message": "ローカルモデルのダウンロードが必要です。ツールバーから FrilSub を開いて許可してください。"
-  },
-  "panelSecondsBehind": {
-    "message": "{s}秒遅れ"
   },
   "runnerActiveSubtitle": {
     "message": "ローカルで字幕を処理しています。動画タブに戻っても処理は継続されます。"
@@ -520,6 +523,15 @@
   },
   "settingsBack": {
     "message": "戻る"
+  },
+  "settingsGroupAppearance": {
+    "message": "表示設定"
+  },
+  "settingsUiLanguage": {
+    "message": "アプリの表示言語"
+  },
+  "settingsUiLanguageSystem": {
+    "message": "システム"
   },
   "settingsGroupLanguage": {
     "message": "言語"

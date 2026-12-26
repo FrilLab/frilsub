@@ -2,6 +2,7 @@ import {
   formatTranslationLanguageLabel,
   TRANSLATION_CATALOG_LANGUAGES,
 } from "../ai/languages";
+import { uiMessage } from "../ui-locale";
 import {
   type FailureStage,
   failureStageFor,
@@ -21,6 +22,7 @@ import {
   isActiveJobRunning,
   isTranslationIncomplete,
   panelHostFrameId,
+  shouldStopJobOnOverlayClose,
   type TabPanelState,
 } from "./panel-state";
 import {
@@ -30,7 +32,7 @@ import {
 
 function i18n(key: string, fallback: string, sub?: string): string {
   try {
-    const val = chrome?.i18n?.getMessage?.(key, sub);
+    const val = uiMessage(key, sub);
     return val || fallback;
   } catch {
     return fallback;
@@ -54,16 +56,17 @@ export function describeFailure(
 ): string {
   if (!stage) return text;
   try {
-    const stageLabel = chrome?.i18n?.getMessage?.(STAGE_LABEL_KEYS[stage]);
-    const full =
-      stageLabel && chrome.i18n.getMessage("failedAtStage", [stageLabel, text]);
+    const stageLabel = uiMessage(STAGE_LABEL_KEYS[stage]);
+    const full = stageLabel && uiMessage("failedAtStage", [stageLabel, text]);
     return full || text;
   } catch {
     return text;
   }
 }
 
-export function buildFloatingPanelLabels(): FloatingPanelLabels {
+export function buildFloatingPanelLabels(
+  closeStopsJob = false,
+): FloatingPanelLabels {
   return {
     dragHandle: i18n("panelDragHandle", "Move subtitle panel"),
     resizeHandle: i18n("panelResizeHandle", "Resize subtitle panel"),
@@ -76,7 +79,10 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     ),
     translating: i18n("translatingSubtitles", "Translating…"),
     cancelJob: i18n("cancelAi", "Cancel"),
-    close: i18n("closePanel", "Close subtitle panel"),
+    // Closing also stops viewing-only work, so the button says when it will.
+    close: closeStopsJob
+      ? i18n("closePanelAndStop", "Close and stop processing")
+      : i18n("closePanel", "Close subtitle panel"),
     sourceLanguage: i18n("sourceLanguage", "Source"),
     targetLanguage: i18n("targetLanguage", "Target"),
     autoLanguage: i18n("languageAuto", "Auto"),
@@ -114,7 +120,6 @@ export function buildFloatingPanelLabels(): FloatingPanelLabels {
     resume: i18n("resumeRemaining", "Generate the rest"),
     openPopup: i18n("panelOpenPopup", "Open FrilSub"),
     downloadSpeechModel: i18n("downloadAndGenerate", "Download & generate"),
-    secondsBehind: i18n("panelSecondsBehind", "{s} s behind"),
   };
 }
 
@@ -316,7 +321,7 @@ export function buildFloatingPanelPayload(
           ? { noticeMessage: i18n(broadcastNotice, "") }
           : {}),
     position,
-    labels: buildFloatingPanelLabels(),
+    labels: buildFloatingPanelLabels(shouldStopJobOnOverlayClose(state)),
   };
 }
 

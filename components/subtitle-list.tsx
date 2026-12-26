@@ -1,4 +1,5 @@
 import { Check, Download } from "lucide-react";
+import { uiMessage } from "../lib/ui-locale";
 import type { SubtitleCandidateStatus, SubtitleEntry } from "../types/subtitle";
 import { Button } from "./ui/button";
 import { Spinner } from "./ui/spinner";
@@ -47,7 +48,7 @@ export function SubtitleList({
             <span className="subtitle-name">{item.name}</span>
             {item.status && item.status !== "valid" && (
               <span className="subtitle-status">
-                {chrome.i18n.getMessage(STATUS_LABEL_KEYS[item.status])}
+                {uiMessage(STATUS_LABEL_KEYS[item.status])}
               </span>
             )}
           </button>
@@ -55,7 +56,8 @@ export function SubtitleList({
             variant="ghost"
             size="sm"
             className="download-button"
-            aria-label={`${item.name} ${item.format.toUpperCase()} ${chrome.i18n.getMessage("download")}`}
+            aria-label={`${item.name} ${item.format.toUpperCase()} ${uiMessage("download")}`}
+            title={`${item.name} ${item.format.toUpperCase()} ${uiMessage("download")}`}
             disabled={busyId !== null}
             onClick={(event) => {
               event.stopPropagation();
@@ -75,7 +77,8 @@ export function SubtitleList({
             variant="ghost"
             size="sm"
             className="download-button"
-            aria-label={`${item.name} TXT ${chrome.i18n.getMessage("download")}`}
+            aria-label={`${item.name} TXT ${uiMessage("download")}`}
+            title={`${item.name} TXT ${uiMessage("download")}`}
             disabled={busyId !== null || item.format === "scc"}
             onClick={() => onDownload(item, "text")}
           >

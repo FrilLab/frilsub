@@ -1,3 +1,4 @@
+import { getUiLanguage } from "../ui-locale";
 /**
  * Multilingual speech language catalog derived from the pinned
  * `onnx-community/whisper-base` model (`WHISPER_LANGUAGES` / `lang_to_id`).
@@ -252,12 +253,7 @@ export function formatWhisperLanguageLabel(
   const normalized = normalizeWhisperLanguage(code);
   const displayCode = normalized === "jw" ? "jv" : (normalized ?? code.trim());
   if (!displayCode) return code;
-  const locale =
-    uiLocale ||
-    (typeof chrome !== "undefined" &&
-    typeof chrome.i18n?.getUILanguage === "function"
-      ? chrome.i18n.getUILanguage()
-      : "en");
+  const locale = uiLocale || getUiLanguage();
   try {
     if (
       typeof Intl !== "undefined" &&

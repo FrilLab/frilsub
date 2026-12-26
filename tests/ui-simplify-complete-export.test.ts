@@ -619,6 +619,20 @@ describe("tab-scoped export intent binding and lifecycle isolation", () => {
       },
     };
     expect(shouldStopJobOnOverlayClose(exportingState)).toBe(false);
+
+    // The close button says that it stops work exactly when it does.
+    stubLocaleChrome("en");
+    const catalog = loadLocaleCatalog("en");
+    const closeLabel = (state: TabPanelState) =>
+      buildFloatingPanelPayload(state, DEFAULT_FLOATING_PANEL_POSITION).labels
+        .close;
+    const stops = catalog.closePanelAndStop?.message;
+    const closes = catalog.closePanel?.message;
+    expect(stops).toBeTruthy();
+    expect(closeLabel(viewingGen)).toBe(stops);
+    expect(closeLabel(listeningState)).toBe(stops);
+    expect(closeLabel(exportingState)).toBe(closes);
+    expect(closeLabel(base)).toBe(closes);
   });
 });
 
@@ -991,7 +1005,7 @@ describe("5-minute and 60-minute direct media complete export coverage benchmark
 
 describe("UI simplification, Settings layout, and single language control across EN/KO/JA", () => {
   for (const locale of ["en", "ko", "ja"] as const) {
-    it(`renders refined Settings with left title, right Back, 3 groups, and compact icon actions (${locale})`, () => {
+    it(`renders refined Settings with left title, right Back, 4 groups, and compact icon actions (${locale})`, () => {
       stubLocaleChrome(locale);
       const catalog = loadLocaleCatalog(locale);
       const html = renderToStaticMarkup(
@@ -1022,7 +1036,12 @@ describe("UI simplification, Settings layout, and single language control across
       expect(titleIdx).toBeGreaterThan(-1);
       expect(backIdx).toBeGreaterThan(titleIdx);
 
-      // Exactly 3 groups: Language, Local models, General
+      // Appearance, translation language, local models and general settings.
+      expect(html).toContain(msg("settingsGroupAppearance"));
+      expect(html).toContain(msg("settingsUiLanguage"));
+      expect(html).toContain("English");
+      expect(html).toContain("日本語");
+      expect(html).toContain("한국어");
       expect(html).toContain(msg("settingsGroupLanguage"));
       expect(html).toContain(msg("settingsGroupModels"));
       expect(html).toContain(msg("settingsGroupGeneral"));

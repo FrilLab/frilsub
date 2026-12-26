@@ -89,6 +89,9 @@
   "detectionPaused": {
     "message": "ON으로 전환하면 이 사이트의 자막을 감지합니다."
   },
+  "detectionUnsupportedPage": {
+    "message": "이 페이지에서는 자막 감지를 사용할 수 없습니다."
+  },
   "siteInactive": {
     "message": "ON으로 전환하면 이 사이트도 감지합니다."
   },
@@ -326,6 +329,9 @@
   "panelDragHandle": {
     "message": "자막 패널 이동 (드래그 또는 방향키)"
   },
+  "closePanelAndStop": {
+    "message": "닫고 작업 중지"
+  },
   "closePanel": {
     "message": "자막 패널 닫기"
   },
@@ -349,9 +355,6 @@
   },
   "panelConsentNeeded": {
     "message": "로컬 모델을 내려받아야 합니다. 도구 모음에서 FrilSub를 열어 허용하세요."
-  },
-  "panelSecondsBehind": {
-    "message": "{s}초 늦음"
   },
   "runnerActiveSubtitle": {
     "message": "로컬에서 자막을 처리하고 있습니다. 동영상 탭으로 돌아가셔도 계속 진행됩니다."
@@ -520,6 +523,15 @@
   },
   "settingsBack": {
     "message": "뒤로"
+  },
+  "settingsGroupAppearance": {
+    "message": "화면 설정"
+  },
+  "settingsUiLanguage": {
+    "message": "앱 표시 언어"
+  },
+  "settingsUiLanguageSystem": {
+    "message": "시스템"
   },
   "settingsGroupLanguage": {
     "message": "언어"

@@ -126,7 +126,7 @@
     "message": "Cancel"
   },
   "languageUndetermined": {
-    "message": "Language could not be determined"
+    "message": "Could not detect the language. Choose the source language."
   },
   "languageUnavailable": {
     "message": "Language detection is unavailable"
@@ -255,7 +255,7 @@
     "message": "This video has audio in several languages. Select the spoken language as the source language, then try again."
   },
   "translationRouteUnavailable": {
-    "message": "No local translation route available for this pair."
+    "message": "Chrome cannot translate this language pair on this device. Choose another language."
   },
   "translationRouteSameLanguage": {
     "message": "Source and target languages are the same."
@@ -534,13 +534,28 @@
     "message": "System"
   },
   "settingsGroupLanguage": {
-    "message": "Language"
+    "message": "Subtitle languages"
   },
   "settingsGroupModels": {
     "message": "Local models"
   },
   "settingsGroupGeneral": {
     "message": "General"
+  },
+  "settingsMemoShortcut": {
+    "message": "Text translation shortcut"
+  },
+  "shortcutOff": {
+    "message": "Off"
+  },
+  "shortcutTranslate": {
+    "message": "Translate, or back to the original"
+  },
+  "shortcutOriginal": {
+    "message": "Back to the original"
+  },
+  "newLine": {
+    "message": "New line"
   },
   "settingsDefaultTarget": {
     "message": "Default target language"
@@ -564,10 +579,7 @@
     "message": "In use"
   },
   "settingsTranslation": {
-    "message": "Chrome translation"
-  },
-  "settingsTranslationSupported": {
-    "message": "Available"
+    "message": "Translation models"
   },
   "settingsTranslationUnsupported": {
     "message": "Unavailable"
@@ -581,8 +593,17 @@
   "settingsPairUnavailable": {
     "message": "Unavailable"
   },
+  "settingsPairDownloading": {
+    "message": "Downloading"
+  },
+  "settingsPairSame": {
+    "message": "Same language"
+  },
+  "settingsPairViaEnglish": {
+    "message": "Translated through English"
+  },
   "settingsTranslationManaged": {
-    "message": "Chrome manages built-in translation models on your device."
+    "message": "Chrome manages these models on your device and decides which pairs it supports. Looking up a pair downloads nothing; only the download button does."
   },
   "settingsAutoReloadRecovery": {
     "message": "Automatic reload recovery"

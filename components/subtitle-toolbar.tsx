@@ -2,12 +2,8 @@ import { Clock, Copy, Download, Languages, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { uiMessage } from "../lib/ui-locale";
 import type { SubtitleViewMode } from "../lib/video/panel-state";
-import {
-  filterMeaningfulVideoPlayers,
-  type VideoPlayer,
-} from "../lib/video/players";
 import type { SubtitleExportFormat } from "../types/subtitle";
-import { LanguageFields } from "./language-fields";
+import { LanguageControl } from "./language-control";
 import { Button } from "./ui/button";
 import { useDismiss } from "./use-dismiss";
 
@@ -18,13 +14,13 @@ export function SubtitleToolbar({
   view,
   onChangeView,
   canSwitchView = true,
+  viewHint,
   translating,
   sourceLanguage,
   detectedSourceLanguage,
   targetLanguage,
   onChangeSourceLanguage,
   onChangeTargetLanguage,
-  showLanguageControl = true,
   canCopy,
   onCopy,
   canExport,
@@ -36,22 +32,19 @@ export function SubtitleToolbar({
   onToggleEditorMode,
   isEdited,
   onRevertEdits,
-  players,
-  selectedPlayerId,
-  onSelectPlayer,
 }: {
   view: SubtitleViewMode;
   onChangeView: (view: SubtitleViewMode) => void;
   hasTranslation: boolean;
   canSwitchView?: boolean;
+  /** Tooltip of the translation icon, where it has a shortcut. */
+  viewHint?: string;
   sourceLanguage: string;
   detectedSourceLanguage: string;
   targetLanguage: string;
   onChangeSourceLanguage: (lang: string) => void;
   onChangeTargetLanguage: (lang: string) => void;
   translating: boolean;
-  /** False when the popup header owns the language trigger. */
-  showLanguageControl?: boolean;
   canCopy: boolean;
   onCopy: () => void;
   canExport: boolean;
@@ -65,22 +58,12 @@ export function SubtitleToolbar({
   onToggleEditorMode: () => void;
   isEdited: boolean;
   onRevertEdits: () => void;
-  players: readonly VideoPlayer[];
-  selectedPlayerId: string | null;
-  onSelectPlayer: (playerId: string) => void;
 }) {
-  const [openMenu, setOpenMenu] = useState<"language" | "export" | null>(null);
+  const [openMenu, setOpenMenu] = useState<"export" | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
 
   const closeMenu = useCallback(() => setOpenMenu(null), []);
   useDismiss(toolbarRef, openMenu !== null, closeMenu);
-
-  // Close obsolete popovers during UI transitions.
-  useEffect(() => {
-    if (!showLanguageControl && openMenu === "language") {
-      setOpenMenu(null);
-    }
-  }, [openMenu, showLanguageControl]);
 
   useEffect(() => {
     if (!canExport && openMenu === "export") {
@@ -88,11 +71,17 @@ export function SubtitleToolbar({
     }
   }, [canExport, openMenu]);
 
-  const meaningfulPlayers = filterMeaningfulVideoPlayers(players);
   const formats: readonly SubtitleExportFormat[] = ["txt", "srt", "vtt"];
   return (
     <div className="subtitle-toolbar-wrap" ref={toolbarRef}>
       <div className="subtitle-toolbar">
+        <LanguageControl
+          sourceLanguage={sourceLanguage}
+          detectedSourceLanguage={detectedSourceLanguage}
+          targetLanguage={targetLanguage}
+          onChangeSourceLanguage={onChangeSourceLanguage}
+          onChangeTargetLanguage={onChangeTargetLanguage}
+        />
         <Button
           variant="ghost"
           size="icon"
@@ -101,9 +90,10 @@ export function SubtitleToolbar({
           aria-pressed={view === "translated"}
           aria-busy={view === "translated" && translating}
           disabled={!canSwitchView}
-          title={message(
-            view === "translated" ? "viewOriginal" : "viewTranslated",
-          )}
+          title={
+            viewHint ??
+            message(view === "translated" ? "viewOriginal" : "viewTranslated")
+          }
           onClick={() =>
             onChangeView(view === "translated" ? "original" : "translated")
           }
@@ -139,23 +129,6 @@ export function SubtitleToolbar({
             </Button>
           )}
 
-          {showLanguageControl && (
-            <Button
-              variant="ghost"
-              size="icon"
-              className={`toolbar-icon-btn ${openMenu === "language" ? "active" : ""}`}
-              aria-label={message("languageSettings")}
-              aria-expanded={openMenu === "language"}
-              aria-haspopup="dialog"
-              title={message("languageSettings")}
-              onClick={() =>
-                setOpenMenu((prev) => (prev === "language" ? null : "language"))
-              }
-            >
-              <Languages size={14} aria-hidden="true" />
-            </Button>
-          )}
-
           <Button
             variant="ghost"
             size="icon"
@@ -185,41 +158,6 @@ export function SubtitleToolbar({
           </Button>
         </div>
       </div>
-
-      {openMenu === "language" && showLanguageControl && (
-        <div
-          className="toolbar-popover"
-          role="dialog"
-          aria-label={message("languageSettings")}
-        >
-          <LanguageFields
-            sourceLanguage={sourceLanguage}
-            detectedSourceLanguage={detectedSourceLanguage}
-            targetLanguage={targetLanguage}
-            onChangeSourceLanguage={onChangeSourceLanguage}
-            onChangeTargetLanguage={onChangeTargetLanguage}
-            onCommit={closeMenu}
-          />
-          {meaningfulPlayers.length > 1 && (
-            <label className="popover-field">
-              <span>{message("videoPlayer")}</span>
-              <select
-                value={selectedPlayerId ?? ""}
-                onChange={(event) => {
-                  onSelectPlayer(event.target.value);
-                  closeMenu();
-                }}
-              >
-                {meaningfulPlayers.map((player, index) => (
-                  <option key={player.id} value={player.id}>
-                    {`${index + 1}. ${player.width}×${player.height}${player.duration !== null ? ` (${Math.round(player.duration)}s)` : ""}`}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-        </div>
-      )}
 
       {openMenu === "export" && (
         <div

@@ -501,6 +501,24 @@ A choice made in the frame's panel in the few milliseconds between the end of fu
 
 Not tested: real sites, Chrome's own update of an installed copy (a reload was used instead), other systems and Chrome versions before 159.
 
+### Language control, translation models and text editor, 2026-12-27
+
+Google Chrome 159.0.8154.113 on macOS (arm64), build of the branch `feat/v2-multilingual-language-control`, clean profiles, synthetic pages and texts. The popup was opened as an extension page at 360 px and driven with synthetic key and mouse events. For the video checks, a copy of the build had the optional permissions granted in its manifest, because Chrome's permission prompt cannot be clicked by a script; the shipped manifest is unchanged.
+
+| Checked | Result | Evidence |
+| --- | --- | --- |
+| Looking up nine pairs in Settings | PASS | en→ko, ko→en, ja→ko, es→ko, de→en, fr→ja and ar→en downloadable, ur→en unavailable, ko→ko the same language; nothing downloaded by looking |
+| Download by its button, and cancel | PASS | The seven pairs became ready; a cancelled pair was downloadable again |
+| Translation in the text editor with detection OFF | PASS | All seven pairs gave text in the target language; quality was not measured |
+| Shift + Enter, Enter, Escape, typing, pasting and deleting on the translation, late results, reuse of a translation | PASS | Original and caret kept; one translator session for unchanged text |
+| Hangul composition, simulated through the debugger | PASS | No translation while composing, no added line break; a real input method was not used |
+| Pair without a model, unavailable pair, same language | PASS | Original stays readable, with the reason or the download question |
+| VTT and SRT detection, de→en subtitles, popup and floating panel in step | PASS | Languages changed in either appear in the other; seeking, fullscreen and closing work |
+| Video selector | PASS | None for one video or one playing of two; shown for two paused videos |
+| English, Korean and Japanese popup and Settings | PASS | One toolbar row at 360 px; changing the display language kept the languages of the subtitles |
+
+Chrome reported every listed pair as directly available, so the route through English was tested only with mocks. Chrome does not offer Urdu, Malayalam, Gujarati or Punjabi here. Not tested: the toolbar's own popup window, the permission prompt, real sites, other systems and Chrome versions before 159.
+
 ## Maintainer decisions
 
 Approved on 2026-12-18:

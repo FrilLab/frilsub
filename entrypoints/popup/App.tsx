@@ -3,7 +3,6 @@ import {
   CircleAlert,
   CircleHelp,
   Download,
-  Globe,
   RotateCw,
   Settings,
   X,
@@ -12,17 +11,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
 import { CueEditor } from "../../components/cue-editor";
 import { JobProgress } from "../../components/job-progress";
-import { LanguageFields } from "../../components/language-fields";
+import { MemoEditor } from "../../components/memo-editor";
 import { SettingsView } from "../../components/settings-view";
 import { StartAction } from "../../components/start-action";
 import { SubtitleList } from "../../components/subtitle-list";
 import { SubtitlePreview } from "../../components/subtitle-preview";
 import { SubtitleToolbar } from "../../components/subtitle-toolbar";
+import type { PreparePairOptions } from "../../components/translation-models";
 import { Button } from "../../components/ui/button";
 import { Separator } from "../../components/ui/separator";
 import { Spinner } from "../../components/ui/spinner";
 import { Switch } from "../../components/ui/switch";
-import { useDismiss } from "../../components/use-dismiss";
 import { CAPTURE_ACCESS } from "../../lib/activation";
 import { checkLanguageDetectorCapability } from "../../lib/ai/capability";
 import {
@@ -30,10 +29,13 @@ import {
   DEFAULT_TARGET_LANGUAGE,
   getTranslationPreferences,
   normalizeTranslationLanguageTag,
+  rememberTranslationPair,
   resolveDefaultTargetLanguage,
   saveSourceTargetPreference,
   saveUserPreferences,
   type TranslationLanguagePreferences,
+  type TranslationPair,
+  type UserPreferencesPatch,
 } from "../../lib/ai/languages";
 import { detectSubtitleLanguage } from "../../lib/ai/subtitle-language";
 import { translateSubtitleTrack } from "../../lib/ai/translation-job";
@@ -55,6 +57,11 @@ import {
   type SubtitleDraft,
   saveSessionMemo,
 } from "../../lib/editor";
+import {
+  createMemoTranslations,
+  DEFAULT_MEMO_SHORTCUT,
+  memoToggleHint,
+} from "../../lib/memo-editor";
 import { supportsOffscreen } from "../../lib/runner/launcher";
 import {
   type GeneratedTranscriptRecord,
@@ -121,6 +128,7 @@ import {
 import {
   computeProgressPercent,
   createEmptyTabPanelState,
+  displayedSubtitleView,
   getFloatingPanelPosition,
   hydrateTabPanelState,
   isActiveJobRunning,
@@ -132,9 +140,11 @@ import {
 import {
   filterMeaningfulVideoPlayers,
   findPageMedia,
+  offersPlayerChoice,
   seekVideoPlayer,
   selectPreferredVideoPlayer,
   type VideoPlayer,
+  videoPlayerDetail,
 } from "../../lib/video/players";
 import { evaluateReloadRecoveryEligibility } from "../../lib/video/reload-recovery";
 import type { AudioResourceSummary } from "../../types/audio";
@@ -333,13 +343,6 @@ export default function App() {
   const [permissionPending, setPermissionPending] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [startHelpOpen, setStartHelpOpen] = useState(false);
-  const [headerLanguagesOpen, setHeaderLanguagesOpen] = useState(false);
-  const headerLanguagesRef = useRef<HTMLDivElement | null>(null);
-  const closeHeaderLanguages = useCallback(
-    () => setHeaderLanguagesOpen(false),
-    [],
-  );
-  useDismiss(headerLanguagesRef, headerLanguagesOpen, closeHeaderLanguages);
   const [reloadPending, setReloadPending] = useState(false);
   const [preferredTarget, setPreferredTarget] = useState<string>(
     DEFAULT_TARGET_LANGUAGE,
@@ -351,6 +354,8 @@ export default function App() {
     autoDetectSource: true,
     defaultSourceLanguage: "",
     autoReloadRecovery: false,
+    recentPairs: [],
+    memoShortcut: DEFAULT_MEMO_SHORTCUT,
   });
   // Explicit user selection only for ambiguous media — never auto-selected.
   const [selectedMediaId, setSelectedMediaId] = useState<string>("");
@@ -390,8 +395,13 @@ export default function App() {
   const [memoPendingRouteKind, setMemoPendingRouteKind] = useState<
     "direct" | "pivot-en" | null
   >(null);
+  /** Why the text could not be translated; the original stays on screen. */
+  const [memoErrorKey, setMemoErrorKey] = useState<string | null>(null);
   const memoAbortRef = useRef<AbortController | null>(null);
   const memoRevisionRef = useRef(0);
+  const [memoTranslations] = useState(createMemoTranslations);
+  /** The text and pair being translated, so that it is not started twice. */
+  const memoRunningRef = useRef("");
 
   const selectionRequestId = useRef(0);
   const accessRevision = useRef(0);
@@ -422,7 +432,9 @@ export default function App() {
     panelState?.selectedSourceKind === "generated"
       ? panelState.selectedSourceId
       : null;
-  const view: SubtitleViewMode = panelState?.view ?? "original";
+  const view: SubtitleViewMode = panelState
+    ? displayedSubtitleView(panelState)
+    : "original";
   const sourceLanguage = panelState?.sourceLanguage ?? "";
   const detectedSourceLanguage = panelState?.detectedSourceLanguage ?? "";
   const targetLanguage = panelState?.targetLanguage || preferredTarget;
@@ -456,6 +468,15 @@ export default function App() {
     panelState?.translationStatus.state === "error"
       ? panelState.translationStatus.errorKey
       : undefined;
+
+  // One language choice for the tab, also after the popup was closed or the
+  // floating panel changed it.
+  const tabSourceLanguage = panelState?.sourceLanguage;
+  useEffect(() => {
+    if (tabSourceLanguage !== undefined) {
+      setMemoSourceLanguage(tabSourceLanguage);
+    }
+  }, [tabSourceLanguage]);
 
   const selectedPlayer = useMemo(
     () =>
@@ -623,6 +644,9 @@ export default function App() {
         if (!mounted) return;
         setUserPrefs(prefs);
         setPreferredTarget(prefs.fixedTarget || prefs.globalTarget);
+        if (!prefs.autoDetectSource) {
+          setMemoSourceLanguage((prev) => prev || prefs.defaultSourceLanguage);
+        }
       })
       .catch(() => undefined);
     void getSessionMemo()
@@ -1092,6 +1116,7 @@ export default function App() {
   const prepareTranslationPair = async (
     source: string,
     target = targetLanguage,
+    options: Partial<PreparePairOptions> = {},
   ): Promise<boolean | "again"> => {
     const preparation = preparationRef.current;
     if (preparation.running === 0) preparation.progress = 0;
@@ -1106,8 +1131,11 @@ export default function App() {
       if (!plan.requiresDownload) return true;
       const prepared = await prepareRouteTranslator(plan, {
         allowDownload: true,
+        ...(options.signal ? { signal: options.signal } : {}),
         onStateChange: ({ progress }) => {
-          if (progress !== undefined) preparation.progress = progress;
+          if (progress === undefined) return;
+          preparation.progress = progress;
+          options.onProgress?.(progress);
         },
       });
       if (prepared.ok) {
@@ -1121,6 +1149,19 @@ export default function App() {
     } finally {
       preparation.running -= 1;
       setPreparations((count) => count - 1);
+    }
+  };
+
+  /** The download button of a pair in Settings. */
+  const handlePreparePair = async (
+    { source, target }: TranslationPair,
+    options: PreparePairOptions,
+  ) => {
+    // First, while the click still allows a download.
+    const preparing = prepareTranslationPair(source, target, options);
+    void rememberTranslationPair(source, target).then(setUserPrefs);
+    if (!(await preparing) && !options.signal.aborted) {
+      toast.error(message("translationFailed"));
     }
   };
 
@@ -1283,12 +1324,7 @@ export default function App() {
     };
   };
 
-  const handleUpdatePreferences = async (patch: {
-    readonly fixedTarget?: string | null;
-    readonly autoDetectSource?: boolean;
-    readonly defaultSourceLanguage?: string;
-    readonly autoReloadRecovery?: boolean;
-  }) => {
+  const handleUpdatePreferences = async (patch: UserPreferencesPatch) => {
     const next = await saveUserPreferences(patch);
     setUserPrefs(next);
     const nextTarget = next.fixedTarget || next.globalTarget;
@@ -2180,10 +2216,12 @@ export default function App() {
     memoRevisionRef.current += 1;
     memoAbortRef.current?.abort();
     memoAbortRef.current = null;
+    memoRunningRef.current = "";
     setMemoTranslating(false);
     setMemoTranslatedText("");
     setMemoNeedsConsent(false);
     setMemoPendingRouteKind(null);
+    setMemoErrorKey(null);
   };
 
   const changeMemo = (text: string) => {
@@ -2202,11 +2240,9 @@ export default function App() {
     const resolvedSrc = nextSource || memoDetectedLanguage;
     let nextTarget = targetLanguage;
     if (resolvedSrc) {
-      const prefs = await getTranslationPreferences().catch(() => ({
-        bySource: {},
-        globalTarget: preferredTarget,
-      }));
+      const prefs = await getTranslationPreferences().catch(() => userPrefs);
       nextTarget = resolveDefaultTargetLanguage({
+        fixedTargetLanguage: prefs.fixedTarget,
         resolvedSourceLanguage: resolvedSrc,
         preferencesBySource: prefs.bySource,
         globalPreferredTarget: prefs.globalTarget,
@@ -2245,17 +2281,42 @@ export default function App() {
   ) => {
     const snapshotText = memo;
     if (!snapshotText.trim()) return;
+    const chosenSource = sourceOverride ?? memoSourceLanguage;
+    const effectiveTarget = targetOverride ?? targetLanguage;
+    const key = memoTranslations.keyOf(
+      snapshotText,
+      chosenSource,
+      effectiveTarget,
+    );
+    const known = memoTranslations.get(key);
+    if (known) {
+      if (!chosenSource) setMemoDetectedLanguage(known.sourceLanguage);
+      setMemoTranslatedText(known.text);
+      return;
+    }
+    if (memoRunningRef.current === key) return;
+    memoRunningRef.current = key;
     memoAbortRef.current?.abort();
     const controller = new AbortController();
     memoAbortRef.current = controller;
     const requestRev = ++memoRevisionRef.current;
     const isStale = () =>
       controller.signal.aborted || requestRev !== memoRevisionRef.current;
+    // Without a translation, the original stays readable and editable.
+    const askForDownload = (kind: "direct" | "pivot-en") => {
+      setMemoNeedsConsent(true);
+      setMemoPendingRouteKind(kind);
+      setMemoView("original");
+    };
+    const giveUp = (errorKey: string) => {
+      setMemoErrorKey(errorKey);
+      setMemoView("original");
+    };
     setMemoTranslating(true);
     setMemoNeedsConsent(false);
     setMemoPendingRouteKind(null);
+    setMemoErrorKey(null);
     try {
-      const chosenSource = sourceOverride ?? memoSourceLanguage;
       let resolvedSource = chosenSource
         ? (normalizeTranslationLanguageTag(chosenSource) ?? "")
         : "";
@@ -2263,15 +2324,14 @@ export default function App() {
         const ldStatus = await checkLanguageDetectorCapability();
         if (isStale()) return;
         if (ldStatus.state === "downloadable" && !allowDownload) {
-          setMemoNeedsConsent(true);
-          setMemoPendingRouteKind("direct");
+          askForDownload("direct");
           return;
         }
         if (
           ldStatus.state === "unsupported" ||
           ldStatus.state === "unavailable"
         ) {
-          toast.error(message("languageUnavailable"));
+          giveUp("languageUnavailable");
           return;
         }
         const detected = await detectSubtitleLanguage(snapshotText, {
@@ -2283,14 +2343,13 @@ export default function App() {
             normalizeTranslationLanguageTag(detected) ?? detected;
           setMemoDetectedLanguage(resolvedSource);
         } else {
-          toast.error(message("languageUndetermined"));
+          giveUp("languageUndetermined");
           return;
         }
       }
 
-      const effectiveTarget = targetOverride ?? targetLanguage;
       if (areSameTranslationLanguage(resolvedSource, effectiveTarget)) {
-        toast.error(message("translationRouteSameLanguage"));
+        giveUp("translationRouteSameLanguage");
         return;
       }
 
@@ -2300,24 +2359,23 @@ export default function App() {
       });
       if (isStale()) return;
       if (plan.kind === "unsupported") {
-        toast.error(message("translationUnsupportedBrowser"));
+        giveUp("translationUnsupportedBrowser");
         return;
       }
       if (plan.kind === "same-language") {
-        toast.error(message("translationRouteSameLanguage"));
+        giveUp("translationRouteSameLanguage");
         return;
       }
       if (plan.kind === "unavailable") {
-        toast.error(message("translationRouteUnavailable"));
+        giveUp("translationRouteUnavailable");
         return;
       }
       if (plan.kind === "failure") {
-        toast.error(message("translationFailed"));
+        giveUp("translationFailed");
         return;
       }
-      if (plan.state === "downloadable" && !allowDownload) {
-        setMemoNeedsConsent(true);
-        setMemoPendingRouteKind(plan.kind);
+      if (plan.requiresDownload && !allowDownload) {
+        askForDownload(plan.kind);
         return;
       }
 
@@ -2337,17 +2395,29 @@ export default function App() {
         },
       );
       if (isStale()) return;
+      memoTranslations.set(key, {
+        text: result.track.plainText,
+        sourceLanguage: resolvedSource,
+      });
       setMemoTranslatedText(result.track.plainText);
     } catch (error) {
       if (!isStale()) {
-        toast.error(localizedError(error));
+        const key = error instanceof Error ? error.message : "";
+        giveUp(message(key) ? key : "translationFailed");
       }
     } finally {
       if (memoAbortRef.current === controller) {
         memoAbortRef.current = null;
+        memoRunningRef.current = "";
         setMemoTranslating(false);
       }
     }
+  };
+
+  const showMemoTranslation = () => {
+    if (!memo.trim()) return;
+    setMemoView("translated");
+    void handleTranslateMemo(false);
   };
 
   const copyMemo = async () => {
@@ -2377,26 +2447,10 @@ export default function App() {
   // for explicit user-initiated download consent).
   const changeSourceLanguage = (lang: string) => {
     void handleChangeLanguages(lang, targetLanguage, false);
-    if (!hasActiveSubtitle) {
-      setMemoSourceLanguage(lang);
-      invalidateMemoTranslation();
-      if (memo.trim()) {
-        setMemoView("translated");
-        void handleTranslateMemo(false, lang, targetLanguage);
-      }
-    }
   };
   const changeTargetLanguage = (lang: string) => {
     void handleChangeLanguages(sourceLanguage, lang, true);
-    if (!hasActiveSubtitle) {
-      invalidateMemoTranslation();
-      if (memo.trim()) {
-        setMemoView("translated");
-        void handleTranslateMemo(false, memoSourceLanguage, lang);
-      }
-    }
   };
-  // Keep one language control in a stable location regardless of job state.
   const showStartAction = Boolean(
     state &&
       active &&
@@ -2404,8 +2458,6 @@ export default function App() {
       !needsSttConsent &&
       (offersStart || offersAudio),
   );
-  const useSubtitleLanguages =
-    hasActiveSubtitle || (showStartAction && !memo.trim());
   const startLabel = message(
     primaryPending
       ? "activityPreparing"
@@ -2549,7 +2601,7 @@ export default function App() {
   return (
     <main className="popup">
       {/* 1. Header */}
-      <div className="header-stack" ref={headerLanguagesRef}>
+      <div className="header-stack">
         <header className="header">
           <a
             href="https://frillab.com"
@@ -2575,20 +2627,6 @@ export default function App() {
                 }}
               />
             )}
-            {!settingsOpen && (
-              <Button
-                variant="ghost"
-                size="icon"
-                className={`panel-toggle-btn ${headerLanguagesOpen ? "active" : ""}`}
-                aria-label={message("languageSettings")}
-                aria-expanded={headerLanguagesOpen}
-                aria-haspopup="dialog"
-                title={message("languageSettings")}
-                onClick={() => setHeaderLanguagesOpen((prev) => !prev)}
-              >
-                <Globe size={16} aria-hidden="true" />
-              </Button>
-            )}
             <Button
               variant="ghost"
               size="icon"
@@ -2597,7 +2635,6 @@ export default function App() {
               aria-pressed={settingsOpen}
               title={message("settingsTitle")}
               onClick={() => {
-                closeHeaderLanguages();
                 setSettingsOpen((prev) => !prev);
               }}
             >
@@ -2662,54 +2699,6 @@ export default function App() {
             )}
           </>
         )}
-        {!settingsOpen && headerLanguagesOpen && (
-          <div
-            className="toolbar-popover"
-            role="dialog"
-            aria-label={message("languageSettings")}
-          >
-            <LanguageFields
-              sourceLanguage={
-                useSubtitleLanguages ? sourceLanguage : memoSourceLanguage
-              }
-              detectedSourceLanguage={
-                useSubtitleLanguages
-                  ? detectedSourceLanguage
-                  : memoDetectedLanguage
-              }
-              targetLanguage={targetLanguage}
-              onChangeSourceLanguage={
-                useSubtitleLanguages
-                  ? changeSourceLanguage
-                  : (lang) => void handleChangeMemoSourceLanguage(lang)
-              }
-              onChangeTargetLanguage={
-                useSubtitleLanguages
-                  ? changeTargetLanguage
-                  : (lang) => void handleChangeMemoTargetLanguage(lang)
-              }
-              onCommit={closeHeaderLanguages}
-            />
-            {players.length > 1 && (
-              <label className="popover-field">
-                <span>{message("videoPlayer")}</span>
-                <select
-                  value={playerId ?? ""}
-                  onChange={(event) => {
-                    void handleSelectPlayer(event.target.value);
-                    closeHeaderLanguages();
-                  }}
-                >
-                  {players.map((player, index) => (
-                    <option key={player.id} value={player.id}>
-                      {`${index + 1}. ${player.width}×${player.height}${player.duration !== null ? ` (${Math.round(player.duration)}s)` : ""}`}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-          </div>
-        )}
       </div>
 
       {settingsOpen ? (
@@ -2723,9 +2712,7 @@ export default function App() {
           storedModelBytes={storedModelBytes}
           isGenerating={isGenerating}
           onUpdatePreferences={(patch) => void handleUpdatePreferences(patch)}
-          onPreparePair={async (source, target) =>
-            (await prepareTranslationPair(source, target)) === true
-          }
+          onPreparePair={handlePreparePair}
           onDeleteModel={() => void handleDeleteModel()}
           onClose={() => setSettingsOpen(false)}
         />
@@ -2771,6 +2758,28 @@ export default function App() {
                 />
               )}
               <section className="contextual-media">
+                {offersPlayerChoice(
+                  players,
+                  playerId,
+                  panelState?.selectedPlayerManual,
+                ) && (
+                  <label className="video-choice">
+                    <span>{message("videoPlayer")}</span>
+                    <select
+                      className="media-select"
+                      value={selectedPlayer?.id ?? ""}
+                      onChange={(event) =>
+                        void handleSelectPlayer(event.target.value)
+                      }
+                    >
+                      {players.map((player, index) => (
+                        <option key={player.id} value={player.id}>
+                          {`${index + 1}${videoPlayerDetail(player)}`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 {generatedRecords.length > 0 && (
                   <ul className="subtitle-list">
                     {generatedRecords.map((record) => {
@@ -2953,7 +2962,15 @@ export default function App() {
               <Separator />
               <SubtitleToolbar
                 view={view}
-                onChangeView={(next) => void handleChangeView(next)}
+                onChangeView={(next) => {
+                  // Asked for again after it failed; there is nothing to show.
+                  if (next === "translated" && translationErrorKey) {
+                    void handleStartTranslation(false, false, true);
+                  } else void handleChangeView(next);
+                }}
+                canSwitchView={
+                  !needsTranslationConsent || view === "translated"
+                }
                 hasTranslation={Boolean(translatedTrack)}
                 sourceLanguage={sourceLanguage}
                 detectedSourceLanguage={detectedSourceLanguage}
@@ -2961,7 +2978,6 @@ export default function App() {
                 onChangeSourceLanguage={changeSourceLanguage}
                 onChangeTargetLanguage={changeTargetLanguage}
                 translating={isTranslating}
-                showLanguageControl={false}
                 canCopy={Boolean(displayText)}
                 onCopy={() => void copy()}
                 canExport={canExport}
@@ -2977,9 +2993,6 @@ export default function App() {
                 }
                 isEdited={isEdited}
                 onRevertEdits={handleRevertAll}
-                players={players}
-                selectedPlayerId={playerId}
-                onSelectPlayer={(id) => void handleSelectPlayer(id)}
               />
 
               {panelState?.generationStatus.noticeKey && !isGenerating && (
@@ -3188,22 +3201,22 @@ export default function App() {
               <SubtitleToolbar
                 view={memoView}
                 onChangeView={(next) => {
-                  setMemoView(next);
-                  if (
-                    next === "translated" &&
-                    memo.trim() &&
-                    !memoTranslatedText &&
-                    !memoTranslating
-                  ) {
-                    void handleTranslateMemo(false);
-                  }
+                  if (next === "translated") showMemoTranslation();
+                  else setMemoView("original");
                 }}
+                viewHint={memoToggleHint(memoView, userPrefs.memoShortcut, {
+                  translate: message("translateSubtitles"),
+                  original: message("viewOriginal"),
+                  newLine: message("newLine"),
+                })}
                 canSwitchView={
                   Boolean(memo.trim()) || memoView === "translated"
                 }
                 hasTranslation={Boolean(memoTranslatedText)}
                 sourceLanguage={memoSourceLanguage}
-                detectedSourceLanguage={memoDetectedLanguage}
+                detectedSourceLanguage={
+                  memo.trim() ? memoDetectedLanguage : detectedSourceLanguage
+                }
                 targetLanguage={targetLanguage}
                 onChangeSourceLanguage={(lang) =>
                   void handleChangeMemoSourceLanguage(lang)
@@ -3212,7 +3225,6 @@ export default function App() {
                   void handleChangeMemoTargetLanguage(lang)
                 }
                 translating={memoTranslating}
-                showLanguageControl={false}
                 canCopy={Boolean(memoDisplayText)}
                 onCopy={() => void copyMemo()}
                 canExport={Boolean(memoDisplayText.trim())}
@@ -3223,10 +3235,14 @@ export default function App() {
                 onToggleEditorMode={() => undefined}
                 isEdited={false}
                 onRevertEdits={() => undefined}
-                players={players}
-                selectedPlayerId={playerId}
-                onSelectPlayer={(id) => void handleSelectPlayer(id)}
               />
+
+              {memoErrorKey && (
+                <p className="failure-note" role="alert">
+                  <CircleAlert size={13} aria-hidden="true" />
+                  <span>{message(memoErrorKey)}</span>
+                </p>
+              )}
 
               {memoTranslating && memoView === "translated" && (
                 <div className="inline-status" role="status">
@@ -3249,7 +3265,10 @@ export default function App() {
                       size="sm"
                       className="h-7 px-2.5 text-xs"
                       disabled={memoTranslating}
-                      onClick={() => void handleTranslateMemo(true)}
+                      onClick={() => {
+                        setMemoView("translated");
+                        void handleTranslateMemo(true);
+                      }}
                     >
                       {message("translationDownloadAndRun")}
                     </Button>
@@ -3267,17 +3286,18 @@ export default function App() {
                 </div>
               )}
 
-              <SubtitlePreview
-                text={memoDisplayText}
-                readOnly={memoView !== "original"}
-                loading={false}
+              <MemoEditor
+                view={memoView}
+                original={memo}
+                translation={memoTranslatedText}
                 maxLength={MAX_MEMO_LENGTH}
+                shortcut={userPrefs.memoShortcut}
                 placeholder={
-                  memoView === "translated" && !memoTranslatedText
-                    ? message("translationEmptyHint")
-                    : message("editorPlaceholder")
+                  memoView === "translated" ? "" : message("editorPlaceholder")
                 }
                 onChange={changeMemo}
+                onTranslate={showMemoTranslation}
+                onShowOriginal={() => setMemoView("original")}
               />
             </>
           )}

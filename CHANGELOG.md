@@ -9,7 +9,10 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Independent app language preference (System, English, Japanese, Korean) across the popup, settings, and floating subtitle panel; localized icon tooltips replace the routine OFF-state instruction. Removed the redundant routine Cancel button and numerical lag label from the floating overlay; close still stops viewing-only work, says so in its label while it would, and consent cancellation remains available. Pages that cannot be detected now say so instead of asking to turn detection ON, and the OFF-state explanation is announced to screen readers.
 
 - Simplified popup and Settings UI: left-aligned Settings header with far-right Back button, 3-group layout (Language, Local models, General) with group-only separators, compact icon actions, and accessible help popovers across EN/KO/JA and light/dark themes.
-- Unified single language control (`[Auto (EN)] → [Target]`) with automatic translation using ready local models, enforcing exactly one language trigger in the popup at any time and removing redundant manual Translate/Globe buttons.
+- One compact `[Source] → [Target]` control in the popup's subtitle toolbar, always visible and with the same codes, names and languages as the floating panel. It replaces the header globe and its language card, and offers every language of the translation catalog.
+- Translation models in Settings: choose any source and target language, see whether Chrome has the model, can download it or does not support the pair, and download or cancel it there. Recently used pairs are listed with their current state. Looking at a pair never downloads anything.
+- Translate the text editor with Shift + Enter and go back the same way or with Escape. Typing or pasting on the translation continues in the original at the last caret position. The shortcut can be viewed, changed or switched off in Settings.
+- Lithuanian as a translation language.
 - Compact captions action in the popup header, preserving concise mandatory listening/privacy and first-use speech-model size disclosures. A single translation-view icon replaces Original/Translation tabs in the popup and floating overlay; automatic source-language labels expand to fit.
 - Immediate TXT, SRT and VTT export of available original or translated cues, with incomplete coverage clearly marked. Completing missing ranges on export is deferred until after v2.0. The existing intent recovery code remains for legacy session state.
 - Documented deferred post-v2.0 mixed-language speech recognition and candidate source-language proposal in `docs/MULTILINGUAL_PROPOSAL.md`.
@@ -24,11 +27,12 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Translate while generating, change the target language mid-job, and cancel and resume without losing finished cues.
 - Bundle third-party licence notices.
 - Choose the shown subtitles, resume unfinished ones and allow the speech model download in the floating panel, without going back to the popup.
-- Get a language pair for offline use ahead of time in Settings, one button per pair.
 - Export what is ready of unfinished subtitles, marked as partial.
 
 ### Fixed
 
+- Keep the original readable, with the reason, when a translation fails or needs a download, and show a finished translation again after switching back from a language that could not be translated.
+- Offer the video selector in the popup only when FrilSub cannot tell which video is meant, as the floating panel does, and name videos by number and length.
 - Keep found and generated subtitles usable after Chrome restarts the background worker, and when only the time or section in the page address changes.
 - Read HLS subtitle playlists as a whole instead of listing their parts, subtitle files behind redirects to sites FrilSub may access, and files in UTF-16 or older Korean, Japanese and Chinese encodings.
 - Find captions that a page keeps in memory or has switched off, and players in closed Shadow DOM. Prefer the main video to a silent looping one.

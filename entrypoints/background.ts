@@ -182,6 +182,7 @@ import {
   type TabPanelState,
   translatedTexts,
   upsertCachedTabTranslation,
+  viewAfterLanguageChange,
   viewDuringTranslation,
   withPanelOwner,
 } from "../lib/video/panel-state";
@@ -1591,8 +1592,7 @@ async function applyLanguageChangeForTab(
     translatedTrack: cached ? cached.translatedTrack : null,
     translationRouteKind: cached ? cached.routeKind : null,
     translationFailedIds: cached ? [...cached.failedIds] : [],
-    // Preserve the user's selected Original/Translation view on language change.
-    view: existing.view,
+    view: viewAfterLanguageChange(existing, Boolean(cached)),
     activeJob:
       existing.activeJob?.kind === "translate" ? null : existing.activeJob,
     cachedTranslations: rememberPartialTranslation(existing),

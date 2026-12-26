@@ -655,5 +655,8 @@
   },
   "undo": {
     "message": "되돌리기"
+  },
+  "languageSwap": {
+    "message": "언어 서로 바꾸기"
   }
 }

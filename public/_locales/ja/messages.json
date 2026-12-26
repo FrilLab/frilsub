@@ -655,5 +655,8 @@
   },
   "undo": {
     "message": "元に戻す"
+  },
+  "languageSwap": {
+    "message": "言語を入れ替え"
   }
 }

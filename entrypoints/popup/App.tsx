@@ -1,8 +1,9 @@
 import {
   Check,
   CircleAlert,
+  CircleHelp,
   Download,
-  Languages,
+  Globe,
   RotateCw,
   Settings,
   X,
@@ -307,6 +308,7 @@ export default function App() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [permissionPending, setPermissionPending] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [startHelpOpen, setStartHelpOpen] = useState(false);
   const [headerLanguagesOpen, setHeaderLanguagesOpen] = useState(false);
   const headerLanguagesRef = useRef<HTMLDivElement | null>(null);
   const closeHeaderLanguages = useCallback(
@@ -2187,6 +2189,7 @@ export default function App() {
       void handleChangeLanguages(nextSource, nextTarget, false);
     }
     if (memo.trim()) {
+      setMemoView("translated");
       void handleTranslateMemo(false, nextSource, nextTarget);
     }
   };
@@ -2202,6 +2205,7 @@ export default function App() {
       void handleChangeLanguages(memoSourceLanguage, nextTarget, true);
     }
     if (memo.trim()) {
+      setMemoView("translated");
       void handleTranslateMemo(false, memoSourceLanguage, nextTarget);
     }
   };
@@ -2348,7 +2352,10 @@ export default function App() {
     if (!hasActiveSubtitle) {
       setMemoSourceLanguage(lang);
       invalidateMemoTranslation();
-      if (memo.trim()) void handleTranslateMemo(false, lang, targetLanguage);
+      if (memo.trim()) {
+        setMemoView("translated");
+        void handleTranslateMemo(false, lang, targetLanguage);
+      }
     }
   };
   const changeTargetLanguage = (lang: string) => {
@@ -2356,6 +2363,7 @@ export default function App() {
     if (!hasActiveSubtitle) {
       invalidateMemoTranslation();
       if (memo.trim()) {
+        setMemoView("translated");
         void handleTranslateMemo(false, memoSourceLanguage, lang);
       }
     }
@@ -2368,7 +2376,30 @@ export default function App() {
       !needsSttConsent &&
       (offersStart || offersAudio),
   );
-  const useSubtitleLanguages = hasActiveSubtitle || showStartAction;
+  const useSubtitleLanguages =
+    hasActiveSubtitle || (showStartAction && !memo.trim());
+  const startLabel = message(
+    primaryPending
+      ? "activityPreparing"
+      : !offersStart
+        ? "generateFromAudio"
+        : partialRecord
+          ? "resumeRemaining"
+          : "generateSubtitles",
+  );
+  const startNotices =
+    showStartAction &&
+    audioAction.kind !== "unsupported" &&
+    !(hasChosen && !offersAudio)
+      ? [
+          message("startNotice"),
+          ...(modelMissing ? [message("startModelNotice", MODEL_SIZE)] : []),
+        ]
+      : [];
+  const startHelp = [
+    ...(partialRecord ? [message("cachePartialNotice")] : []),
+    message("listenHelp"),
+  ].join(" ");
 
   const isModelDownloading =
     activeJob?.status === "downloading_stt" ||
@@ -2502,6 +2533,20 @@ export default function App() {
             <img src="/frilsub.svg" alt="FrilSub" className="h-6 w-auto" />
           </a>
           <div className="header-controls">
+            {!settingsOpen && active && (
+              <StartAction
+                action={startLabel}
+                active={panelOpen}
+                describedBy={
+                  startNotices.length ? "start-disclosure" : undefined
+                }
+                disabled={!showStartAction || primaryPending || isTranslating}
+                onAction={() => {
+                  setStartHelpOpen(false);
+                  void showSubtitles(!offersStart);
+                }}
+              />
+            )}
             {!settingsOpen && (
               <Button
                 variant="ghost"
@@ -2513,7 +2558,7 @@ export default function App() {
                 title={message("languageSettings")}
                 onClick={() => setHeaderLanguagesOpen((prev) => !prev)}
               >
-                <Languages size={16} aria-hidden="true" />
+                <Globe size={16} aria-hidden="true" />
               </Button>
             )}
             <Button
@@ -2541,6 +2586,35 @@ export default function App() {
             </div>
           </div>
         </header>
+        {!settingsOpen && startNotices.length > 0 && (
+          <>
+            <div className="header-start-disclosure">
+              <div id="start-disclosure" className="start-notices">
+                {startNotices.map((notice) => (
+                  <p key={notice} className="m-0">
+                    {notice}
+                  </p>
+                ))}
+              </div>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="toolbar-icon-btn"
+                aria-label={message("help")}
+                title={message("help")}
+                aria-expanded={startHelpOpen}
+                onClick={() => setStartHelpOpen((prev) => !prev)}
+              >
+                <CircleHelp size={14} aria-hidden="true" />
+              </Button>
+            </div>
+            {startHelpOpen && (
+              <p className="toolbar-popover help-text" role="status">
+                {startHelp}
+              </p>
+            )}
+          </>
+        )}
         {!settingsOpen && headerLanguagesOpen && (
           <div
             className="toolbar-popover"
@@ -2739,48 +2813,23 @@ export default function App() {
                     </div>
                   </div>
                 ) : offersStart || offersAudio ? (
-                  <StartAction
-                    action={message(
-                      primaryPending
-                        ? "activityPreparing"
-                        : !offersStart
-                          ? "generateFromAudio"
-                          : partialRecord
-                            ? "resumeRemaining"
-                            : "generateSubtitles",
+                  <div className="contextual-stack">
+                    {offersStart && offersAudio && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 self-start px-2 text-xs text-muted"
+                        aria-describedby={
+                          startNotices.length ? "start-disclosure" : undefined
+                        }
+                        disabled={
+                          primaryPending || isGenerating || isTranslating
+                        }
+                        onClick={() => void showSubtitles(true)}
+                      >
+                        {message("generateFromAudio")}
+                      </Button>
                     )}
-                    notices={
-                      audioAction.kind === "unsupported" ||
-                      (hasChosen && !offersAudio)
-                        ? []
-                        : [
-                            message("startNotice"),
-                            ...(modelMissing
-                              ? [message("startModelNotice", MODEL_SIZE)]
-                              : []),
-                          ]
-                    }
-                    help={
-                      audioAction.kind === "unsupported"
-                        ? undefined
-                        : [
-                            ...(partialRecord
-                              ? [message("cachePartialNotice")]
-                              : []),
-                            message("listenHelp"),
-                          ].join(" ")
-                    }
-                    disabled={primaryPending || isGenerating || isTranslating}
-                    onAction={() => void showSubtitles(!offersStart)}
-                    secondary={
-                      offersStart && offersAudio
-                        ? {
-                            action: message("generateFromAudio"),
-                            onAction: () => void showSubtitles(true),
-                          }
-                        : undefined
-                    }
-                  >
                     {audioAction.kind === "select" && (
                       <select
                         className="media-select"
@@ -2810,7 +2859,7 @@ export default function App() {
                         {message("reloadToDetectMedia")}
                       </Button>
                     )}
-                  </StartAction>
+                  </div>
                 ) : audioAction.kind === "unsupported" ? (
                   <section className="empty-state">
                     {!hasUsableSubtitles && <p>{message("emptyTitle")}</p>}
@@ -3091,6 +3140,9 @@ export default function App() {
                     void handleTranslateMemo(false);
                   }
                 }}
+                canSwitchView={
+                  Boolean(memo.trim()) || memoView === "translated"
+                }
                 hasTranslation={Boolean(memoTranslatedText)}
                 sourceLanguage={memoSourceLanguage}
                 detectedSourceLanguage={memoDetectedLanguage}

@@ -140,9 +140,6 @@
   "translationFailed": {
     "message": "번역을 사용할 수 없거나 실패했습니다."
   },
-  "subtitleView": {
-    "message": "보기"
-  },
   "viewOriginal": {
     "message": "원문"
   },

@@ -838,48 +838,14 @@ export function mountFloatingSubtitlePanel(
       background: rgba(128, 128, 128, 0.18);
       color: inherit;
     }
-    .drag-handle:focus-visible, .tab:focus-visible, .icon-btn:focus-visible, .resize-handle:focus-visible, select:focus-visible {
+    .drag-handle:focus-visible, .icon-btn:focus-visible, .resize-handle:focus-visible, select:focus-visible {
       outline: 2px solid #1186ce;
       outline-offset: 1px;
     }
-    .tabs {
-      display: inline-flex;
-      align-items: center;
-      gap: 2px;
-      margin-right: auto;
-      min-width: 0;
-    }
-    .tab {
-      border: 0;
-      background: transparent;
-      color: #a3a3a3;
-      font: inherit;
-      font-size: 12px;
-      font-weight: 500;
-      padding: 3px 8px;
-      border-radius: 5px;
-      cursor: pointer;
-      white-space: nowrap;
-    }
     @media (prefers-color-scheme: light) {
-      .tab, .drag-handle, .icon-btn {
+      .drag-handle, .icon-btn {
         color: #737373;
       }
-    }
-    .tab[aria-selected="true"] {
-      color: #38a3e6;
-      font-weight: 600;
-      background: transparent;
-    }
-    @media (prefers-color-scheme: light) {
-      .tab[aria-selected="true"] {
-        color: #1186ce;
-        background: transparent;
-      }
-    }
-    .tab:disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
     }
     .actions {
       display: inline-flex;
@@ -970,6 +936,7 @@ export function mountFloatingSubtitlePanel(
       display: inline-flex;
       align-items: center;
       gap: 4px;
+      margin-left: auto;
       flex: 0 0 auto;
     }
     .language-control, .player-control {
@@ -985,9 +952,17 @@ export function mountFloatingSubtitlePanel(
       flex: 0 0 auto;
     }
     .language-control {
-      width: 46px;
+      min-width: 46px;
+      width: auto;
     }
-    .language-short, .player-short {
+    .language-short {
+      padding: 0 13px 0 5px;
+      white-space: nowrap;
+      font-size: 10px;
+      font-weight: 600;
+      pointer-events: none;
+    }
+    .player-short {
       position: absolute;
       left: 4px;
       right: 10px;
@@ -1045,34 +1020,6 @@ export function mountFloatingSubtitlePanel(
     .language-control:focus-within, .player-control:focus-within {
       outline: 2px solid #1186ce;
       outline-offset: 1px;
-    }
-    .panel[data-compact="true"] .bar {
-      display: grid;
-      grid-template-columns: 24px minmax(0, 1fr) auto;
-      gap: 3px 4px;
-    }
-    .panel[data-compact="true"] .drag-handle {
-      grid-row: 1;
-      grid-column: 1;
-    }
-    .panel[data-compact="true"] .tabs {
-      grid-row: 1;
-      grid-column: 2;
-      margin-right: 0;
-      justify-self: start;
-    }
-    .panel[data-compact="true"] .language-controls {
-      grid-row: 2;
-      grid-column: 1 / 3;
-      justify-self: center;
-    }
-    .panel[data-compact="true"] .player-control {
-      grid-row: 2;
-      grid-column: 3;
-    }
-    .panel[data-compact="true"] .actions {
-      grid-row: 1;
-      grid-column: 3;
     }
     .resize-handle {
       position: absolute;
@@ -1207,22 +1154,6 @@ export function mountFloatingSubtitlePanel(
     ]),
   );
 
-  const tabs = document.createElement("div");
-  tabs.className = "tabs";
-  tabs.setAttribute("role", "tablist");
-
-  const originalTab = document.createElement("button");
-  originalTab.type = "button";
-  originalTab.className = "tab";
-  originalTab.setAttribute("role", "tab");
-
-  const translationTab = document.createElement("button");
-  translationTab.type = "button";
-  translationTab.className = "tab";
-  translationTab.setAttribute("role", "tab");
-
-  tabs.append(originalTab, translationTab);
-
   const actions = document.createElement("div");
   actions.className = "actions";
 
@@ -1299,7 +1230,7 @@ export function mountFloatingSubtitlePanel(
   const playerChevron = createSvg(["m6 9 6 6 6-6"], 10);
   playerChevron.classList.add("lang-chevron");
   playerField.append(playerShortLabel, playerSelect, playerChevron);
-  bar.append(dragHandle, tabs, languageControls, playerField, actions);
+  bar.append(dragHandle, languageControls, playerField, actions);
 
   const progressTrack = document.createElement("div");
   progressTrack.className = "progress-track";
@@ -2188,15 +2119,20 @@ export function mountFloatingSubtitlePanel(
         : needsPopup && payload.canOpenPopup
           ? "popup"
           : null;
+    const actionDisplay = nextAction || isProcessing ? "flex" : "none";
+    if (statusActions.style.display !== actionDisplay)
+      statusActions.style.display = actionDisplay;
+    const primaryDisplay = nextAction ? "" : "none";
+    if (statusBtn.style.display !== primaryDisplay)
+      statusBtn.style.display = primaryDisplay;
     if (nextAction !== statusAction) {
       statusAction = nextAction;
-      statusActions.style.display = nextAction ? "flex" : "none";
       statusBtn.textContent =
         nextAction === "speech"
           ? payload.labels.downloadSpeechModel
           : payload.labels.openPopup;
     }
-    const cancelDisplay = waitsForConsent ? "" : "none";
+    const cancelDisplay = waitsForConsent || isProcessing ? "" : "none";
     if (statusCancelBtn.style.display !== cancelDisplay) {
       statusCancelBtn.style.display = cancelDisplay;
     }
@@ -2496,46 +2432,44 @@ export function mountFloatingSubtitlePanel(
       progressTrack.removeAttribute("aria-valuetext");
       progressTrack.removeAttribute("aria-valuenow");
     }
-    originalTab.textContent = labels.originalTab;
-    originalTab.setAttribute(
-      "aria-selected",
-      String(payload.view === "original"),
-    );
-    translationTab.textContent = labels.translationTab;
-    translationTab.setAttribute(
-      "aria-selected",
-      String(payload.view === "translated"),
-    );
-
     const isBusy = activeGenRunning || activeTrRunning;
-    const canTriggerPrimary =
-      payload.hasOriginalTrack || Boolean(payload.canGenerateAudio);
-    const primaryLabel = isBusy
-      ? labels.cancelJob
-      : payload.hasOriginalTrack
-        ? labels.translate
-        : labels.generateAndTranslate;
-    translateBtn.setAttribute("aria-label", primaryLabel);
-    translateBtn.disabled = !isBusy && !canTriggerPrimary;
-    translateBtn.setAttribute("data-active", String(isBusy));
-    // Translation runs automatically on language change. Keep the button only
-    // while active (stop), when generating without captions, on failure (retry),
-    // when an earlier cancelled/partial translation is incomplete (resume), or
-    // when viewing Translation with no translated cues yet.
-    const showRetryOrResume =
+    const showGenerate =
+      !payload.hasOriginalTrack && Boolean(payload.canGenerateAudio);
+    const translated = payload.view === "translated";
+    translateBtn.setAttribute(
+      "aria-label",
+      payload.hasOriginalTrack
+        ? translated
+          ? labels.originalTab
+          : labels.translationTab
+        : labels.generateAndTranslate,
+    );
+    translateBtn.setAttribute(
+      "aria-pressed",
+      String(translated && payload.hasOriginalTrack),
+    );
+    translateBtn.setAttribute(
+      "data-active",
+      String(translated && payload.hasOriginalTrack),
+    );
+    translateBtn.disabled =
+      !payload.hasOriginalTrack && (!showGenerate || isBusy);
+    translateBtn.style.display =
+      payload.hasOriginalTrack || showGenerate ? "" : "none";
+
+    // Resume/retry is distinct from changing the displayed language.
+    const canRetry =
       payload.hasOriginalTrack &&
       !payload.sameLanguage &&
       payload.translationStatus.state !== "needs_consent" &&
       (payload.translationStatus.state === "error" ||
-        Boolean(payload.translationIncomplete) ||
-        (!payload.hasTranslatedTrack && payload.view === "translated"));
-    const showGenerate =
-      !payload.hasOriginalTrack && Boolean(payload.canGenerateAudio);
-    translateBtn.style.display =
-      isBusy || showGenerate || showRetryOrResume ? "" : "none";
-
-    resumeBtn.setAttribute("aria-label", labels.resume);
-    resumeBtn.style.display = payload.canResume && !isBusy ? "" : "none";
+        Boolean(payload.translationIncomplete));
+    resumeBtn.setAttribute(
+      "aria-label",
+      payload.canResume ? labels.resume : labels.translate,
+    );
+    resumeBtn.style.display =
+      (payload.canResume || canRetry) && !isBusy ? "" : "none";
     statusCancelBtn.textContent = labels.cancelJob;
 
     const sources = payload.sources ?? [];
@@ -2613,29 +2547,14 @@ export function mountFloatingSubtitlePanel(
     refreshTooltip();
   };
 
-  originalTab.addEventListener("click", () => {
+  const changeView = (view: "original" | "translated") => {
     inlineNotice = null;
-    if (payload.view === "original") return;
-    payload = { ...payload, view: "original", viewChosen: true };
+    payload = { ...payload, view, viewChosen: true };
     syncControls();
     renderSubtitle();
     if (nativeTrackActive) syncNativeTrack();
-    void send({ type: "PANEL_SET_VIEW", view: "original" }).catch(
-      () => undefined,
-    );
-  });
-
-  translationTab.addEventListener("click", () => {
-    inlineNotice = null;
-    if (payload.view === "translated") return;
-    payload = { ...payload, view: "translated", viewChosen: true };
-    syncControls();
-    renderSubtitle();
-    if (nativeTrackActive) syncNativeTrack();
-    void send({ type: "PANEL_SET_VIEW", view: "translated" }).catch(
-      () => undefined,
-    );
-  });
+    void send({ type: "PANEL_SET_VIEW", view }).catch(() => undefined);
+  };
 
   srcSelect.addEventListener("change", () => {
     inlineNotice = null;
@@ -2715,7 +2634,10 @@ export function mountFloatingSubtitlePanel(
   });
   resumeBtn.addEventListener("click", (event) => {
     if (!event.isTrusted) return;
-    request({ type: "PANEL_REQUEST_TRANSLATE", resume: true });
+    request({
+      type: "PANEL_REQUEST_TRANSLATE",
+      ...(payload.canResume ? { resume: true } : {}),
+    });
   });
   statusBtn.addEventListener("click", (event) => {
     if (!event.isTrusted) return;
@@ -2730,24 +2652,16 @@ export function mountFloatingSubtitlePanel(
     request({ type: "PANEL_CANCEL_JOB" }),
   );
 
-  translateBtn.addEventListener("click", () => {
-    const isBusy =
-      payload.generationStatus.state === "extracting" ||
-      payload.generationStatus.state === "downloading" ||
-      payload.generationStatus.state === "generating" ||
-      payload.translationStatus.state === "detecting" ||
-      payload.translationStatus.state === "downloading" ||
-      payload.translationStatus.state === "translating";
-    if (isBusy) {
-      void send({ type: "PANEL_CANCEL_JOB" }).catch(() => undefined);
+  translateBtn.addEventListener("click", (event) => {
+    if (!event.isTrusted) return;
+    if (payload.hasOriginalTrack) {
+      changeView(payload.view === "translated" ? "original" : "translated");
       return;
     }
-    if (!payload.hasOriginalTrack && !payload.canGenerateAudio) return;
+    if (translateBtn.disabled || !payload.canGenerateAudio) return;
     request({
       type: "PANEL_REQUEST_TRANSLATE",
-      ...(chosenMediaId && !payload.hasOriginalTrack
-        ? { resourceId: chosenMediaId }
-        : {}),
+      ...(chosenMediaId ? { resourceId: chosenMediaId } : {}),
     });
   });
 

@@ -27,7 +27,7 @@ Features:
 
 How to use:
 1. Open a supported video and turn FrilSub ON for the site.
-2. Click Generate subtitles to load existing captions, read authorized audio, or listen to the tab if needed.
+2. Click the header captions icon (Generate subtitles) to load existing captions, read authorized audio, or listen to the tab if needed.
 3. Watch translated subtitles in the floating overlay, switch languages from the toolbar, or edit and export TXT, SRT, VTT, or original files.
 
 Privacy: Audio and subtitles stay on your device. No account, backend, telemetry, or remote AI inference service is used. Detection starts OFF in every browser session. Raw audio is never saved, and tab subtitle data clears on navigation, OFF, permission revocation, or tab closure. The first local speech generation downloads a ~76 MiB speech model after explicit confirmation, and Chrome manages its own local translation packs.
@@ -57,7 +57,7 @@ Source code: https://github.com/FrilLab/frilsub
 
 사용 방법:
 1. 지원하는 동영상 페이지에서 FrilSub를 켜고(ON) 사이트를 활성화합니다.
-2. 자막 생성을 클릭해 기존 자막을 불러오거나 허용된 오디오·탭 소리로 자막을 만듭니다.
+2. 팝업 상단의 자막 아이콘을 클릭해 기존 자막을 불러오거나 허용된 오디오·탭 소리로 자막을 만듭니다.
 3. 플로팅 오버레이로 번역 자막을 시청하고, 필요 시 언어를 바꾸거나 편집 후 TXT, SRT, VTT 또는 원본 파일로 저장합니다.
 
 개인정보 보호: 오디오와 자막은 사용자의 기기에만 남습니다. 계정, 백엔드, 텔레메트리, 외부 AI 추론 서비스는 사용하지 않습니다. 새 브라우저 세션에서는 감지가 OFF로 시작합니다. 원본 오디오는 저장되지 않으며 탭 자막 데이터는 이동·OFF·권한 회수·탭 닫기 시 삭제됩니다. 최초 로컬 음성 인식 시 명시적 확인 후 약 76 MiB 음성 모델을 내려받으며 번역 모델은 Chrome이 기기 내에서 관리합니다.
@@ -87,7 +87,7 @@ Source code: https://github.com/FrilLab/frilsub
 
 使い方:
 1. 対応する動画ページで FrilSub を ON にします。
-2. 「字幕を生成」をクリックして既存の字幕、許可された音声、またはタブの音声から字幕を取得します。
+2. ヘッダーの字幕アイコン（「字幕を生成」）をクリックして既存の字幕、許可された音声、またはタブの音声から字幕を取得します。
 3. フローティングオーバーレイで翻訳字幕を視聴し、必要に応じて言語切り替えや編集・エクスポートを行います。
 
 プライバシー: 音声と字幕は端末内に留まります。アカウント・バックエンド・テレメトリ・外部 AI 推論サービスは使用しません。新しいブラウザーセッションでは検出は OFF で開始します。生音声は保存されず、タブの字幕データはページ移動・OFF・権限削除・タブを閉じる操作で消去されます。初回のローカル音声認識では明示的な確認のうえ約 76 MiB の音声モデルをダウンロードし、翻訳モデルは Chrome が端末内で管理します。

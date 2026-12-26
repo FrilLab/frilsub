@@ -88,7 +88,14 @@ body {
 .header-controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
+}
+
+.header-start-disclosure {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
 }
 
 .header span,
@@ -142,20 +149,6 @@ body {
   flex-direction: column;
   gap: 6px;
   padding: 2px 0;
-}
-
-.start-action-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.start-action-btn {
-  height: 30px;
-  gap: 6px;
-  padding: 0 11px;
-  font-size: 12px;
-  font-weight: 500;
 }
 
 .start-notices {
@@ -310,43 +303,6 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-}
-
-.subtitle-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.subtitle-tab {
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  padding: 4px 8px;
-  border-radius: 6px;
-  cursor: pointer;
-  transition:
-    color 0.12s,
-    background-color 0.12s;
-}
-
-.subtitle-tab:hover {
-  color: var(--foreground);
-  background: var(--accent);
-}
-
-.subtitle-tab[aria-selected="true"] {
-  color: var(--brand);
-  font-weight: 600;
-  background: transparent;
-}
-
-.subtitle-tab:focus-visible {
-  outline: 2px solid var(--brand);
-  outline-offset: 1px;
 }
 
 .subtitle-toolbar-actions {

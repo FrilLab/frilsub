@@ -1036,45 +1036,22 @@ describe("UI simplification, Settings layout, and single language control across
     });
   }
 
-  it("renders StartAction with lightweight outline button, concise notices, and single language trigger only when owned", () => {
-    stubLocaleChrome("en");
-    const withLang = renderToStaticMarkup(
+  it("renders the compact header action with an accessible label and disclosure reference", () => {
+    const html = renderToStaticMarkup(
       createElement(StartAction, {
         action: "Generate subtitles",
-        notices: [
-          "May listen to this tab if needed. Sound stays on this device and is never saved.",
-          "First local generation downloads the speech model (76 MB).",
-        ],
-        help: "Help details.",
         disabled: false,
-        onAction: () => undefined,
-        languages: {
-          sourceLanguage: "",
-          detectedSourceLanguage: "en",
-          targetLanguage: "ko",
-          onChangeSourceLanguage: () => undefined,
-          onChangeTargetLanguage: () => undefined,
-        },
-      }),
-    );
-    expect(withLang).toContain("start-action-btn");
-    expect(withLang).not.toContain("bg-primary");
-    expect(withLang).toContain("May listen to this tab");
-    expect(withLang).toContain("76 MB");
-    expect(withLang).toContain('aria-label="Language settings"');
-    expect(withLang).toContain('aria-label="Help"');
-
-    // When SubtitleToolbar owns languages, StartAction omits the language trigger.
-    const withoutLang = renderToStaticMarkup(
-      createElement(StartAction, {
-        action: "Resume subtitles",
-        notices: ["May listen to this tab if needed."],
-        help: "Help details.",
-        disabled: false,
+        active: false,
+        describedBy: "start-disclosure",
         onAction: () => undefined,
       }),
     );
-    expect(withoutLang).not.toContain('aria-label="Language settings"');
+    expect(html).toContain('aria-label="Generate subtitles"');
+    expect(html).toContain('title="Generate subtitles"');
+    expect(html).toContain('aria-describedby="start-disclosure"');
+    expect(html).toContain("panel-toggle-btn");
+    expect(html).not.toContain("bg-primary");
+    expect(html).not.toContain('aria-label="Language settings"');
   });
 
   it("enforces one unified language control in SubtitleToolbar (no separate Globe + Translate buttons)", () => {
@@ -1140,6 +1117,9 @@ describe("UI simplification, Settings layout, and single language control across
       }),
     );
     expect(htmlWithoutLang).not.toContain('aria-label="Language settings"');
+    expect(htmlWithoutLang).not.toContain('role="tablist"');
+    expect(htmlWithoutLang).toContain('aria-label="Translation"');
+    expect(htmlWithoutLang).toContain('aria-pressed="false"');
   });
 
   it("renders LanguageFields as a compact single row [Auto (EN)] -> [Target]", () => {

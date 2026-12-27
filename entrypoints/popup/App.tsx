@@ -1770,10 +1770,8 @@ export default function App() {
         (found?.action ?? audioAction).kind === "listen" &&
         // The streams of a broadcast are first checked for encryption.
         !(found ? found.player : selectedPlayer)?.isLive &&
-        (preferAudio ||
-          resumes ||
-          ((found?.generated ?? generatedRecords).every(isBroadcastRecord) &&
-            !(found?.subtitles ?? items).some(mayBeCaptions)));
+        // The player may have captions that are only turned off.
+        (preferAudio || resumes);
       const started = listensAtOnce
         ? "listen"
         : selectedAmbiguousResource

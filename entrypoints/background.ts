@@ -1726,6 +1726,25 @@ async function confirmSttConsentForTab(
   });
 }
 
+/** Gets the model a job waits for, after a click in the floating panel. */
+async function downloadModelFromPanel(
+  tabId: number,
+  state: TabPanelState,
+): Promise<Record<string, unknown>> {
+  const jobId = state.activeJob?.jobId ?? "";
+  if (state.generationStatus.state === "needs_consent") {
+    return confirmSttConsentForTab(tabId, jobId).catch(localizedFailure);
+  }
+  if (state.translationStatus.state !== "needs_consent") return { ok: true };
+  const reply = (await chrome.runtime
+    .sendMessage({ type: "RUNNER_CONFIRM_TRANSLATION_CONSENT", tabId, jobId })
+    .catch(() => null)) as { ok?: boolean } | null;
+  // Where the click does not reach the background page, the popup asks.
+  return reply?.ok || (await openPopup(tabId))
+    ? { ok: true }
+    : { ok: false, error: i18nMessage("panelConsentNeeded", "") };
+}
+
 async function startGenerationForTab(
   tabId: number,
   params: {
@@ -4206,21 +4225,11 @@ async function handleRunnerMessage(
       message.status === "needs_translation_consent" ||
       message.status === "needs_stt_consent" ||
       message.translationStage === "download_required";
-    // An open panel asks for the speech model itself.
-    const askedInPanel =
-      message.status === "needs_stt_consent" &&
-      existing.panelOpen &&
-      !isListening(existing);
-    // The popup takes the focus, and many pages then stop their video. While
-    // that is what FrilSub hears, the panel offers the translation model.
-    const offeredInPanel =
-      message.status !== "needs_stt_consent" &&
-      existing.panelOpen &&
-      isListening(existing);
+    // An open panel has a button for it. The popup would take the focus, and
+    // many pages then stop their video.
     const askNow =
       needsConsent &&
-      !askedInPanel &&
-      !offeredInPanel &&
+      !existing.panelOpen &&
       panelStartedTabs.delete(message.tabId);
 
     let nextCached = existing.cachedTranslations;
@@ -5007,11 +5016,8 @@ async function handlePanelMessage(
       });
     }
 
-    if (message.type === "PANEL_CONFIRM_SPEECH_MODEL") {
-      return confirmSttConsentForTab(
-        tabId,
-        existing.activeJob?.jobId ?? "",
-      ).catch(localizedFailure);
+    if (message.type === "PANEL_DOWNLOAD_MODEL") {
+      return downloadModelFromPanel(tabId, existing);
     }
 
     if (message.type === "PANEL_CANCEL_JOB") {

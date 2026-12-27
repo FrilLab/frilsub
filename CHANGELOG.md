@@ -102,6 +102,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Fewer lines of advice in the popup and the floating panel. They state what is the case, such as "No subtitles detected.", and the guide in Settings explains the rest.
 - Stop listening when another video takes over, instead of starting again with that video.
 - Show the first subtitles of a longer video sooner, starting where the user is watching.
+- A line that is ready only at the last moment stays in the floating panel for at least a second, above the next line if there is one, instead of only flashing.
 - After a jump in the video, make subtitles for the new position next, also without the floating panel. Work that nobody waits for any more is stopped.
 - Store finished parts about every 10 seconds, so that little is lost if a job ends unexpectedly, and keep them on screen while a job resumes.
 - Show in the panel when subtitles for the current moment are still being made, and no earlier lines after a jump.

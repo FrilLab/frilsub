@@ -61,7 +61,7 @@ FrilSub is an open-source Chrome extension for working with subtitles from web v
 
 - **No universal site support or guaranteed accuracy:** Compatibility depends on site delivery methods and permissions. Speech recognition accuracy varies by audio quality and language, and generated cue timestamps are approximate.
 - **DRM and encrypted media:** DRM-protected videos and encrypted HLS/DASH streams are refused for both direct reading and tab listening. FrilSub never bypasses access controls.
-- **Selected-tab listening:** Operates at playback speed only while the video plays with audio unmuted, introduces several seconds of delivery latency, covers only played segments (producing partial exports for unplayed audio), and stops after 2 hours on live broadcasts.
+- **Selected-tab listening:** Operates at playback speed only while the video plays with audio unmuted, introduces several seconds of delivery latency (less for live broadcasts whose open HLS stream can be read ahead of the player, which uses additional data), covers only played segments (producing partial exports for unplayed audio), and stops after 2 hours on live broadcasts.
 
 ## Install from source
 

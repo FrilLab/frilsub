@@ -27,7 +27,8 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Choose the audio track the player uses, or the language the user selected, when a stream has several.
 - Start everything with one button, "Show subtitles": the video's captions, or else its media file, or else the sound of the tab, then the translation.
 - Listen to the tab, with an optional permission, when a recorded video shares no captions, file or supported stream.
-- Listen to a live broadcast in the tab, for up to 2 hours of sound at a time. Its stream is never read, and protected broadcasts are refused.
+- Listen to a live broadcast in the tab, for up to 2 hours of sound at a time. Protected broadcasts are refused.
+- Prepare the subtitles of a broadcast before they are needed. While FrilSub listens, it also reads the open HLS stream whose sound matches the tab, which is some seconds ahead of the player.
 - Show the stored speech model's size in the popup and let the user delete it.
 - Translate while generating, change the target language mid-job, and cancel and resume without losing finished cues.
 - Bundle third-party licence notices.

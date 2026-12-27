@@ -379,6 +379,13 @@ export type RunnerRuntimeMessage =
   | { type: "RUNNER_IDLE_CLOSE" }
   /** The user answered a consent card; return them to their video tab. */
   | { type: "RUNNER_CONSENT_ANSWERED"; tabId: number }
+  /** Asks for the streams of the page that the job listens to. */
+  | {
+      type: "RUNNER_FIND_STREAMS";
+      tabId: number;
+      tabRevision: number;
+      jobId: string;
+    }
   | {
       type: "RUNNER_RESOLVE_TARGET_LANGUAGE";
       tabId: number;

@@ -3824,6 +3824,34 @@ async function handleRunnerMessage(
     return { ok: true };
   }
 
+  if (message.type === "RUNNER_FIND_STREAMS") {
+    const state = await getTabPanelState(message.tabId);
+    const origin = await authorizedOrigin(message.tabId);
+    const player = state?.players.find(
+      ({ id }) => id === state.activeJob?.playerId,
+    );
+    if (
+      !state ||
+      !origin ||
+      !player ||
+      !isListening(state) ||
+      isStaleJobUpdate(state, message)
+    ) {
+      return { ok: false, error: "staleJob" };
+    }
+    // Only of the player's own document. Its sound tells which one it shows.
+    const streams = (await getTabAudioResources(message.tabId)).filter(
+      (entry) =>
+        entry.kind === "hls-manifest" &&
+        entry.pageOrigin === origin &&
+        isAudioResourceScopedToPlayer(entry, player, {
+          documentId: state.documentId,
+          documentRevision: message.tabRevision,
+        }).ok,
+    );
+    return { ok: true, streams: streams.map(({ url }) => url) };
+  }
+
   if (message.type === "RUNNER_RESOLVE_TARGET_LANGUAGE") {
     return serial(async () => {
       const existing = await getTabPanelState(message.tabId);

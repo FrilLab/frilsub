@@ -403,6 +403,13 @@ export function isRunnerRuntimeMessage(
   if (message.type === "RUNNER_CONSENT_ANSWERED") {
     return validRevision(message.tabId);
   }
+  if (message.type === "RUNNER_FIND_STREAMS") {
+    return (
+      validRevision(message.tabId) &&
+      validRevision(message.tabRevision) &&
+      validId(message.jobId)
+    );
+  }
   if (message.type === "RUNNER_RESOLVE_TARGET_LANGUAGE") {
     return (
       typeof message.tabId === "number" &&

@@ -35,7 +35,7 @@ import {
 } from "./windowed-decoder";
 
 export const VOD_SEGMENT_TIMEOUT_MS = 20_000;
-const MAX_MANIFEST_BYTES = 2 * 1024 * 1024; // 2 MiB
+export const MAX_MANIFEST_BYTES = 2 * 1024 * 1024; // 2 MiB
 const MAX_SEGMENTS = 6_000;
 const FINGERPRINT_SAMPLE_BYTES = 64 * 1024;
 
@@ -45,7 +45,7 @@ interface ByteSpan {
 }
 
 /** The header that the segments after it need to be decoded. */
-interface VodInitSegment {
+export interface VodInitSegment {
   readonly url: string;
   readonly byteRange?: ByteSpan;
 }
@@ -73,6 +73,12 @@ export interface VodSegmentPlan {
   readonly segments: readonly VodSegmentItem[];
   readonly totalDurationMs: number;
   readonly mimeType?: string;
+  /** Present for a broadcast that still goes on. */
+  readonly live?: {
+    /** Number of the first segment; the later ones count on from it. */
+    readonly firstNumber: number;
+    readonly targetDurationMs: number;
+  };
 }
 
 export type ManifestParseResult =
@@ -243,13 +249,15 @@ function selectHlsAudio(
 
 /**
  * Parses a standards-based HLS playlist (Master or Media).
- * Strictly rejects encrypted playlists (`#EXT-X-KEY` != `NONE`) and live
- * playlists (missing `#EXT-X-ENDLIST`) without attempting any bypass.
+ * Strictly rejects encrypted playlists (`#EXT-X-KEY` != `NONE`) without
+ * attempting any bypass, and live playlists (missing `#EXT-X-ENDLIST`) unless
+ * the caller follows a broadcast.
  */
 export function parseHlsManifest(
   text: string,
   manifestUrl: string,
   selection: AudioSelection = {},
+  followsBroadcast = false,
 ): ManifestParseResult {
   const lines = text
     .replace(/\r\n?/g, "\n")
@@ -288,7 +296,8 @@ export function parseHlsManifest(
 
   // Media playlist MUST be on-demand (`#EXT-X-ENDLIST` present).
   const hasEndList = lines.some((l) => l === "#EXT-X-ENDLIST");
-  if (!hasEndList) {
+  const isLive = followsBroadcast && !hasEndList;
+  if (!hasEndList && !isLive) {
     return {
       ok: false,
       errorKey: "audioUnsupportedLive",
@@ -374,7 +383,7 @@ export function parseHlsManifest(
       reason: "HLS playlist contained no decodable segments.",
     };
   }
-  if (cursorMs > MAX_WINDOWED_DURATION_MS) {
+  if (cursorMs > MAX_WINDOWED_DURATION_MS && !isLive) {
     return {
       ok: false,
       errorKey: "audioTooLong",
@@ -392,8 +401,23 @@ export function parseHlsManifest(
       ...(firstInit?.byteRange ? { initByteRange: firstInit.byteRange } : {}),
       segments,
       totalDurationMs: Math.round(cursorMs),
+      ...(isLive
+        ? {
+            live: {
+              firstNumber: tagNumber(lines, "#EXT-X-MEDIA-SEQUENCE:") ?? 0,
+              targetDurationMs:
+                (tagNumber(lines, "#EXT-X-TARGETDURATION:") ?? 6) * 1000,
+            },
+          }
+        : {}),
     },
   };
+}
+
+function tagNumber(lines: readonly string[], tag: string): number | null {
+  const line = lines.find((each) => each.startsWith(tag));
+  const value = line ? Number.parseInt(line.slice(tag.length), 10) : Number.NaN;
+  return Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 function parseIso8601DurationMs(raw: string | undefined): number {
@@ -1023,7 +1047,7 @@ function dashPlanFor(
   };
 }
 
-async function fetchBoundedBytes(
+export async function fetchBoundedBytes(
   url: string,
   options: {
     readonly signal?: AbortSignal;
@@ -1331,7 +1355,7 @@ export function createSegmentedVodWindowedSource(
   };
 }
 
-interface VodLoadOptions {
+export interface VodLoadOptions {
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
   readonly authorizeUrl: (url: string) => Promise<boolean>;

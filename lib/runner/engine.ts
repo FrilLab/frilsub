@@ -204,6 +204,21 @@ async function authorizeUrl(url: string): Promise<boolean> {
   return reply?.ok === true;
 }
 
+/** The playlists that the page of a player asked for so far. */
+async function findBroadcastStreams(
+  job: Pick<StartGenerationCommand, "tabId" | "tabRevision" | "jobId">,
+): Promise<readonly string[]> {
+  const reply = (await chrome.runtime
+    .sendMessage({
+      type: "RUNNER_FIND_STREAMS",
+      tabId: job.tabId,
+      tabRevision: job.tabRevision,
+      jobId: job.jobId,
+    } satisfies RunnerRuntimeMessage)
+    .catch(() => null)) as { streams?: readonly string[] } | null;
+  return reply?.streams ?? [];
+}
+
 /** The engine's own document has no `chrome.i18n`. */
 async function detectInServiceWorker(sample: string): Promise<string | null> {
   const reply = (await chrome.runtime
@@ -779,6 +794,11 @@ async function executeGenerationInsideTask(
           ...(cmd.resource.pageOrigin
             ? { pageOrigin: cmd.resource.pageOrigin }
             : {}),
+          broadcast: {
+            findStreams: () => findBroadcastStreams(cmd),
+            authorizeUrl,
+            selection: { language: cmd.sourceLanguage },
+          },
           signal: attempt.signal,
           onState: (state) => {
             heardState = state;

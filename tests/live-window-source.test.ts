@@ -59,6 +59,89 @@ function makeSource(durationMs = 60_000) {
   return { source, play, spans, states, ends };
 }
 
+describe("sound of a broadcast read ahead", () => {
+  const sound = (ms: number, level = 0.2) =>
+    new Float32Array((ms / 1000) * RATE).fill(level);
+
+  it("goes on with what was heard, and needs no second hearing", async () => {
+    const { source, play, spans } = makeSource(NO_END);
+    source.setAnchor(anchor({ durationMs: null, live: true }));
+    play(0, 3_000);
+    // Begins in the middle of what was heard already.
+    expect(source.pushAhead(sound(8_000), 1_000)).toBe(true);
+    play(3_000, 6_000);
+    source.finish();
+    const found = await spans();
+    expect(found[0]?.[0]).toBe(0);
+    expect(found.at(-1)?.[1]).toBe(9_000);
+    for (const [i, [start]] of found.entries()) {
+      if (i > 0) expect(start).toBe(found[i - 1]?.[1]);
+    }
+  });
+
+  it("collects longer pieces while there is time, and hurries when there is not", async () => {
+    const { source, play } = makeSource(NO_END);
+    source.setAnchor(
+      // Muted, so that only what was read counts.
+      anchor({ durationMs: null, live: true, volume: 0 }),
+    );
+    source.pushAhead(sound(6_000), 10_000);
+    let taken: number | null = null;
+    void source.live.next().then((index) => {
+      taken = index;
+    });
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+    play(0, 4_000);
+    await settled();
+    expect(taken).toBeNull();
+    play(4_000, 7_000);
+    await settled();
+    expect(taken).not.toBeNull();
+    const window = await source.decodeWindow(taken ?? -1);
+    expect(window.sourceStartMs).toBe(10_000);
+  });
+
+  it("recognizes nothing twice when the player overtakes the stream", async () => {
+    const { source, play, spans } = makeSource(NO_END);
+    source.setAnchor(anchor({ durationMs: null, live: true }));
+    play(0, 1_000);
+    source.pushAhead(sound(2_000), 0);
+    play(1_000, 4_000);
+    source.pushAhead(sound(4_000), 2_000);
+    // Two short gaps, as between segments, must not move what follows.
+    source.pushAhead(sound(3_000), 6_200);
+    source.pushAhead(sound(3_000), 9_400);
+    source.finish();
+    const found = await spans();
+    expect(found[0]?.[0]).toBe(0);
+    for (const [i, [start]] of found.entries()) {
+      if (i > 0) expect(start).toBeCloseTo(found[i - 1]?.[1] ?? 0, 0);
+    }
+    expect(found.at(-1)?.[1]).toBeCloseTo(12_400, 0);
+  });
+
+  it("hears the tab again after the end of what was read", async () => {
+    const { source, play, spans } = makeSource(NO_END);
+    source.setAnchor(anchor({ durationMs: null, live: true }));
+    play(0, 1_000);
+    source.pushAhead(sound(5_000), 1_000);
+    source.endAhead();
+    play(1_000, 10_000);
+    source.finish();
+    const found = (await spans()).sort((a, b) => a[0] - b[0]);
+    expect(found[0]?.[0]).toBe(0);
+    expect(found.at(-1)?.[1]).toBeGreaterThan(9_500);
+  });
+
+  it("does not keep more than a minute for a viewer who pauses", () => {
+    const { source, play } = makeSource(NO_END);
+    source.setAnchor(anchor({ durationMs: null, live: true }));
+    play(0, 1_000);
+    expect(source.pushAhead(sound(5_000), 50_000)).toBe(true);
+    expect(source.pushAhead(sound(10_000), 55_000)).toBe(false);
+  });
+});
+
 describe("listening to a playing tab", () => {
   it("leaves out what is heard while another player gives protected sound", async () => {
     const { source, play, spans, states } = makeSource();

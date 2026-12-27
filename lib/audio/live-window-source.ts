@@ -37,9 +37,21 @@ const MAX_PROBE_PENDING_MS = 30_000;
 /** Drops at least this much at once, not a block at a time. */
 const DROP_STEP_MS = 2_000;
 const MIN_LEFTOVER_MS = 400;
+/**
+ * Sound read ahead is collected for as long as its subtitles are still ready
+ * in time, because longer pieces get fewer words wrong. This much is left for
+ * the way to the page and for a slower recognition.
+ */
+const AHEAD_MARGIN_MS = 2_500;
+/** Once time is short, wait no longer than this for a real pause. */
+const HURRIED_PIECE_MS = 5_000;
+/** While the viewer pauses, a broadcast goes on without being kept. */
+const MAX_AHEAD_MS = 60_000;
 /** Blocks wait this long so a pause or seek reported late still applies. */
 const SETTLE_MS = 250;
 const JUMP_MS = 350;
+/** Heard and read sound meet within half a block. */
+const SEAM_MS = 50;
 /**
  * About -64 dB: nothing at all. Quiet recordings and players that turn down the
  * sound themselves are well below normal speech; noise is told apart later.
@@ -87,6 +99,14 @@ export interface LiveWindowSource extends WindowedAudioSource {
   becomeEndless(anchor: PlaybackAnchor): void;
   /** Adds captured mono audio that started at wall-clock time `at`. */
   pushBlock(samples: Float32Array, at: number): void;
+  /**
+   * Adds sound of the same broadcast that was read before it plays. What is
+   * known already is left out. Until the player gets there, the tab's sound of
+   * this time is not needed. False if this is too far ahead to be kept.
+   */
+  pushAhead(samples: Float32Array, startMs: number): boolean;
+  /** No more sound comes ahead; the tab is heard again from its end on. */
+  endAhead(): void;
   /** Skips media time that an earlier run already recognized. */
   cover(ranges: readonly TimeRange[]): void;
   /** Whether (nearly) all of this media was heard, recognized or not. */
@@ -151,6 +171,10 @@ export function createLiveWindowSource(
     readonly onState?: (state: LiveAudioState) => void;
     readonly onRelease?: () => void;
     readonly onBroadcastEnd?: (reason: BroadcastEnd) => void;
+    /** Sound of the chosen player at normal speed, with its media time. */
+    readonly onHeard?: (samples: Float32Array, startMs: number) => void;
+    /** The player's clock started again, so earlier times mean nothing. */
+    readonly onForget?: () => void;
   } = {},
 ): LiveWindowSource {
   let durationMs = meta.durationMs;
@@ -169,12 +193,19 @@ export function createLiveWindowSource(
   const inRecognition = new Map<number, TimeRange>();
   let minPieceMs = MIN_PIECE_MS;
   let handedOutAt = 0;
+  let tookMs = MIN_PIECE_MS / 2;
+  /** Where the player was at the latest block. */
+  let playedMs = 0;
   /** Recognition has begun, so the language is known. */
   let probing = true;
   let anchors: PlaybackAnchor[] = [];
   let blocks: { samples: Float32Array; at: number }[] = [];
   let closed: Run[] = [];
   let run: Run | null = null;
+  /** Sound read ahead. It goes on where the heard sound ended. */
+  let ahead: Run | null = null;
+  /** Up to here the tab need not be heard. */
+  let aheadRange: TimeRange | null = null;
   let finished = false;
   let state: LiveAudioState = "waiting";
   let probes = 0;
@@ -205,6 +236,20 @@ export function createLiveWindowSource(
     ) ||
     (run !== null && ms >= run.startMs && ms < spanOf(run)[1] - JUMP_MS);
 
+  /** Where the sound known from this moment on ends. */
+  const heardUntil = (ms: number): number => {
+    const known = [
+      ...covered,
+      ...inRecognition.values(),
+      ...pending().map(spanOf),
+    ].sort((a, b) => a[0] - b[0]);
+    let until = ms;
+    for (const [start, end] of known) {
+      if (start <= until + JUMP_MS && end > until) until = end;
+    }
+    return until;
+  };
+
   /** Players report a pause just before, or instead of, the end. */
   const isAtEnd = (anchor: PlaybackAnchor) =>
     isThisMedia(anchor) &&
@@ -220,6 +265,34 @@ export function createLiveWindowSource(
   const closeRun = () => {
     if (run && toMs(run.length) >= MIN_LEFTOVER_MS) closed.push(run);
     run = null;
+  };
+
+  const extend = (target: Run, block: Float32Array, gain: number) => {
+    const length = target.length + block.length;
+    if (length > target.samples.length) {
+      const grown = new Float32Array(
+        Math.max(length, target.samples.length * 2),
+      );
+      grown.set(target.samples.subarray(0, target.length));
+      target.samples = grown;
+    }
+    for (let i = 0; i < block.length; i += 1) {
+      target.samples[target.length + i] = Math.max(
+        -1,
+        Math.min(1, (block[i] ?? 0) * gain),
+      );
+    }
+    target.length = length;
+  };
+
+  /**
+   * Adds sound at its own time: what is there already is left out, and a short
+   * gap stays silent, so that differences cannot add up.
+   */
+  const extendTo = (target: Run, samples: Float32Array, startMs: number) => {
+    const missing = toSamples(startMs - spanOf(target)[1]);
+    if (missing > 0) extend(target, new Float32Array(missing), 1);
+    extend(target, samples.subarray(Math.max(0, -missing)), 1);
   };
 
   const append = (
@@ -243,20 +316,8 @@ export function createLiveWindowSource(
       samples: new Float32Array(toSamples(MAX_PIECE_MS)),
       length: 0,
     };
-    if (run.length + block.length > run.samples.length) {
-      const grown = new Float32Array(run.samples.length * 2);
-      grown.set(run.samples.subarray(0, run.length));
-      run.samples = grown;
-    }
     // Undo the player's volume so a quiet setting does not read as silence.
-    const gain = 1 / Math.max(0.02, anchor.volume);
-    for (let i = 0; i < block.length; i += 1) {
-      run.samples[run.length + i] = Math.max(
-        -1,
-        Math.min(1, (block[i] ?? 0) * gain),
-      );
-    }
-    run.length += block.length;
+    extend(run, block, 1 / Math.max(0.02, anchor.volume));
     dropExcess();
   };
 
@@ -275,7 +336,10 @@ export function createLiveWindowSource(
     for (const item of pending()) item.samples.fill(0);
     closed = [];
     run = null;
+    ahead = null;
+    aheadRange = null;
     covered = [];
+    options.onForget?.();
   };
 
   /**
@@ -298,7 +362,9 @@ export function createLiveWindowSource(
 
   /** Pending sound, most useful first: what plays now, then earlier places. */
   const pending = (): Run[] =>
-    [...closed, ...(run ? [run] : [])].sort((a, b) => b.epoch - a.epoch);
+    [...closed, ...(run ? [run] : []), ...(ahead ? [ahead] : [])].sort(
+      (a, b) => b.epoch - a.epoch,
+    );
 
   const removeFront = (source: Run, length: number) => {
     source.samples.copyWithin(0, length, source.length);
@@ -310,7 +376,8 @@ export function createLiveWindowSource(
   const dropExcess = () => {
     const limit = toSamples(probing ? MAX_PROBE_PENDING_MS : MAX_PENDING_MS);
     while (true) {
-      const waiting = pending();
+      // What was read ahead is early, not late.
+      const waiting = pending().filter((item) => item !== ahead);
       const excess =
         waiting.reduce((sum, item) => sum + item.length, 0) - limit;
       if (excess <= 0) return;
@@ -343,7 +410,30 @@ export function createLiveWindowSource(
         anchor && anchor.at <= block.at
           ? anchor.timeMs + (block.at - anchor.at) * anchor.rate
           : null;
-      if (anchor?.playing && startMs !== null && isThisMedia(anchor)) {
+      const isPlaying =
+        anchor?.playing && startMs !== null && isThisMedia(anchor);
+      if (anchor && startMs !== null && isThisMedia(anchor)) {
+        playedMs = anchor.playing ? startMs : anchor.timeMs;
+      }
+      if (isPlaying && anchor.volume > 0) {
+        if (!anchor.protectedSound && Math.abs(anchor.rate - 1) < 0.001) {
+          const gain = 1 / Math.max(0.02, anchor.volume);
+          options.onHeard?.(
+            block.samples.map((sample) => sample * gain),
+            startMs,
+          );
+        }
+      }
+      if (
+        isPlaying &&
+        aheadRange &&
+        startMs >= aheadRange[0] - SEAM_MS &&
+        startMs < aheadRange[1]
+      ) {
+        if (anchor.volume > 0) heardMs += toMs(block.samples.length);
+        continue;
+      }
+      if (isPlaying) {
         replaying = isHeard(startMs);
         if (anchor.volume > 0) {
           heardMs += toMs(block.samples.length) * Math.max(1, anchor.rate);
@@ -396,6 +486,11 @@ export function createLiveWindowSource(
     const availableMs = toMs(source.length);
     if (!open && availableMs <= MAX_PIECE_MS) return source.length;
     if (availableMs < minPieceMs) return 0;
+    const isAhead = source === ahead;
+    if (isAhead && availableMs < MAX_PIECE_MS) {
+      const spareMs = source.startMs - playedMs - tookMs - AHEAD_MARGIN_MS;
+      if (spareMs > 0) return 0;
+    }
     const end = Math.min(source.length, toSamples(MAX_PIECE_MS));
     const quiet = quietestPoint(
       source.samples,
@@ -404,16 +499,22 @@ export function createLiveWindowSource(
       RATE,
     );
     const pause = computeRms(source.samples, 0, end) * 0.25;
-    const overdue = availableMs >= Math.max(SOFT_PIECE_MS, 1.5 * minPieceMs);
+    const softMs = isAhead ? HURRIED_PIECE_MS : SOFT_PIECE_MS;
+    const overdue =
+      availableMs >= Math.max(softMs, (isAhead ? 1.25 : 1.5) * minPieceMs);
     return overdue || quiet.rms <= pause ? quiet.at : 0;
   };
 
   const takeNext = (): DecodedAudioWindow | null => {
     for (const item of pending()) {
-      const cutAt = nextCut(item, item === run);
+      const cutAt = nextCut(item, item === run || item === ahead);
       if (cutAt === 0) continue;
       const window = takeFrom(item, cutAt);
-      if (item !== run && toMs(item.length) < MIN_LEFTOVER_MS) {
+      if (
+        item !== run &&
+        item !== ahead &&
+        toMs(item.length) < MIN_LEFTOVER_MS
+      ) {
         item.samples.fill(0);
         closed = closed.filter((other) => other !== item);
       }
@@ -453,7 +554,7 @@ export function createLiveWindowSource(
         if (!range) return;
         inRecognition.delete(index);
         if (recognized) covered = mergeRanges([...covered, range]);
-        const tookMs = performance.now() - handedOutAt;
+        tookMs = performance.now() - handedOutAt;
         minPieceMs = Math.min(
           MAX_MIN_PIECE_MS,
           Math.max(MIN_PIECE_MS, 2 * tookMs),
@@ -512,7 +613,7 @@ export function createLiveWindowSource(
         return;
       }
       const next =
-        anchor.volume === 0
+        anchor.volume === 0 && !aheadRange
           ? "muted"
           : anchor.playing && !anchor.protectedSound && isThisMedia(anchor)
             ? "listening"
@@ -535,6 +636,65 @@ export function createLiveWindowSource(
       // even if language detection is still waiting for more sound.
       if (replaying && !run && source.heardToEnd()) source.finish();
     },
+    pushAhead(samples, startMs) {
+      if (finished) return false;
+      const last = anchors.at(-1);
+      const playheadMs = last?.timeMs ?? startMs;
+      const endMs = startMs + toMs(samples.length);
+      if (endMs > playheadMs + MAX_AHEAD_MS) return false;
+      if (aheadRange && startMs > aheadRange[1] + JUMP_MS) source.endAhead();
+      if (run && ahead && aheadRange && spanOf(run)[1] > aheadRange[1]) {
+        // The player was faster than the stream, so the tab was heard again.
+        if (
+          Math.abs(run.startMs - aheadRange[1]) <= JUMP_MS &&
+          Math.abs(run.rate - 1) <= SAME_RATE
+        ) {
+          extendTo(ahead, run.samples.subarray(0, run.length), run.startMs);
+          aheadRange = [aheadRange[0], spanOf(ahead)[1]];
+          run.samples.fill(0);
+          run = null;
+        } else {
+          source.endAhead();
+        }
+      }
+      if (!ahead || !aheadRange) {
+        const fromMs = heardUntil(startMs);
+        if (
+          run &&
+          Math.abs(run.rate - 1) <= SAME_RATE &&
+          Math.abs(spanOf(run)[1] - fromMs) <= SEAM_MS
+        ) {
+          // Goes on with the sentence that is being heard.
+          ahead = run;
+          run = null;
+        } else {
+          ahead = {
+            epoch: last?.epoch ?? 0,
+            startMs: fromMs,
+            rate: 1,
+            samples: new Float32Array(toSamples(MAX_PIECE_MS)),
+            length: 0,
+          };
+        }
+        aheadRange = [startMs, fromMs];
+      }
+      extendTo(ahead, samples, startMs);
+      aheadRange = [aheadRange[0], Math.max(aheadRange[1], endMs)];
+      // A computer that cannot keep up leaves out what is long over.
+      const lateMs = playheadMs - MAX_PENDING_MS - ahead.startMs;
+      if (lateMs > DROP_STEP_MS) {
+        removeFront(ahead, Math.min(ahead.length, toSamples(lateMs)));
+      }
+      notify();
+      return true;
+    },
+    endAhead() {
+      if (ahead && toMs(ahead.length) >= MIN_LEFTOVER_MS) closed.push(ahead);
+      ahead = null;
+      // The time that was read stays known through what was recognized of it.
+      aheadRange = null;
+      notify();
+    },
     cover(ranges) {
       covered = mergeRanges([...covered, ...ranges]);
     },
@@ -542,6 +702,7 @@ export function createLiveWindowSource(
       if (finished) return;
       drain(Number.POSITIVE_INFINITY);
       closeRun();
+      source.endAhead();
       finished = true;
       options.onRelease?.();
       options.onState?.("ended");
@@ -583,6 +744,8 @@ export function createLiveWindowSource(
       closed = [];
       blocks = [];
       run = null;
+      ahead = null;
+      aheadRange = null;
       finished = true;
       notify();
       options.onRelease?.();

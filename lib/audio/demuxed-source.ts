@@ -201,6 +201,9 @@ async function decodeRange(
     : new Float32Array(lengthAt(targetRate));
 }
 
+/** Broadcasts come in pieces of a few seconds. */
+const MAX_SEGMENT_SEC = 60;
+
 /**
  * Decodes one complete HLS/DASH media segment (with its init segment, if any)
  * from its first audio sample. The caller places it on the playlist timeline.
@@ -226,6 +229,40 @@ export async function decodeMediaSegment(
       targetRate,
       () => signal?.aborted === true,
     );
+  } finally {
+    input.dispose();
+  }
+}
+
+/**
+ * All sound of one segment, with the time its container states. Players put a
+ * broadcast together by these times, not by the lengths in its playlist.
+ */
+export async function decodeTimedSegment(
+  bytes: Uint8Array<ArrayBuffer>,
+  targetRate = DEFAULT_TARGET_SAMPLE_RATE,
+  signal?: AbortSignal,
+  sourceLanguage = "",
+): Promise<{ samples: Float32Array; startMs: number }> {
+  const input = new Input({
+    formats: FORMATS,
+    source: new BufferSource(bytes),
+  });
+  try {
+    const { track } = await openAudioTrack(input, sourceLanguage);
+    const start = await track.getFirstTimestamp();
+    const end = await track.computeDuration();
+    if (!(end > start) || end - start > MAX_SEGMENT_SEC) {
+      throw new Error("audioUnsupportedStream");
+    }
+    const samples = await decodeRange(
+      track,
+      start,
+      end,
+      targetRate,
+      () => signal?.aborted === true,
+    );
+    return { samples, startMs: start * 1000 };
   } finally {
     input.dispose();
   }

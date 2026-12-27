@@ -5,6 +5,7 @@ import {
   type PlaybackAnchor,
 } from "../video/playback-clock";
 import type { VideoPlayer } from "../video/players";
+import { followBroadcast } from "./broadcast-ahead";
 import {
   type BroadcastEnd,
   createLiveWindowSource,
@@ -12,6 +13,7 @@ import {
   type LiveAudioState,
   type LiveWindowSource,
 } from "./live-window-source";
+import type { VodLoadOptions } from "./segmented-vod";
 import { NO_END } from "./windowed-decoder";
 
 export const TAB_AUDIO_PERMISSION: chrome.permissions.Permissions = {
@@ -157,6 +159,14 @@ export async function openTabAudioSource(params: {
    * for a broadcast.
    */
   readonly knownDurationMs?: number;
+  /**
+   * Finds the streams of the page, one of which may be this player's
+   * broadcast. It is then read before it plays, and the tab only tells that it
+   * still fits.
+   */
+  readonly broadcast?: Omit<VodLoadOptions, "signal"> & {
+    readonly findStreams: () => Promise<readonly string[]>;
+  };
   readonly signal: AbortSignal;
   readonly onState: (state: LiveAudioState) => void;
   /**
@@ -246,6 +256,8 @@ export async function openTabAudioSource(params: {
       numberOfOutputs: 0,
     });
 
+    let follower: ReturnType<typeof followBroadcast> | null = null;
+    closers.push(() => follower?.stop());
     const source = createLiveWindowSource(
       {
         id: tabAudioId(playerId),
@@ -262,8 +274,16 @@ export async function openTabAudioSource(params: {
         onState: params.onState,
         onRelease: release,
         onBroadcastEnd: params.onBroadcastEnd,
+        onHeard: (samples, startMs) => follower?.hear(samples, startMs),
+        onForget: () => follower?.forget(),
       },
     );
+    const follow = () => {
+      if (follower || !params.broadcast) return;
+      const { findStreams, ...options } = params.broadcast;
+      follower = followBroadcast(findStreams, source, { ...options, signal });
+    };
+    if (endless) follow();
 
     let load = anchor.load;
     const goOnWithoutEnd = (next: PlaybackAnchor) => {
@@ -271,6 +291,7 @@ export async function openTabAudioSource(params: {
       source.becomeEndless(next);
       source.setAnchor(next);
       params.onEndless();
+      follow();
     };
     onAnchor = (next) => {
       if (endless) {

@@ -386,6 +386,13 @@ export type RunnerRuntimeMessage =
       tabRevision: number;
       jobId: string;
     }
+  /** Asks whether what the job listens to turned out to be protected. */
+  | {
+      type: "RUNNER_CHECK_PROTECTION";
+      tabId: number;
+      tabRevision: number;
+      jobId: string;
+    }
   | {
       type: "RUNNER_RESOLVE_TARGET_LANGUAGE";
       tabId: number;

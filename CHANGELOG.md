@@ -16,7 +16,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Lithuanian as a translation language.
 - Compact captions action in the popup header. The first start on a device says that FrilSub may listen to the tab, that sound stays local and how large the speech model is; afterwards the button's tooltip says so instead of a permanent line of text.
 - A short usage guide in Settings.
-- Read a video's own captions when they are only turned off. "Show subtitles" turns on the player's caption button for a moment, reads the file the player then requests, and turns it off again, before it reads the media or listens to the tab.
+- Read a video's own captions when they are only turned off. "Generate subtitles" turns on the player's caption button for a moment, reads the file the player then requests, and turns it off again, before it reads the media or listens to the tab.
 - Swap button between the two languages of the text editor. A translation on screen becomes the new text, and swapping back restores the first one.
 - Clear button for the text editor, with undo. The toolbar now ends with download, clear and copy, and has more room between its controls.
 - A single translation-view icon replaces Original/Translation tabs in the popup and floating overlay; automatic source-language labels expand to fit.
@@ -26,7 +26,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Generate subtitles for `<audio>` players, players inside open Shadow DOM, and MOV, MKV, OGV, MKA and M4B files.
 - Read the audio of videos that a page loads as one file in memory, of DASH audio stored as one file, and of media addresses without a file extension.
 - Choose the audio track the player uses, or the language the user selected, when a stream has several.
-- Start everything with one button, "Show subtitles": the video's captions, or else its media file, or else the sound of the tab, then the translation.
+- Start everything with one button, "Generate subtitles": the video's captions, or else its media file, or else the sound of the tab, then the translation.
 - Listen to the tab, with an optional permission, when a recorded video shares no captions, file or supported stream.
 - Listen to a live broadcast in the tab, for up to 2 hours of sound at a time. Protected broadcasts are refused.
 - Prepare the subtitles of a broadcast before they are needed. While FrilSub listens, it also reads the open HLS stream whose sound matches the tab, which is some seconds ahead of the player.
@@ -66,6 +66,9 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Stop the speech model when it repeats itself. Such a loop took up to 17 seconds, and the speech after it came too late or was lost.
 - Hear very quiet videos while listening, instead of reporting that there is no speech.
 - Leave the popup closed while listening. It opened by itself to ask for the translation model and took the page's focus, which stops some videos. The panel says so instead.
+- Refuse an encrypted broadcast also when the page asks for it only after listening began, as right after detection was turned on.
+- Show why a translation failed in the popup. An older answer could bring back "Translating…" over an empty text.
+- Keep subtitles in sight when more of them are generated, instead of a notice that generation starts.
 - Go on when a page loads its live broadcast again as the popup closes. Listening ended after two seconds without subtitles.
 - Show captions that are already in the viewer's language as they are, without an error.
 - Find the player of a page that takes its video away while it is not in focus. Opening the popup is enough for that, so such a video was never found.

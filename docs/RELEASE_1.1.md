@@ -17,7 +17,7 @@
 ### Known limits
 
 - Videos that share no audio file, such as YouTube without captions, only get subtitles by listening to the tab. FrilSub checks for a readable source first, after you press "Generate subtitles", and then offers to listen. That runs at playback speed, subtitles appear several seconds late the first time, and only played parts get them. The video's sound must be on.
-- DRM and encrypted HLS/DASH are not supported, neither directly nor by listening. Live broadcasts only get subtitles by listening, for up to 2 hours of sound at a time, and listening ends when the page loads the broadcast again. DASH videos made of several periods, often because of inserted adverts, cannot be read directly. Longer videos than 2 hours cannot be read directly, only heard like a broadcast.
+- DRM and encrypted HLS/DASH are not supported, neither directly nor by listening. Live broadcasts only get subtitles by listening to the tab, with an open stream also read ahead of the player, for up to 2 hours of sound at a time. Listening ends when the page loads the broadcast again. DASH videos made of several periods, often because of inserted adverts, cannot be read directly. Longer videos than 2 hours cannot be read directly, only heard like a broadcast.
 - The first use downloads a 76 MB speech model, after confirmation. Chrome may also download a translation model, after confirmation.
 - If captions were already on before FrilSub was turned on, some sites need them turned off and on again.
 - Translation needs a Chrome version and device that support the built-in Translator. Everything in 1.0.2 works without it.
@@ -555,6 +555,25 @@ Google Chrome 159.0.8154.113 on macOS (arm64), Apple M2 with 8 GB, diagnostics b
 | Listening to a tab | Stored times better, delay unchanged | Six sentences: up to 2.4 s early before, 0.06–0.08 s late after. A line still appears about 6 s after its first word, because a sentence is recognized only after it was heard |
 
 One sentence in an earlier English file with noise stays 5 s early, because the model ran it together with the one before without a full stop. Not tested: real sites, films with loud music or several voices, and other languages. For the two real speeches there are no known sentence times, only the pauses in the sound.
+
+### Review of the merged candidate, 2026-12-27
+
+Google Chrome 159 on macOS (arm64), Apple M2 with 8 GB, production build of `abdbec7`; `frilsub-1.1.0-chrome.zip` has SHA-256 `5d4fc770b43ccceed46829eb2a56008f6d648a6e103af01a3f62e47402425366`. Local synthetic pages, English to Korean, one run each. Except for the update, permissions were granted in the test copy's manifest, and the popup was opened as a page. This does not replace #75.
+
+| Checked | Result | Evidence |
+| --- | --- | --- |
+| Lint, types, unit tests, build, production dependencies | PASS | 625 tests; no known vulnerabilities; the ZIP equals the build, without source maps |
+| Update from 1.0.2 in one profile | PASS | Same ID, stored settings kept, starts OFF, no optional permission, model or hidden page by itself |
+| MP4 of 160 s and on-demand HLS | PASS | 40 and 30 lines, all translated; first translation after 4–6 s; right line after jumps |
+| TXT, SRT and VTT of generated subtitles, TXT of the text editor | PASS | Every line present, 40 of 40 timed |
+| Open broadcast | PASS | 8 translated lines in 38 s, 1 missed; nothing captured after the panel was closed |
+| Encrypted broadcast (AES-128) seen before the click | PASS | Refused, nothing captured |
+| The same, seen only after the click | Fixed | Was heard before; now listening ends after about 5 s with the refusal and no line |
+| Captions that are turned off; a player without captions or file | PASS | Read and turned off again; heard |
+| Captions, languages, panel, fullscreen, text editor, Settings | PASS | English, Korean and Japanese display language |
+| Popup after a translation that Chrome does not offer | Fixed | Stayed at "Translating…" over an empty text; now shows the original and the reason |
+
+Not tested: real sites, Chrome's own permission questions and the toolbar popup, Chrome before 159, Windows, and a recorded encrypted stream whose playlist the page asked for before detection was on. FrilSub cannot see such a playlist, so it may offer to listen.
 
 ## Maintainer decisions
 

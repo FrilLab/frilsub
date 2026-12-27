@@ -403,7 +403,10 @@ export function isRunnerRuntimeMessage(
   if (message.type === "RUNNER_CONSENT_ANSWERED") {
     return validRevision(message.tabId);
   }
-  if (message.type === "RUNNER_FIND_STREAMS") {
+  if (
+    message.type === "RUNNER_FIND_STREAMS" ||
+    message.type === "RUNNER_CHECK_PROTECTION"
+  ) {
     return (
       validRevision(message.tabId) &&
       validRevision(message.tabRevision) &&

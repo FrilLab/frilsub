@@ -138,6 +138,7 @@ import {
   isActiveJobRunning,
   isExportIntentValidForState,
   isTranslationIncomplete,
+  panelStateAfterReply,
   type SubtitleViewMode,
   type TabPanelState,
 } from "../../lib/video/panel-state";
@@ -333,7 +334,10 @@ export default function App() {
   /** Names the video on sites whose player does not. */
   const [tabUrl, setTabUrl] = useState<string | null>(null);
   const [state, setState] = useState<DetectionState | null>(null);
-  const [panelState, setPanelState] = useState<TabPanelState | null>(null);
+  const [panelState, storePanelState] = useState<TabPanelState | null>(null);
+  const setPanelState = useCallback((reply: TabPanelState | null) => {
+    storePanelState((current) => panelStateAfterReply(current, reply));
+  }, []);
   const [items, setItems] = useState<SubtitleEntry[]>([]);
   const [audioItems, setAudioItems] = useState<AudioResourceSummary[]>([]);
   const [generatedRecords, setGeneratedRecords] = useState<
@@ -769,7 +773,7 @@ export default function App() {
         if (requestId === selectionRequestId.current) setLoading(false);
       }
     },
-    [fetchEntry, hydrateDraftFromPanelState, selected, tabId],
+    [fetchEntry, hydrateDraftFromPanelState, selected, tabId, setPanelState],
   );
 
   const selectGeneratedRecord = useCallback(
@@ -806,7 +810,7 @@ export default function App() {
         hydrateDraftFromPanelState(res.panelState);
       }
     },
-    [hydrateDraftFromPanelState, selectedGeneratedId, tabId],
+    [hydrateDraftFromPanelState, selectedGeneratedId, tabId, setPanelState],
   );
 
   // Unified page media & subtitle discovery (runs passively when scripting is already granted)
@@ -851,7 +855,7 @@ export default function App() {
         discoveryInFlightRef.current = false;
       }
     },
-    [hydrateDraftFromPanelState],
+    [hydrateDraftFromPanelState, setPanelState],
   );
 
   const refresh = useCallback(
@@ -931,7 +935,7 @@ export default function App() {
         void runPageDiscovery(id, response.origin, nextRev);
       }
     },
-    [hydrateDraftFromPanelState, runPageDiscovery],
+    [hydrateDraftFromPanelState, runPageDiscovery, setPanelState],
   );
 
   // Auto-select single already-loaded in-memory native subtitle track only.
@@ -995,6 +999,7 @@ export default function App() {
     needsTranslationConsent,
     panelState?.selectedSourceId,
     tabId,
+    setPanelState,
   ]);
 
   // Observe authoritative background storage updates (NEVER aborts jobs on popup unmount!)
@@ -1025,7 +1030,7 @@ export default function App() {
         const next = hydrateTabPanelState(
           changes[`panelState:${tabId}`]?.newValue as TabPanelState | undefined,
         );
-        setPanelState(next);
+        storePanelState(next);
         hydrateDraftFromPanelState(next);
       }
       if (
@@ -1988,7 +1993,7 @@ export default function App() {
       }
       return Boolean(res?.ok && res.consumed);
     },
-    [tabId],
+    [tabId, setPanelState],
   );
 
   const exportTrack = (

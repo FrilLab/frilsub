@@ -166,6 +166,7 @@ export async function openTabAudioSource(params: {
    */
   readonly broadcast?: Omit<VodLoadOptions, "signal"> & {
     readonly findStreams: () => Promise<readonly string[]>;
+    readonly onEncrypted: () => void;
   };
   readonly signal: AbortSignal;
   readonly onState: (state: LiveAudioState) => void;

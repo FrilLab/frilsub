@@ -219,6 +219,24 @@ async function findBroadcastStreams(
   return reply?.streams ?? [];
 }
 
+/**
+ * Whether listening would not have been offered, had the page asked for its
+ * encrypted stream before the click.
+ */
+async function isBroadcastRefused(
+  job: Pick<StartGenerationCommand, "tabId" | "tabRevision" | "jobId">,
+): Promise<boolean> {
+  const reply = (await chrome.runtime
+    .sendMessage({
+      type: "RUNNER_CHECK_PROTECTION",
+      tabId: job.tabId,
+      tabRevision: job.tabRevision,
+      jobId: job.jobId,
+    } satisfies RunnerRuntimeMessage)
+    .catch(() => null)) as { refused?: boolean } | null;
+  return reply?.refused === true;
+}
+
 /** The engine's own document has no `chrome.i18n`. */
 async function detectInServiceWorker(sample: string): Promise<string | null> {
   const reply = (await chrome.runtime
@@ -551,6 +569,8 @@ async function executeGenerationInsideTask(
   // Stops recognizing without counting as the user's cancellation.
   const attempt = new AbortController();
   const endAttempt = () => attempt.abort();
+  /** What is heard turned out to be an encrypted stream. */
+  let refused = false;
   controller.signal.addEventListener("abort", endAttempt, { once: true });
   let snapTimer: number | undefined;
 
@@ -796,6 +816,13 @@ async function executeGenerationInsideTask(
             : {}),
           broadcast: {
             findStreams: () => findBroadcastStreams(cmd),
+            onEncrypted: () => {
+              void isBroadcastRefused(cmd).then((isRefused) => {
+                if (!isRefused) return;
+                refused = true;
+                endAttempt();
+              });
+            },
             authorizeUrl,
             selection: { language: cmd.sourceLanguage },
           },
@@ -1334,6 +1361,8 @@ async function executeGenerationInsideTask(
       onSnapshot: pushProgressiveSnap,
     });
 
+    if (refused) throw new Error("audioUnsupportedDrm");
+
     if (otherVideo && isCurrent()) {
       settlePartial(null);
       // Consent was for the video that was playing, so this one is only offered.
@@ -1477,7 +1506,9 @@ async function executeGenerationInsideTask(
         playerId: cmd.playerId,
         status: "error",
         errorCode: error instanceof Error ? error.message : "stt_failed",
-        errorKey: mapKnownErrorKey(error, "sttFailed"),
+        errorKey: refused
+          ? "mediaUnsupportedDrm"
+          : mapKnownErrorKey(error, "sttFailed"),
       });
     }
     finishCleanup();

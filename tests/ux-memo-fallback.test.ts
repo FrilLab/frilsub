@@ -455,6 +455,20 @@ describe("meaningful player filtering and automatic audio fallback payload", () 
       { canGenerateAudio: true, isStarting: true },
     );
     expect(startingPayload.noticeMessage).toBe("Generating subtitles…");
+
+    // Lines that are there already stay in sight while more is started.
+    const track = {
+      cues: [{ id: "1", startMs: 0, endMs: 1_000, text: "Hello" }],
+      plainText: "Hello",
+      language: "en",
+    } as unknown as NonNullable<typeof state.originalTrack>;
+    const resumingPayload = buildFloatingPanelPayload(
+      { ...state, originalTrack: track },
+      DEFAULT_FLOATING_PANEL_POSITION,
+      "can_generate",
+      { canGenerateAudio: true, isStarting: true },
+    );
+    expect(resumingPayload.noticeMessage).not.toBe("Generating subtitles…");
   });
 
   it("excludes subtitles and generated transcripts explicitly bound to another video player", () => {

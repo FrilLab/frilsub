@@ -1,6 +1,6 @@
 # FrilSub verification and release gates
 
-The current source/store baseline is v1.0.2. The version and manifest remain unchanged during internal v1.1–v1.3 development checkpoints. These checkpoints do not require separate store releases, release matrices or store-preparation work. The current public target is one user-facing v2.0.0 release after the strict final gate in #75.
+The published store baseline is v1.0.2. The next public release is v1.1.0, after the strict final gate in #75; it was planned as v2.0.0 until the maintainer chose the number 1.1.0 on 2026-12-27, so older issues, pull requests and commits still say 2.0. The package and manifest version is already 1.1.0. The internal checkpoints once named v1.1–v1.3 were never released.
 
 A successful build, mock or headless run does not prove real-Chrome behavior, model availability, site compatibility or store approval.
 
@@ -26,25 +26,25 @@ A successful build, mock or headless run does not prove real-Chrome behavior, mo
 - [ ] Record tested Chrome/OS/hardware, model and language status, output stability, transcription quality, timestamp error, elapsed/media duration and observable resource limits. Do not invent precise timestamps or unmeasured speed claims.
 - [ ] Verify model setup and inference offline. Keep the maintainer-approved Whisper Base Q8 engine (#91, `docs/LOCAL_STT_ENGINE.md`) verified against pinned SHA-256 digests; no-go does not authorize a remote fallback.
 
-## #75 consolidated v2.0 release-candidate gate
+## #75 consolidated v1.1.0 release-candidate gate
 
-Run the comprehensive integrated matrix on the frozen v2.0 candidate in actual Chrome. This is the only integrated manual validation gate; earlier checklist issues were retired as separate gates, not marked as passed. Record PASS, FAIL, UNSUPPORTED or NOT TESTED for each scenario, with commit, browser/OS/device, evidence and linked issue.
+Run the comprehensive integrated matrix on the frozen v1.1.0 candidate in actual Chrome. This is the only integrated manual validation gate; earlier checklist issues were retired as separate gates, not marked as passed. Record PASS, FAIL, UNSUPPORTED or NOT TESTED for each scenario, with commit, browser/OS/device, evidence and linked issue.
 
 - Verify fresh install and upgrade from v1.0.2; permission allow/deny/revoke, idle service-worker recovery, detection ON/OFF, authorized and unauthorized sources, navigation/tab isolation, thumbnail filtering, and original-byte preservation.
 - Verify translation language pairs and manual language override only where actually available; model absent/download/unsupported/offline paths, retries/cancellation, long inputs, quotas, ordering, stale results and source immutability.
 - Verify overlay/editor behavior with known-time fixtures: cue order and overlaps, seek/pause/rate, player replacement/fullscreen, unsupported frames, edit/revert, preview/export correspondence, untimed TXT, accessibility, EN/KO/JA, theme and popup/tab lifecycle.
-- Verify recorded-media batch processing from authorized standalone/muxed/local audio, supported formats, short and longer fixtures where feasible, transcript quality, exact versus approximate timing, wall-clock/media duration, resource use, cancellation, bounded memory and cleanup. Verify tab listening separately: permission prompt and denial, start, stop, navigation, tab close, OFF and revocation. Include a live broadcast. No other live audio capture, microphone, meeting, translated voice or TTS may ship in v2.0.
+- Verify recorded-media batch processing from authorized standalone/muxed/local audio, supported formats, short and longer fixtures where feasible, transcript quality, exact versus approximate timing, wall-clock/media duration, resource use, cancellation, bounded memory and cleanup. Verify tab listening separately: permission prompt and denial, start, stop, navigation, tab close, OFF and revocation. Include a live broadcast. No other live audio capture, microphone, meeting, translated voice or TTS may ship in v1.1.0.
 - Verify privacy/security: final manifest and host scope, untrusted subtitle markup, authorized fetch only, no DRM/access bypass, no signed-URL logging, no raw-audio retention, no backend, telemetry, remote inference, summary feature or cloud fallback.
 - Run the supported Chrome/OS/device matrix on available test systems, including Chrome 102 where runnable and current Chrome stable. Clearly record untested combinations; do not claim unsupported coverage.
 - Run frozen install, lint, typecheck, tests, build, zip and current CI/security checks. Inspect manifest, archive root, permissions and runtime files. Resolve all release-blocking failures and rerun affected tests; document accepted non-blocking limitations and obtain human review.
 
-If a batch engine, timing, quality, compatibility or privacy threshold fails, v2.0 is no-go. Keep earlier behavior available and do not ship unsupported claims.
+If a batch engine, timing, quality, compatibility or privacy threshold fails, v1.1.0 is no-go. Keep earlier behavior available and do not ship unsupported claims.
 
 ## #85 exact-package release preparation and approval
 
 Prepare release materials in parallel with #75, but publish only after #75 passes and the maintainer explicitly approves.
 
-- Set consistent v2.0.0 package/manifest version and lockfile metadata in the reviewed release candidate; do not change the current version during internal checkpoints.
+- Keep package and manifest at the same version, 1.1.0, in the reviewed release candidate.
 - Update CHANGELOG, localized README/store listing, privacy policy, permission justifications, install/support notes and compatibility claims using #75 evidence only. Capture store screenshots from the actual tested package.
 - Build the exact reviewed candidate; record its commit and ZIP SHA-256, inspect package contents and permissions, and install that exact package in clean and upgrade profiles. Any post-QA code, permission or dependency change invalidates affected evidence and requires a rerun.
 - Prepare release notes, known limitations and rollback/disable plan. After explicit approval, tag and submit only the exact verified ZIP. Record submission separately from store approval/publication; verify the public listing after approval.
@@ -76,4 +76,4 @@ Load unpacked from .output/chrome-mv3. The WXT ZIP is written under .output; ens
 
 ## Current store claims
 
-Published Chrome Web Store copy remains at v1.0.2 until #85 approval. The prepared v2.0.0 candidate copy in [STORE_LISTING.md](STORE_LISTING.md), [PRIVACY.md](../PRIVACY.md), and the localized READMEs must only be published to the Chrome Web Store for the exact approved v2.0.0 package after #75 passes; never claim store availability before confirmed approval.
+Published Chrome Web Store copy remains at v1.0.2 until #85 approval. The prepared v1.1.0 candidate copy in [STORE_LISTING.md](STORE_LISTING.md), [PRIVACY.md](../PRIVACY.md), and the localized READMEs must only be published to the Chrome Web Store for the exact approved v1.1.0 package after #75 passes; never claim store availability before confirmed approval.

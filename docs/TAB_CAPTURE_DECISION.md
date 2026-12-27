@@ -1,6 +1,6 @@
 # Maintainer decision: tab capture while a video plays
 
-**Status: approved for v2.0 on 2026-12-18 for recorded video, and on 2026-12-20 for live broadcasts.** Microphone, meetings and translated voice stay out of scope under #78.
+**Status: approved for the next public release (v1.1.0) on 2026-12-18 for recorded video, and on 2026-12-20 for live broadcasts.** Microphone, meetings and translated voice stay out of scope under #78.
 
 ## Decision
 

@@ -8,7 +8,7 @@ import {
  * Recognizing a window costs about a second, plus a little for every second of
  * speech in it. Without subtitles at the playhead a short one shows them soon;
  * the next must outlast its own recognition; then long ones save work. Below
- * five seconds Whisper Base gets words wrong (docs/RELEASE_2.0.md).
+ * five seconds Whisper Base gets words wrong (docs/RELEASE_1.1.md).
  */
 const URGENT_WINDOW_MS = 6_000;
 const NEAR_WINDOW_MS = 12_000;

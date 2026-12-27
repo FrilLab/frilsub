@@ -4,7 +4,7 @@
 
 FrilSub is a local-first web-video subtitle downloader, generator, editor and translator, with transcription for recorded/on-demand sources. The single purpose is to work with subtitles and their language content. General web image and asset discovery belongs to FrilLens.
 
-The currently published Chrome Web Store version is **1.0.2** (detect subtitle request metadata on a user-enabled site, fetch a selected resource on request, extract and edit supported text locally, copy or export TXT, and download unchanged original bytes). The **2.0.0 release candidate** is feature-frozen in this repository (local Whisper speech recognition, local Chrome translation, floating overlay with fullscreen handover, timed cue editing, available-cue TXT/SRT/VTT export, and approved selected-tab listening), awaiting final #75 QA sign-off and #85 maintainer publication approval. Public store publication remains gated behind #85.
+The currently published Chrome Web Store version is **1.0.2** (detect subtitle request metadata on a user-enabled site, fetch a selected resource on request, extract and edit supported text locally, copy or export TXT, and download unchanged original bytes). The **1.1.0 release candidate** (planned as 2.0.0 until 2026-12-27) is feature-frozen in this repository (local Whisper speech recognition, local Chrome translation, floating overlay with fullscreen handover, timed cue editing, available-cue TXT/SRT/VTT export, and approved selected-tab listening), awaiting final #75 QA sign-off and #85 maintainer publication approval. Public store publication remains gated behind #85.
 
 The project uses WXT's Manifest V3 structure, strict TypeScript, React, Tailwind, Chrome i18n and the existing pnpm toolchain. Keep the default WXT entrypoint/build flow and the current minimum Chrome version, 102.
 
@@ -16,7 +16,7 @@ The project uses WXT's Manifest V3 structure, strict TypeScript, React, Tailwind
 4. Only after the user selects or downloads a candidate does the extension make a bounded request to the registered original URL. The request does not reproduce cookies or credentials. A redirect is followed, but its answer is read only if FrilSub also has access to the final address. The parts named by a recorded, unencrypted HLS subtitle playlist are read the same way. Response limits apply.
 5. The response bytes remain available for an unchanged original download. Supported text extraction and edits happen locally. Preview, copy and text export render subtitle content as text, never active markup.
 
-## Generation and translation flow (v2.0, unreleased)
+## Generation and translation flow (v1.1.0, unreleased)
 
 1. **Find.** When the user asks for subtitles, FrilSub uses existing captions first, then a subtitle already generated in this session, then the selected video's audio.
 2. **Run.** The service worker starts one job at a time in an offscreen document, or in `runner.html`, a background extension tab, before Chrome 116. Both run the same engine (`lib/runner/engine.ts`). Closing the popup does not stop a job, and the service worker finds the page again after Chrome suspends the worker. A lost page ends its job with an error instead of an endless spinner. The page closes itself when idle.
@@ -38,7 +38,7 @@ The project uses WXT's Manifest V3 structure, strict TypeScript, React, Tailwind
    A tab has one panel. `panelInPlayerFrame` in the tab's state says whether the page or the chosen player's frame shows it, and `panelHandover` counts the changes between them. Every panel sends that number, the tab revision and the closed epoch with what the user does. The service worker takes a click only from the panel that is meant to be seen, ignores overtaken fullscreen reports, and closes the panels of all other frames at each change. An update of FrilSub cuts open panels off from it: such a panel closes itself, at the latest when a new one appears. When the video element itself is fullscreen, nothing can be drawn over it, so FrilSub fills one subtitle track of its own in Chrome and leaves the page's tracks alone.
 
    The player's own time decides what is shown. Subtitles heard from a playing tab come late: the newest line is then shown for up to 8 seconds (longer at a higher speed) with a note of how many seconds it is behind, never after a jump, and never with a changed time.
-7. **Keep & export.** The v2.0 popup saves available cues immediately; no new complete-export intent is created by saving. Completing missing ranges is deferred until after release. Finished parts, cached translations, and recoverable tab-scoped complete export intents (`TabExportIntent`) are stored in `chrome.storage.session` while the job runs, bounded, and cleared on OFF, navigation, permission revocation, or tab close. Raw audio is never stored. Explicit overlay close stops viewing-only jobs (and tab listening) while preserving valid completed cues; existing legacy export intents may still be recovered; closing the browser popup never cancels active work.
+7. **Keep & export.** The v1.1.0 popup saves available cues immediately; no new complete-export intent is created by saving. Completing missing ranges is deferred until after release. Finished parts, cached translations, and recoverable tab-scoped complete export intents (`TabExportIntent`) are stored in `chrome.storage.session` while the job runs, bounded, and cleared on OFF, navigation, permission revocation, or tab close. Raw audio is never stored. Explicit overlay close stops viewing-only jobs (and tab listening) while preserving valid completed cues; existing legacy export intents may still be recovered; closing the browser popup never cancels active work.
 
 Do not change this flow to upload subtitle text, original bytes, audio or derived content to a FrilSub service, analytics, an AI provider or another remote processor.
 
@@ -48,13 +48,13 @@ Translation and speech recognition run strictly on-device: Chrome's built-in Tra
 
 The only permitted AI-related network transfer is a user-initiated model download (Whisper Base Q8 from Hugging Face verified by SHA-256, or Chrome's own built-in translation packs via explicit user activation). Do not prefetch or prepare models on install, startup, page load, capability checks, or preference-only language changes. Show truthful readiness, progress and failure states. No paid AI API, API key, remote inference, silent fallback, account, backend, analytics or telemetry is allowed.
 
-Through v2.0, transcription processes authorized recorded/on-demand media directly in bounded windows where readable (standalone audio, muxed MP4/WebM/MOV/MKV, page-held Blob, unencrypted HLS/DASH VOD). Historical spike #70 concluded browser-native Prompt API audio NO-GO; #91 resolved the local STT engine as Whisper Base Q8 (`docs/LOCAL_STT_ENGINE.md`). Actual offline inference, alignment, quality, language, available-cue export coverage, and resource limits are verified in the #75 release gate. Any alternative model or dependency needs separate maintainer approval.
+Through v1.1.0, transcription processes authorized recorded/on-demand media directly in bounded windows where readable (standalone audio, muxed MP4/WebM/MOV/MKV, page-held Blob, unencrypted HLS/DASH VOD). Historical spike #70 concluded browser-native Prompt API audio NO-GO; #91 resolved the local STT engine as Whisper Base Q8 (`docs/LOCAL_STT_ENGINE.md`). Actual offline inference, alignment, quality, language, available-cue export coverage, and resource limits are verified in the #75 release gate. Any alternative model or dependency needs separate maintainer approval.
 
 One exception to file-based processing was approved on 2026-12-18: when a recorded video exposes no captions, file or supported stream, the user can start listening to that tab while it plays. Since 2026-12-20 this includes a live broadcast in that tab, and since 2026-12-27 its open HLS stream may be read ahead while the tab is heard. See [TAB_CAPTURE_DECISION.md](TAB_CAPTURE_DECISION.md). It starts only after the click on "Show subtitles", whose text says so, and has an optional permission, a visible state and a stop control. It keeps no raw audio, stops on stop, navigation, tab close, OFF, failure or revocation, and never falls back to a microphone, the screen, another tab or a remote service.
 
-All other live audio recording/capture, microphone input, meeting interpretation and real-time translated voice are excluded through v2.0. They are candidates under deferred epic #78 only after #75 passes and a maintainer explicitly approves a narrower scope. Until then, add no production code or permissions for those features.
+All other live audio recording/capture, microphone input, meeting interpretation and real-time translated voice are excluded through v1.1.0. They are candidates under deferred epic #78 only after #75 passes and a maintainer explicitly approves a narrower scope. Until then, add no production code or permissions for those features.
 
-AI subtitle summarization (#66) is deferred until after v3.0, demonstrated user demand and explicit maintainer approval. It is not a dependency, model download, UI or QA requirement for v2.0.
+AI subtitle summarization (#66) is deferred until after v3.0, demonstrated user demand and explicit maintainer approval. It is not a dependency, model download, UI or QA requirement for v1.1.0.
 
 ### Runtime capability states
 
@@ -73,16 +73,16 @@ Do not infer all EN/KO/JA languages or pairs from one successful probe. Check ea
 
 ## Permissions by milestone
 
-The manifest requires storage, activeTab and, for v2.0, offscreen; it requests optional webRequest and optional HTTP/HTTPS host access only through the user's detection activation flow. The minimum Chrome version is 102. For v2.0, extension pages are also isolated with `cross_origin_embedder_policy` and `cross_origin_opener_policy`, which are not permissions.
+The manifest requires storage, activeTab and, for v1.1.0, offscreen; it requests optional webRequest and optional HTTP/HTTPS host access only through the user's detection activation flow. The minimum Chrome version is 102. For v1.1.0, extension pages are also isolated with `cross_origin_embedder_policy` and `cross_origin_opener_policy`, which are not permissions.
 
 | Milestone | Permission plan | Gate |
 | --- | --- | --- |
 | v1.0.2 current downloader | Existing required and optional permissions above. | Preserve tab isolation, OFF-by-default detection, user-requested fetch and original-byte download. |
-| v1.1 foundation (#54, #55) | No new permissions. | Capability spike and timed cue core must not change the manifest. |
-| v1.2 translation (#57–#61) | No extension permission is currently expected. | Use verified browser-native local APIs; no host access or remote service for inference. |
-| v1.3 overlay/editor (#62–#65, #67, #69) | No additional permission is approved by this roadmap. | Any specific page, scripting or host permission needs its own least-privilege proposal, user-consent path and human review before implementation. |
-| v2.0 recorded-media generation (#70–#75) | Required `storage`, `activeTab`, `offscreen` (approved 2026-12-19; no website/microphone/screen access). Optional `webRequest`, `scripting`, `tabCapture` (only for selected-tab listening on recorded video or live broadcast after explicit disclosed click), and HTTP/HTTPS host access. No `downloads`, `tabs`, microphone, or screen-capture permission. | All optional permissions remain user-initiated and scoped. Any further permission change requires a separate proposal and human approval. |
-| Post-v2.0 deferred candidates (#78) | No permission is approved. | Microphone, meeting and voice features need a separate maintainer decision after #75 and independent privacy/permission review. |
+| Foundation, never released by itself (#54, #55) | No new permissions. | Capability spike and timed cue core must not change the manifest. |
+| Translation, never released by itself (#57–#61) | No extension permission is currently expected. | Use verified browser-native local APIs; no host access or remote service for inference. |
+| Overlay/editor, never released by itself (#62–#65, #67, #69) | No additional permission is approved by this roadmap. | Any specific page, scripting or host permission needs its own least-privilege proposal, user-consent path and human review before implementation. |
+| v1.1.0 recorded-media generation (#70–#75) | Required `storage`, `activeTab`, `offscreen` (approved 2026-12-19; no website/microphone/screen access). Optional `webRequest`, `scripting`, `tabCapture` (only for selected-tab listening on recorded video or live broadcast after explicit disclosed click), and HTTP/HTTPS host access. No `downloads`, `tabs`, microphone, or screen-capture permission. | All optional permissions remain user-initiated and scoped. Any further permission change requires a separate proposal and human approval. |
+| Post-v1.1.0 deferred candidates (#78) | No permission is approved. | Microphone, meeting and voice features need a separate maintainer decision after #75 and independent privacy/permission review. |
 
 Any permission change requires concrete necessity, privacy and compatibility review, corresponding disclosure and human approval. Do not raise the Chrome 102 minimum to obtain an AI API; feature-detect newer APIs and retain existing core behavior in older supported Chrome.
 
@@ -92,7 +92,7 @@ Any permission change requires concrete necessity, privacy and compatibility rev
 - #7 remains independent, evidence-led subtitle detection and compatibility work. Reuse confirmed fixtures in #75; do not widen collection or claim support from AI milestones.
 - General image/asset discovery is outside FrilSub's purpose and belongs to FrilLens; #4–#6 remain outside this project scope.
 - #54 and #55 are completed foundations. #56/#61/#65/#69 are consolidated into #75.
-- #70 records historical native Prompt API audio NO-GO; #91 integrated the maintainer-approved local Whisper Base Q8 engine (`docs/LOCAL_STT_ENGINE.md`). #71–#74 are implemented and frozen for the v2.0.0 release candidate; final integrated validation is gated on #75 and publication approval on #85.
+- #70 records historical native Prompt API audio NO-GO; #91 integrated the maintainer-approved local Whisper Base Q8 engine (`docs/LOCAL_STT_ENGINE.md`). #71–#74 are implemented and frozen for the v1.1.0 release candidate; final integrated validation is gated on #75 and publication approval on #85.
 - #67/#69 cover focused existing/timed subtitle editing and its regression smoke, not a general AI assistant or v1.4 release. #66 stays deferred until post-v3.0; microphone, meeting and voice candidates stay under #78.
 
 ## Design and release guardrails

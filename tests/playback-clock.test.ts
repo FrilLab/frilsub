@@ -14,7 +14,10 @@ beforeEach(() => {
   vi.useFakeTimers({ now: 1_000_000 });
   sent.length = 0;
   focused = true;
-  vi.stubGlobal("document", { hasFocus: () => focused });
+  vi.stubGlobal(
+    "document",
+    Object.assign(new EventTarget(), { hasFocus: () => focused }),
+  );
   vi.stubGlobal("HTMLMediaElement", { HAVE_FUTURE_DATA: 3 });
   vi.stubGlobal("chrome", {
     runtime: {
@@ -87,6 +90,33 @@ describe("reports of the player's position", () => {
     focused = false;
     media.dispatchEvent(new Event("pause"));
     expect(sent.at(-1)?.anchor.away).toBe(true);
+  });
+
+  it("tells when another player gives protected sound", () => {
+    const other = { mediaKeys: {}, paused: false, muted: true, volume: 1 };
+    vi.stubGlobal("__frilsubPlayers", {
+      elements: new Map<string, unknown>([
+        ["p", { deref: () => media }],
+        ["other", { deref: () => other }],
+        ["gone", { deref: () => undefined }],
+      ]),
+    });
+    reportPlaybackInDocument("p", "job", true);
+    expect(sent.at(-1)?.anchor.protectedSound).toBeUndefined();
+    other.muted = false;
+    document.dispatchEvent(new Event("volumechange"));
+    expect(sent.at(-1)?.anchor).toMatchObject({
+      protectedSound: true,
+      drm: false,
+    });
+    other.paused = true;
+    vi.advanceTimersByTime(1_000);
+    media.dispatchEvent(new Event("timeupdate"));
+    expect(sent.at(-1)?.anchor.protectedSound).toBeUndefined();
+    const count = sent.length;
+    reportPlaybackInDocument("p", "job", false);
+    document.dispatchEvent(new Event("play"));
+    expect(sent).toHaveLength(count);
   });
 
   it("follows playback between reports, but not for long", () => {

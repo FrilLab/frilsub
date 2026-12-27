@@ -16,6 +16,8 @@ export interface PlaybackAnchor {
   readonly durationMs: number | null;
   readonly live: boolean;
   readonly drm: boolean;
+  /** Another player of the page gives protected sound, which is never used. */
+  readonly protectedSound?: boolean;
   /** The page is not in focus, so it may hide its video for now. */
   readonly away?: boolean;
 }
@@ -84,6 +86,14 @@ export function reportPlaybackInDocument(
 
   // Also greater than any epoch of an earlier report to the same job.
   let epoch = Date.now();
+  // The tab's sound includes that of every other player.
+  const hasProtectedSound = () =>
+    [...(scope.__frilsubPlayers?.elements.values() ?? [])].some((known) => {
+      const other = known.deref();
+      return Boolean(
+        other?.mediaKeys && !other.paused && !other.muted && other.volume > 0,
+      );
+    });
   let load = 0;
   let lastSentAt = 0;
   let delayed: ReturnType<typeof setTimeout> | undefined;
@@ -115,6 +125,7 @@ export function reportPlaybackInDocument(
               : null,
           live: media.duration === Number.POSITIVE_INFINITY,
           drm: Boolean(media.mediaKeys),
+          ...(hasProtectedSound() ? { protectedSound: true } : {}),
           ...(document.hasFocus() ? {} : { away: true }),
         },
       })
@@ -150,12 +161,23 @@ export function reportPlaybackInDocument(
   media.addEventListener("seeking", onJump);
   media.addEventListener("emptied", onEmptied);
   media.addEventListener("timeupdate", tick);
+  // Media events do not bubble, but they can be caught on the way down.
+  const onOther = (event: Event) => {
+    if (event.target !== media) send();
+  };
+  const otherEvents = ["play", "volumechange"];
+  for (const event of otherEvents) {
+    document.addEventListener(event, onOther, { capture: true });
+  }
   const stop = () => {
     clearTimeout(delayed);
     media.removeEventListener("seeking", onJump);
     media.removeEventListener("emptied", onEmptied);
     for (const event of events) media.removeEventListener(event, send);
     media.removeEventListener("timeupdate", tick);
+    for (const event of otherEvents) {
+      document.removeEventListener(event, onOther, { capture: true });
+    }
   };
   scope.__frilsubPlaybackReport = { jobId, stop };
   send();

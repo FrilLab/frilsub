@@ -11,6 +11,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Simplified popup and Settings UI: left-aligned Settings header with far-right Back button, 3-group layout (Language, Local models, General) with group-only separators, compact icon actions, and accessible help popovers across EN/KO/JA and light/dark themes.
 - One compact `[Source] → [Target]` control in the popup's subtitle toolbar, always visible and with the same codes, names and languages as the floating panel. It replaces the header globe and its language card, and offers every language of the translation catalog.
 - Translation models in Settings: choose any source and target language, see whether Chrome has the model, can download it or does not support the pair, and download or cancel it there. Recently used pairs are listed with their current state. Looking at a pair never downloads anything.
+- Download a missing translation model right under the languages of the subtitle toolbar, with progress and a way to stop. The line is there only while the chosen pair lacks its model.
 - Translate the text editor with Shift + Enter and go back the same way or with Escape. Typing or pasting on the translation continues in the original at the last caret position. The shortcut can be viewed, changed or switched off in Settings.
 - Lithuanian as a translation language.
 - Compact captions action in the popup header. The first start on a device says that FrilSub may listen to the tab, that sound stays local and how large the speech model is; afterwards the button's tooltip says so instead of a permanent line of text.
@@ -38,6 +39,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 - Show generated subtitles when their words are spoken. Sentence times now follow the pauses in the sound, two sentences in one long subtitle are separated where the speaker stops, and a subtitle disappears soon after its last word.
 - Keep the original readable, with the reason, when a translation fails or needs a download, and show a finished translation again after switching back from a language that could not be translated.
+- Listen to a broadcast although another player of the page holds the keys of a protected one. Sound is left out while such a player can be heard.
 - Go on listening to the tab after the user agrees to download the speech model, instead of failing at once.
 - Offer the video selector in the popup only when FrilSub cannot tell which video is meant, as the floating panel does, and name videos by number and length.
 - Keep found and generated subtitles usable after Chrome restarts the background worker, and when only the time or section in the page address changes.

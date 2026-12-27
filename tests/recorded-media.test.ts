@@ -261,6 +261,10 @@ describe("media recovered from the page", () => {
         "#EXTINF",
         '#EXT-X-KEY:METHOD=AES-128,URI="k"\n#EXTINF',
       ),
+      "https://v.example/keyed.m3u8": media(300).replace(
+        "#EXTINF",
+        '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="k",KEYFORMAT="com.example.drm"\n#EXTINF',
+      ),
     };
     const match = (...names: string[]) => matchLength(300_000, ...names);
     const matchLength = (lengthMs: number | null, ...names: string[]) =>
@@ -292,6 +296,21 @@ describe("media recovered from the page", () => {
     expect(await match("ad", "live")).toEqual({ kind: "none" });
     expect(await matchLength(null, "low")).toEqual({ kind: "none" });
     expect(await matchLength(null, "live", "locked")).toEqual({
+      kind: "unsupported",
+      reason: "drm",
+    });
+    // Pages can decrypt AES-128 themselves, so any player may be playing it.
+    expect(await matchLength(null, "live", "keyed", "locked")).toEqual({
+      kind: "unsupported",
+      reason: "drm",
+    });
+    expect(await matchLength(null, "live", "keyed")).toEqual({
+      kind: "unsupported",
+      reason: "drm",
+      besideOpenBroadcast: true,
+    });
+    // Without an open broadcast, the chosen player can be the encrypted one.
+    expect(await matchLength(null, "ad", "keyed")).toEqual({
       kind: "unsupported",
       reason: "drm",
     });

@@ -94,6 +94,8 @@ export type ManifestParseResult =
         | "audioTrackChoiceNeeded"
         | "audioTooLong";
       readonly reason: string;
+      /** Encrypted, and only a player that holds keys can play it. */
+      readonly needsKeySystem?: boolean;
     };
 
 const TRACK_CHOICE_NEEDED: ManifestParseResult = {
@@ -264,21 +266,20 @@ export function parseHlsManifest(
   }
 
   // Reject any DRM / encryption key immediately.
-  for (const line of lines) {
-    if (
-      line.startsWith("#EXT-X-KEY:") ||
-      line.startsWith("#EXT-X-SESSION-KEY:")
-    ) {
-      const attrs = parseHlsAttributes(line);
-      const method = (attrs.METHOD ?? "").toUpperCase();
-      if (method && method !== "NONE") {
-        return {
-          ok: false,
-          errorKey: "audioUnsupportedDrm",
-          reason: `Encrypted HLS stream (${method}) is unsupported.`,
-        };
-      }
-    }
+  const keys = lines
+    .filter((line) => /^#EXT-X-(?:SESSION-)?KEY:/.test(line))
+    .map(parseHlsAttributes)
+    .filter(({ METHOD = "" }) => METHOD && METHOD.toUpperCase() !== "NONE");
+  if (keys[0]) {
+    return {
+      ok: false,
+      errorKey: "audioUnsupportedDrm",
+      reason: `Encrypted HLS stream (${keys[0].METHOD?.toUpperCase()}) is unsupported.`,
+      // A page can decrypt the "identity" format by itself, without the browser.
+      needsKeySystem: keys.every(
+        ({ KEYFORMAT = "identity" }) => KEYFORMAT.toLowerCase() !== "identity",
+      ),
+    };
   }
 
   if (lines.some((l) => l.startsWith("#EXT-X-STREAM-INF:"))) {
@@ -554,6 +555,7 @@ export function parseDashManifest(
       ok: false,
       errorKey: "audioUnsupportedDrm",
       reason: "DRM-protected DASH manifest is unsupported.",
+      needsKeySystem: true,
     };
   }
   const mpdOpen = /<MPD\b[^>]*>/i.exec(xmlText)?.[0] ?? "";
@@ -1345,6 +1347,8 @@ type VodPlan =
     };
 
 /** Loads one manifest, following at most one HLS master -> media playlist hop. */
+const NEEDS_KEY_SYSTEM = "needs-key-system";
+
 async function loadVodPlan(
   manifestUrl: string,
   kind: AudioResourceKind,
@@ -1373,7 +1377,12 @@ async function loadVodPlan(
     const media = await fetchText(parsed.variantUrl);
     parsed = parseHlsManifest(media.text, media.finalUrl);
   }
-  if (!parsed.ok) throw new Error(parsed.errorKey);
+  if (!parsed.ok) {
+    throw new Error(
+      parsed.errorKey,
+      parsed.needsKeySystem ? { cause: NEEDS_KEY_SYSTEM } : undefined,
+    );
+  }
   if (parsed.kind === "master") throw new Error("audioUnsupportedStream");
   return {
     media:
@@ -1515,7 +1524,15 @@ export type ManifestMatch =
       readonly subtitles?: readonly ManifestSubtitleRendition[];
     }
   /** A stream of this page is encrypted, and no other one fits. */
-  | { readonly kind: "unsupported"; readonly reason: "drm" }
+  | {
+      readonly kind: "unsupported";
+      readonly reason: "drm";
+      /**
+       * Only a player that holds keys can play what is encrypted here, and an
+       * open broadcast is there as well.
+       */
+      readonly besideOpenBroadcast?: true;
+    }
   | { readonly kind: "none" };
 
 function manifestObservedInUrls(
@@ -1604,8 +1621,14 @@ export async function matchManifestToDuration(
       } catch (error) {
         const reason = error instanceof Error ? error.message : "";
         return reason === "audioUnsupportedDrm" ||
+          reason === "audioUnsupportedLive" ||
           reason === "audioTrackChoiceNeeded"
-          ? { manifest, reason }
+          ? {
+              manifest,
+              reason,
+              needsKeySystem:
+                error instanceof Error && error.cause === NEEDS_KEY_SYSTEM,
+            }
           : null;
       }
     }),
@@ -1649,8 +1672,16 @@ export async function matchManifestToDuration(
     loaded.flatMap((entry) =>
       entry && "reason" in entry && entry.reason === key ? [entry] : [],
     );
-  if (withReason("audioUnsupportedDrm").length > 0) {
-    return { kind: "unsupported", reason: "drm" };
+  const encrypted = withReason("audioUnsupportedDrm");
+  if (encrypted.length > 0) {
+    return {
+      kind: "unsupported",
+      reason: "drm",
+      ...(encrypted.every(({ needsKeySystem }) => needsKeySystem) &&
+      withReason("audioUnsupportedLive").length > 0
+        ? { besideOpenBroadcast: true }
+        : {}),
+    };
   }
   // The job on it ends by asking for the language, which is what is missing.
   const [undecided, ...others] = withReason("audioTrackChoiceNeeded");

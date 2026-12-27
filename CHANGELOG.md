@@ -38,6 +38,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 - Show generated subtitles when their words are spoken. Sentence times now follow the pauses in the sound, two sentences in one long subtitle are separated where the speaker stops, and a subtitle disappears soon after its last word.
 - Keep the original readable, with the reason, when a translation fails or needs a download, and show a finished translation again after switching back from a language that could not be translated.
+- Listen to a broadcast although another player of the page holds the keys of a protected one. Sound is left out while such a player can be heard.
 - Go on listening to the tab after the user agrees to download the speech model, instead of failing at once.
 - Offer the video selector in the popup only when FrilSub cannot tell which video is meant, as the floating panel does, and name videos by number and length.
 - Keep found and generated subtitles usable after Chrome restarts the background worker, and when only the time or section in the page address changes.

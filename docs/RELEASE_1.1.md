@@ -556,6 +556,25 @@ Google Chrome 159.0.8154.113 on macOS (arm64), Apple M2 with 8 GB, diagnostics b
 
 One sentence in an earlier English file with noise stays 5 s early, because the model ran it together with the one before without a full stop. Not tested: real sites, films with loud music or several voices, and other languages. For the two real speeches there are no known sentence times, only the pauses in the sound.
 
+### Review of the merged candidate, 2026-12-27
+
+Google Chrome 159 on macOS (arm64), Apple M2 with 8 GB, production build of `abdbec7`; `frilsub-1.1.0-chrome.zip` has SHA-256 `5d4fc770b43ccceed46829eb2a56008f6d648a6e103af01a3f62e47402425366`. Local synthetic pages, English to Korean, one run each. Except for the update, permissions were granted in the test copy's manifest, and the popup was opened as a page. This does not replace #75.
+
+| Checked | Result | Evidence |
+| --- | --- | --- |
+| Lint, types, unit tests, build, production dependencies | PASS | 625 tests; no known vulnerabilities; the ZIP equals the build, without source maps |
+| Update from 1.0.2 in one profile | PASS | Same ID, stored settings kept, starts OFF, no optional permission, model or hidden page by itself |
+| MP4 of 160 s and on-demand HLS | PASS | 40 and 30 lines, all translated; first translation after 4–6 s; right line after jumps |
+| TXT, SRT and VTT of generated subtitles, TXT of the text editor | PASS | Every line present, 40 of 40 timed |
+| Open broadcast | PASS | 8 translated lines in 38 s, 1 missed; nothing captured after the panel was closed |
+| Encrypted broadcast (AES-128) seen before the click | PASS | Refused, nothing captured |
+| The same, seen only after the click | Fixed | Was heard before; now listening ends after about 5 s with the refusal and no line |
+| Captions that are turned off; a player without captions or file | PASS | Read and turned off again; heard |
+| Captions, languages, panel, fullscreen, text editor, Settings | PASS | English, Korean and Japanese display language |
+| Popup after a translation that Chrome does not offer | Fixed | Stayed at "Translating…" over an empty text; now shows the original and the reason |
+
+Not tested: real sites, Chrome's own permission questions and the toolbar popup, Chrome before 159, Windows, and a recorded encrypted stream whose playlist the page asked for before detection was on. FrilSub cannot see such a playlist, so it may offer to listen.
+
 ## Maintainer decisions
 
 Approved on 2026-12-18:

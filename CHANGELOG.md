@@ -95,6 +95,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 ### Changed
 
 - Make subtitles without opening an extension tab in Chrome 116 and later. This adds the `offscreen` permission, which shows no warning. Older versions keep the background tab.
+- Fewer lines of advice in the popup and the floating panel. They state what is the case, such as "No subtitles detected.", and the guide in Settings explains the rest.
 - Stop listening when another video takes over, instead of starting again with that video.
 - Show the first subtitles of a longer video sooner, starting where the user is watching.
 - After a jump in the video, make subtitles for the new position next, also without the floating panel. Work that nobody waits for any more is stopped.

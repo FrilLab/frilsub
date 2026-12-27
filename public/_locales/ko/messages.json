@@ -287,9 +287,6 @@
   "translatingSubtitles": {
     "message": "번역 중…"
   },
-  "translationEmptyHint": {
-    "message": "대상 언어를 선택하면 로컬에서 자동으로 번역됩니다."
-  },
   "translationConsentPrompt": {
     "message": "번역을 위해 이 기기에 로컬 번역 모델을 다운로드할까요?"
   },
@@ -333,22 +330,16 @@
     "message": "자막 패널 닫기"
   },
   "panelNotTranslatedYet": {
-    "message": "아직 번역되지 않았습니다. 대상 언어를 선택하세요."
+    "message": "아직 번역되지 않았습니다."
   },
   "panelUntimedHint": {
     "message": "동기화 재생에 필요한 타임스탬프가 없습니다."
   },
   "panelHintDetectionOff": {
-    "message": "자막을 찾으려면 FrilSub에서 감지를 켜세요."
-  },
-  "panelHintCanGenerate": {
-    "message": "감지된 자막이 없습니다. 번역을 눌러 로컬에서 생성할 수 있습니다."
+    "message": "감지가 꺼져 있습니다."
   },
   "panelHintUnsupportedStream": {
     "message": "이 플레이어는 미디어를 제공하지 않습니다. 툴바의 FrilSub를 열어 탭 소리로 자막을 만드세요."
-  },
-  "panelHintNoSubtitles": {
-    "message": "감지된 자막이 없습니다. 자막을 켠 상태로 동영상을 재생하세요."
   },
   "panelConsentNeeded": {
     "message": "로컬 모델을 내려받아야 합니다. 도구 모음에서 FrilSub를 열어 허용하세요."
@@ -375,10 +366,7 @@
     "message": "중지"
   },
   "listenMuted": {
-    "message": "동영상이 음소거되어 있습니다. 소리를 켜야 자막이 만들어집니다."
-  },
-  "listenWaiting": {
-    "message": "동영상을 재생하면 자막이 만들어집니다."
+    "message": "동영상이 음소거되어 있습니다."
   },
   "listenNeedsClick": {
     "message": "이 페이지에서 툴바의 FrilSub 아이콘을 눌러 연 다음 다시 시작하세요."

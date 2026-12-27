@@ -287,9 +287,6 @@
   "translatingSubtitles": {
     "message": "翻訳中…"
   },
-  "translationEmptyHint": {
-    "message": "翻訳先言語を選ぶとローカルで自動翻訳されます。"
-  },
   "translationConsentPrompt": {
     "message": "翻訳するためにローカル翻訳モデルをこのデバイスへダウンロードしますか？"
   },
@@ -333,22 +330,16 @@
     "message": "字幕パネルを閉じる"
   },
   "panelNotTranslatedYet": {
-    "message": "未翻訳です。翻訳先言語を選択してください。"
+    "message": "未翻訳です。"
   },
   "panelUntimedHint": {
     "message": "同期再生に必要なタイムスタンプがありません。"
   },
   "panelHintDetectionOff": {
-    "message": "字幕を検出するには FrilSub で検出をオンにしてください。"
-  },
-  "panelHintCanGenerate": {
-    "message": "字幕が検出されていません。翻訳をクリックしてローカルで生成できます。"
+    "message": "検出がオフです。"
   },
   "panelHintUnsupportedStream": {
     "message": "このプレーヤーはメディアを提供していません。ツールバーの FrilSub を開き、タブの音声から字幕を作成してください。"
-  },
-  "panelHintNoSubtitles": {
-    "message": "字幕が検出されていません。字幕を有効にして動画を再生してください。"
   },
   "panelConsentNeeded": {
     "message": "ローカルモデルのダウンロードが必要です。ツールバーから FrilSub を開いて許可してください。"
@@ -375,10 +366,7 @@
     "message": "停止"
   },
   "listenMuted": {
-    "message": "動画がミュートされています。音を出すと字幕が作成されます。"
-  },
-  "listenWaiting": {
-    "message": "動画を再生すると字幕が作成されます。"
+    "message": "動画がミュートされています。"
   },
   "listenNeedsClick": {
     "message": "このページでツールバーの FrilSub を開いてから、もう一度開始してください。"

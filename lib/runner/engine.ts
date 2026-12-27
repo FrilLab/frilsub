@@ -1032,18 +1032,9 @@ async function executeGenerationInsideTask(
       };
     };
 
-    // A live job can only go on while the video plays with its sound on.
+    // A muted video looks as if it played, but gives nothing to hear.
     const noticeFor = () =>
-      live
-        ? {
-            noticeKey:
-              heardState === "muted"
-                ? "listenMuted"
-                : heardState === "waiting"
-                  ? "listenWaiting"
-                  : null,
-          }
-        : {};
+      live ? { noticeKey: heardState === "muted" ? "listenMuted" : null } : {};
     let lastSnapSentAt = 0;
     let lastCheckpointAt = Date.now();
     let checkpointedMs = -1;

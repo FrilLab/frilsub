@@ -47,8 +47,6 @@ export interface FloatingPanelLabels {
   readonly autoLanguage: string;
   readonly videoPlayer: string;
   readonly hintDetectionOff: string;
-  readonly hintCanGenerate: string;
-  readonly hintUnsupportedStream: string;
   readonly hintNoSubtitles: string;
   readonly notTranslatedYet: string;
   readonly consentNeededInTab: string;
@@ -2105,15 +2103,10 @@ export function mountFloatingSubtitlePanel(
       if (!activeText) statusText = pendingText(timeMs);
     } else {
       if (!payload.hasOriginalTrack) {
-        if (payload.emptyHintKind === "detection_off") {
-          statusText = payload.labels.hintDetectionOff;
-        } else if (payload.emptyHintKind === "can_generate") {
-          statusText = payload.labels.hintCanGenerate;
-        } else if (payload.emptyHintKind === "unsupported_stream") {
-          statusText = payload.labels.hintUnsupportedStream;
-        } else {
-          statusText = payload.labels.hintNoSubtitles;
-        }
+        statusText =
+          payload.emptyHintKind === "detection_off"
+            ? payload.labels.hintDetectionOff
+            : payload.labels.hintNoSubtitles;
       } else if (!payload.hasOriginalTiming) {
         statusText = payload.labels.untimedSubtitlesHint;
       } else if (payload.view === "translated" && !payload.hasTranslatedTrack) {

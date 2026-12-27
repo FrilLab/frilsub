@@ -8,7 +8,6 @@ export function SubtitlePreview({
   disabled = false,
   readOnly = false,
   maxLength,
-  placeholder,
   onChange,
 }: {
   text: string;
@@ -16,7 +15,6 @@ export function SubtitlePreview({
   disabled?: boolean;
   readOnly?: boolean;
   maxLength: number;
-  placeholder?: string;
   onChange: (text: string) => void;
 }) {
   return (
@@ -29,7 +27,6 @@ export function SubtitlePreview({
       ) : (
         <Textarea
           aria-label={uiMessage("previewLabel")}
-          placeholder={placeholder ?? ""}
           disabled={disabled}
           readOnly={readOnly}
           maxLength={maxLength}

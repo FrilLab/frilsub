@@ -1,4 +1,7 @@
-import { translationLanguageOptions } from "../ai/languages";
+import {
+  formatTranslationLanguageLabel,
+  translationLanguageOptions,
+} from "../ai/languages";
 import { uiMessage } from "../ui-locale";
 import {
   type FailureStage,
@@ -76,7 +79,6 @@ export function buildFloatingPanelLabels(
       "Generate & translate",
     ),
     translating: i18n("translatingSubtitles", "Translating…"),
-    cancelJob: i18n("cancelAi", "Cancel"),
     // Closing also stops viewing-only work, so the button says when it will.
     close: closeStopsJob
       ? i18n("closePanelAndStop", "Close and stop processing")
@@ -85,30 +87,9 @@ export function buildFloatingPanelLabels(
     targetLanguage: i18n("targetLanguage", "Target"),
     autoLanguage: i18n("languageAuto", "Auto"),
     videoPlayer: i18n("videoPlayer", "Video"),
-    hintDetectionOff: i18n(
-      "panelHintDetectionOff",
-      "Turn ON detection in FrilSub to find subtitles.",
-    ),
-    hintCanGenerate: i18n(
-      "panelHintCanGenerate",
-      "No captions detected. Click Translate to generate locally.",
-    ),
-    hintUnsupportedStream: i18n(
-      "panelHintUnsupportedStream",
-      "This player does not expose its audio. If it has captions, turn them off and on.",
-    ),
-    hintNoSubtitles: i18n(
-      "panelHintNoSubtitles",
-      "No subtitles detected yet. Play the video with captions enabled.",
-    ),
-    notTranslatedYet: i18n(
-      "panelNotTranslatedYet",
-      "Not translated yet. Click Translate.",
-    ),
-    consentNeededInTab: i18n(
-      "panelConsentNeeded",
-      "A local model download is needed. Open FrilSub from the toolbar to allow it.",
-    ),
+    hintDetectionOff: i18n("panelHintDetectionOff", "Detection is OFF."),
+    hintNoSubtitles: i18n("emptyTitle", "No subtitles detected."),
+    notTranslatedYet: i18n("panelNotTranslatedYet", "Not translated yet."),
     untimedSubtitlesHint: i18n(
       "panelUntimedHint",
       "Timestamps are unavailable for synchronized playback.",
@@ -117,42 +98,36 @@ export function buildFloatingPanelLabels(
     chooseSource: i18n("panelChooseSource", "Choose subtitles"),
     resume: i18n("resumeRemaining", "Generate the rest"),
     openPopup: i18n("panelOpenPopup", "Open FrilSub"),
-    downloadSpeechModel: i18n("downloadAndGenerate", "Download & generate"),
   };
 }
 
-/**
- * The model download a job waits for. The panel can ask for the speech model.
- * Chrome allows a translation model, and a tab's sound, only from the popup.
- */
+/** The model download a job waits for; a click in the panel allows it. */
 function pendingConsent(
   state: TabPanelState,
 ): FloatingPanelPayload["consent"] | undefined {
-  const job = state.activeJob;
-  const speech = state.generationStatus.state === "needs_consent";
-  if (!speech && state.translationStatus.state !== "needs_consent") {
-    return undefined;
-  }
-  if (!speech || job?.sourceId.startsWith("tab-audio:")) {
+  const download = i18n("download", "Download");
+  if (state.generationStatus.state === "needs_consent") {
+    const megabytes = Math.round(
+      (state.activeJob?.pendingModelSizeBytes ?? 76 * 1024 * 1024) /
+        (1024 * 1024),
+    );
+    const size = `${megabytes} MB`;
     return {
-      kind: "popup",
+      label: `${download}: ${i18n("settingsSpeechModel", "Speech model")} (${size})`,
+      size,
       text: i18n(
-        "panelConsentNeeded",
-        "A local model download is needed. Open FrilSub from the toolbar to allow it.",
+        "sttConsentPrompt",
+        "Download the local speech model on this device to generate subtitles?",
+        size,
       ),
     };
   }
-  const megabytes = Math.round(
-    (job?.pendingModelSizeBytes ?? 76 * 1024 * 1024) / (1024 * 1024),
-  );
-  return {
-    kind: "speech",
-    text: i18n(
-      "sttConsentPrompt",
-      "Download the local speech model on this device to generate subtitles?",
-      `${megabytes} MB`,
-    ),
-  };
+  if (state.translationStatus.state !== "needs_consent") return undefined;
+  const pair = [
+    state.sourceLanguage || state.detectedSourceLanguage,
+    state.targetLanguage,
+  ].map((code) => (code ? formatTranslationLanguageLabel(code) : ""));
+  return { label: `${download}: ${pair.join(" → ").trim()}` };
 }
 
 export function buildFloatingPanelPayload(
@@ -304,7 +279,9 @@ export function buildFloatingPanelPayload(
     ...(listening && state.activeJob?.noticeKey
       ? { noticeMessage: i18n(state.activeJob.noticeKey, "") }
       : options?.waitsForVideo
-        ? { noticeMessage: i18n("listenWaiting", "Play the video.") }
+        ? {
+            noticeMessage: i18n("generatingSubtitles", "Generating subtitles…"),
+          }
         : broadcastNotice
           ? { noticeMessage: i18n(broadcastNotice, "") }
           : {}),

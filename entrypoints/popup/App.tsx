@@ -12,12 +12,12 @@ import { CueEditor } from "../../components/cue-editor";
 import { GuideView } from "../../components/guide-view";
 import { JobProgress } from "../../components/job-progress";
 import { MemoEditor } from "../../components/memo-editor";
+import type { PreparePairOptions } from "../../components/pair-model";
 import { SettingsView } from "../../components/settings-view";
 import { StartAction } from "../../components/start-action";
 import { SubtitleList } from "../../components/subtitle-list";
 import { SubtitlePreview } from "../../components/subtitle-preview";
 import { SubtitleToolbar } from "../../components/subtitle-toolbar";
-import type { PreparePairOptions } from "../../components/translation-models";
 import { Button } from "../../components/ui/button";
 import { Separator } from "../../components/ui/separator";
 import { Spinner } from "../../components/ui/spinner";
@@ -536,13 +536,6 @@ export default function App() {
     tabUrl,
     documentId: panelState?.documentId ?? null,
   }).some(isUsableSubtitle);
-  // Listening only moves while the video plays with its sound on; say why it waits.
-  const listenNotice =
-    activeJob?.noticeKey === "listenMuted"
-      ? "listenMuted"
-      : activeJob?.noticeKey === "listenWaiting"
-        ? "listenWaiting"
-        : null;
 
   const sortedItems = useMemo(
     () => sortSubtitlesByLanguagePreference(items),
@@ -2898,9 +2891,11 @@ export default function App() {
                     <span className="listening-indicator">
                       <span className="listening-dot" aria-hidden="true" />
                       <span className="truncate">
-                        {listenNotice
-                          ? message(listenNotice)
-                          : message("listeningToTab")}
+                        {message(
+                          activeJob?.noticeKey === "listenMuted"
+                            ? "listenMuted"
+                            : "listeningToTab",
+                        )}
                       </span>
                     </span>
                     <Button
@@ -3059,6 +3054,10 @@ export default function App() {
                 targetLanguage={targetLanguage}
                 onChangeSourceLanguage={changeSourceLanguage}
                 onChangeTargetLanguage={changeTargetLanguage}
+                {...(needsTranslationConsent || isTranslating
+                  ? {}
+                  : { onPreparePair: handlePreparePair })}
+                modelRecheck={preparations}
                 translating={isTranslating}
                 canCopy={Boolean(displayText)}
                 onCopy={() => void copy()}
@@ -3268,11 +3267,6 @@ export default function App() {
                   readOnly={view !== "original" || isGenerating}
                   loading={loading}
                   maxLength={MAX_DRAFT_LENGTH}
-                  placeholder={
-                    view === "translated" && !translatedTrack
-                      ? message("translationEmptyHint")
-                      : ""
-                  }
                   onChange={changeText}
                 />
               )}
@@ -3306,6 +3300,10 @@ export default function App() {
                 onChangeTargetLanguage={(lang) =>
                   void handleChangeMemoTargetLanguage(lang)
                 }
+                {...(memoNeedsConsent || memoTranslating
+                  ? {}
+                  : { onPreparePair: handlePreparePair })}
+                modelRecheck={preparations}
                 translating={memoTranslating}
                 canCopy={Boolean(memoDisplayText)}
                 onCopy={() => void copyMemo()}

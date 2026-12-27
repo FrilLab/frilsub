@@ -11,6 +11,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Simplified popup and Settings UI: left-aligned Settings header with far-right Back button, 3-group layout (Language, Local models, General) with group-only separators, compact icon actions, and accessible help popovers across EN/KO/JA and light/dark themes.
 - One compact `[Source] → [Target]` control in the popup's subtitle toolbar, always visible and with the same codes, names and languages as the floating panel. It replaces the header globe and its language card, and offers every language of the translation catalog.
 - Translation models in Settings: choose any source and target language, see whether Chrome has the model, can download it or does not support the pair, and download or cancel it there. Recently used pairs are listed with their current state. Looking at a pair never downloads anything.
+- Download a missing translation model right under the languages of the subtitle toolbar, with progress and a way to stop. The line is there only while the chosen pair lacks its model.
 - Translate the text editor with Shift + Enter and go back the same way or with Escape. Typing or pasting on the translation continues in the original at the last caret position. The shortcut can be viewed, changed or switched off in Settings.
 - Lithuanian as a translation language.
 - Compact captions action in the popup header. The first start on a device says that FrilSub may listen to the tab, that sound stays local and how large the speech model is; afterwards the button's tooltip says so instead of a permanent line of text.
@@ -96,7 +97,9 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 
 ### Changed
 
+- Get a missing speech or translation model with one download button in the floating panel's bar. The popup no longer opens for it, and one click gets both models when the spoken language is chosen.
 - Make subtitles without opening an extension tab in Chrome 116 and later. This adds the `offscreen` permission, which shows no warning. Older versions keep the background tab.
+- Fewer lines of advice in the popup and the floating panel. They state what is the case, such as "No subtitles detected.", and the guide in Settings explains the rest.
 - Stop listening when another video takes over, instead of starting again with that video.
 - Show the first subtitles of a longer video sooner, starting where the user is watching.
 - After a jump in the video, make subtitles for the new position next, also without the floating panel. Work that nobody waits for any more is stopped.

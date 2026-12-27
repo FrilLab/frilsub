@@ -123,8 +123,6 @@ it("keeps routine overlay status free of cancel controls and numerical lag label
   const overlay = readFileSync("lib/video/overlay.ts", "utf8");
   expect(overlay).not.toContain("late-note");
   expect(overlay).not.toContain("secondsBehind");
-  expect(overlay).toContain(
-    'const cancelDisplay = waitsForConsent ? "" : "none"',
-  );
+  expect(overlay).not.toContain("PANEL_CANCEL_JOB");
   expect(overlay).toContain('type: "PANEL_CLOSED_BY_USER"');
 });

@@ -16,6 +16,7 @@ import { TranslatorSessionPool } from "../ai/session-pool";
 import { detectSubtitleLanguage } from "../ai/subtitle-language";
 import { translateSubtitleTrack } from "../ai/translation-job";
 import {
+  prepareRouteTranslator,
   resolveTranslationRoute,
   type TranslationRoutePlan,
 } from "../ai/translation-route";
@@ -23,6 +24,7 @@ import {
   askPopupForPreparation,
   awaitPreparedRoute,
   QUIET_START_MS,
+  type TranslationPreparation,
 } from "../ai/translation-wait";
 import type { BroadcastEnd, LiveAudioState } from "../audio/live-window-source";
 import { openPageBlobReader, type PageBlobPart } from "../audio/page-blob";
@@ -121,7 +123,7 @@ type CancelJobCommand = {
 };
 
 type ConfirmConsentCommand = {
-  type: "RUNNER_CONFIRM_STT_CONSENT";
+  type: "RUNNER_CONFIRM_STT_CONSENT" | "RUNNER_CONFIRM_TRANSLATION_CONSENT";
   tabId: number;
   jobId: string;
 };
@@ -336,6 +338,45 @@ function sendUpdate(
       stayConnected();
       scheduleIdleCloseCheck();
     });
+}
+
+/** A translation model that this page is getting after a click in the panel. */
+let ownPreparation: TranslationPreparation | null = null;
+
+const translationPreparation = async () =>
+  ownPreparation ?? (await askPopupForPreparation());
+
+/**
+ * Gets the translation model within the click that allowed the speech model,
+ * so that nobody has to click again later. The job waits for it by itself, and
+ * asks if this fails.
+ */
+async function prepareTranslationWithClick(
+  sourceLanguage: string,
+  targetLanguage: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (ownPreparation || !navigator.userActivation?.isActive) return;
+  const preparation: { progress?: number } = {};
+  ownPreparation = preparation;
+  try {
+    const plan = await resolveTranslationRoute({
+      sourceLanguage,
+      targetLanguage,
+    });
+    if (!plan.requiresDownload) return;
+    const prepared = await prepareRouteTranslator(plan, {
+      signal,
+      onStateChange: ({ progress }) => {
+        if (progress !== undefined) preparation.progress = progress;
+      },
+    });
+    if (prepared.ok) prepared.translator.destroy();
+  } catch {
+    // The job finds the model missing and asks for it.
+  } finally {
+    ownPreparation = null;
+  }
 }
 
 async function resolveTargetLanguageForJob(
@@ -579,6 +620,13 @@ async function executeGenerationInsideTask(
           onConfirm: () => {
             task.pendingConsent = undefined;
             showTasks();
+            if (cmd.withTranslation && cmd.sourceLanguage) {
+              void prepareTranslationWithClick(
+                cmd.sourceLanguage,
+                cmd.targetLanguage,
+                controller.signal,
+              );
+            }
             // Resume on the same active task & jobId without emitting cancelled.
             void executeGenerationInsideTask(task, {
               ...cmd,
@@ -1023,8 +1071,16 @@ async function executeGenerationInsideTask(
         : undefined;
 
     let targetLanguage = cmd.targetLanguage;
+    // A delayed snapshot may still carry the question that a click has answered.
+    let answeredPlan: ProgressiveJobSnapshot["pendingTranslationPlan"];
+    const translationStageOf = (snap: ProgressiveJobSnapshot) =>
+      snap.translationStage === "download_required" &&
+      answeredPlan !== undefined &&
+      snap.pendingTranslationPlan === answeredPlan
+        ? "downloading"
+        : snap.translationStage;
     const offerTranslationDownload = (snap: ProgressiveJobSnapshot) => {
-      const needed = snap.translationStage === "download_required";
+      const needed = translationStageOf(snap) === "download_required";
       if (needed === (task.pendingConsent?.kind === "translation")) return;
       if (!needed) {
         task.pendingConsent = undefined;
@@ -1045,25 +1101,20 @@ async function executeGenerationInsideTask(
         buttonKey: "translationDownloadAndRun",
         onConfirm: () => {
           dismiss();
+          answeredPlan = snap.pendingTranslationPlan;
           // Runs inside the click, so Chrome allows the model download.
           task.setTranslation?.(targetLanguage, true);
+          // Chrome may take seconds to tell of it; the click shows at once.
+          lastReportedTrStage = "downloading";
+          reportProgress();
         },
         onCancel: dismiss,
       };
     };
 
-    // A live job can only go on while the video plays with its sound on.
+    // A muted video looks as if it played, but gives nothing to hear.
     const noticeFor = () =>
-      live
-        ? {
-            noticeKey:
-              heardState === "muted"
-                ? "listenMuted"
-                : heardState === "waiting"
-                  ? "listenWaiting"
-                  : null,
-          }
-        : {};
+      live ? { noticeKey: heardState === "muted" ? "listenMuted" : null } : {};
     let lastSnapSentAt = 0;
     let lastCheckpointAt = Date.now();
     let checkpointedMs = -1;
@@ -1127,7 +1178,8 @@ async function executeGenerationInsideTask(
       if (!isCurrent()) return;
       window.clearTimeout(snapTimer);
       const nowMs = Date.now();
-      const stageChanged = snap.translationStage !== lastReportedTrStage;
+      const translationStage = translationStageOf(snap);
+      const stageChanged = translationStage !== lastReportedTrStage;
       const isImmediate =
         stageChanged ||
         showsSoon(snap) ||
@@ -1146,7 +1198,7 @@ async function executeGenerationInsideTask(
       }
       lastSnapSentAt = nowMs;
       lastSnap = snap;
-      lastReportedTrStage = snap.translationStage;
+      lastReportedTrStage = translationStage;
       if (stageChanged) offerTranslationDownload(snap);
       const trErrorKey =
         snap.translationStage === "unsupported"
@@ -1207,7 +1259,7 @@ async function executeGenerationInsideTask(
         snap.pendingTranslationPlan?.kind === "pivot-en"
           ? { pendingRouteKind: snap.pendingTranslationPlan.kind }
           : {}),
-        translationStage: snap.translationStage,
+        translationStage,
         ...(trErrorKey ? { translationErrorKey: trErrorKey } : {}),
         translationFailedIds: snap.failedTranslationCueIds,
       });
@@ -1268,7 +1320,7 @@ async function executeGenerationInsideTask(
         task.onJump = () => controls.playheadJumped();
       },
       allowTranslationDownload: cmd.allowTranslationDownload,
-      translationPreparation: askPopupForPreparation,
+      translationPreparation,
       getPriorityStartMs: () => playheadOf(task),
       ...(resumePartial
         ? {
@@ -1579,7 +1631,7 @@ async function executeTranslationInsideTask(
       }));
     if (plan.requiresDownload && !navigator.userActivation?.isActive) {
       plan = await awaitPreparedRoute(plan, {
-        preparation: askPopupForPreparation,
+        preparation: translationPreparation,
         signal: controller.signal,
         onWaiting: ({ progress }) => {
           if (isCurrent()) reportDownload(progress);
@@ -1876,6 +1928,20 @@ export function startRunner(runnerHost: RunnerHost): void {
         const consent = task?.jobId === cmd.jobId ? task.pendingConsent : null;
         if (consent?.kind === "stt") consent.onConfirm();
         sendResponse({ ok: consent?.kind === "stt" });
+        return;
+      }
+      if (cmd.type === "RUNNER_CONFIRM_TRANSLATION_CONSENT") {
+        // Chrome passes a click in the panel on with the message, also through
+        // the service worker. Without it, no model can be downloaded here.
+        const task = activeTasks.get(cmd.tabId);
+        const consent = task?.jobId === cmd.jobId ? task.pendingConsent : null;
+        const confirms =
+          consent?.kind === "translation" &&
+          navigator.userActivation?.isActive === true;
+        if (confirms) consent.onConfirm();
+        // Without a question left, an earlier click has answered it.
+        const isAnswered = task?.jobId === cmd.jobId && !task.pendingConsent;
+        sendResponse({ ok: confirms || isAnswered });
         return;
       }
     },

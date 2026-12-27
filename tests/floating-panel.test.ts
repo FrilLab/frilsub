@@ -372,7 +372,7 @@ describe("floating subtitle panel helpers and shared state", () => {
       { type: "PANEL_REQUEST_TRANSLATE" },
       { type: "PANEL_REQUEST_TRANSLATE", resourceId: "a1", resume: true },
       { type: "PANEL_SELECT_SOURCE", kind: "generated", id: "g1" },
-      { type: "PANEL_CONFIRM_SPEECH_MODEL" },
+      { type: "PANEL_DOWNLOAD_MODEL" },
       { type: "PANEL_OPEN_POPUP" },
     ]) {
       expect(isPanelRuntimeMessage(valid)).toBe(true);
@@ -416,7 +416,7 @@ describe("floating subtitle panel helpers and shared state", () => {
     expect(error("translated")).toBeTruthy();
   });
 
-  it("asks for the speech model itself and sends the rest to the popup", () => {
+  it("offers every missing model itself, naming what is downloaded", () => {
     const state = createEmptyTabPanelState(1, 1, "https://a.test", "ko", "d");
     const asking = (
       sourceId: string,
@@ -426,6 +426,7 @@ describe("floating subtitle panel helpers and shared state", () => {
         {
           ...state,
           [needs]: { state: "needs_consent" },
+          detectedSourceLanguage: "ja",
           activeJob: {
             jobId: "j",
             kind: "generate-and-translate",
@@ -440,10 +441,18 @@ describe("floating subtitle panel helpers and shared state", () => {
           },
         },
         DEFAULT_FLOATING_PANEL_POSITION,
-      ).consent?.kind;
-    expect(asking("file", "generationStatus")).toBe("speech");
-    expect(asking("tab-audio:p", "generationStatus")).toBe("popup");
-    expect(asking("file", "translationStatus")).toBe("popup");
+      ).consent;
+    for (const source of ["file", "tab-audio:p"]) {
+      expect(asking(source, "generationStatus")).toMatchObject({
+        size: "76 MB",
+        text: expect.any(String),
+      });
+    }
+    // Chrome does not say how large its models are.
+    const translation = asking("file", "translationStatus");
+    expect(translation?.label).toContain("→");
+    expect(translation).not.toHaveProperty("size");
+    expect(translation).not.toHaveProperty("text");
     expect(
       buildFloatingPanelPayload(state, DEFAULT_FLOATING_PANEL_POSITION).consent,
     ).toBeUndefined();

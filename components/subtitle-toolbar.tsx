@@ -6,11 +6,18 @@ import {
   RotateCcw,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { uiMessage } from "../lib/ui-locale";
 import type { SubtitleViewMode } from "../lib/video/panel-state";
 import type { SubtitleExportFormat } from "../types/subtitle";
 import { LanguageControl } from "./language-control";
+import { MissingPairModel } from "./pair-model";
 import { Button } from "./ui/button";
 import { useDismiss } from "./use-dismiss";
 
@@ -29,6 +36,8 @@ export function SubtitleToolbar({
   onChangeSourceLanguage,
   onChangeTargetLanguage,
   onSwapLanguages,
+  onPreparePair,
+  modelRecheck,
   canCopy,
   onCopy,
   onClear,
@@ -54,6 +63,9 @@ export function SubtitleToolbar({
   onChangeSourceLanguage: (lang: string) => void;
   onChangeTargetLanguage: (lang: string) => void;
   onSwapLanguages?: (() => void) | undefined;
+  /** Left out while something else already offers or gets the model. */
+  onPreparePair?: ComponentProps<typeof MissingPairModel>["onPreparePair"];
+  modelRecheck?: unknown;
   translating: boolean;
   canCopy: boolean;
   onCopy: () => void;
@@ -83,6 +95,7 @@ export function SubtitleToolbar({
     }
   }, [canExport, openMenu]);
 
+  const knownSource = sourceLanguage || detectedSourceLanguage;
   const formats: readonly SubtitleExportFormat[] = ["txt", "srt", "vtt"];
   return (
     <div className="subtitle-toolbar-wrap" ref={toolbarRef}>
@@ -185,6 +198,14 @@ export function SubtitleToolbar({
           </Button>
         </div>
       </div>
+
+      {onPreparePair && knownSource && (
+        <MissingPairModel
+          pair={{ source: knownSource, target: targetLanguage }}
+          onPreparePair={onPreparePair}
+          recheck={modelRecheck}
+        />
+      )}
 
       {openMenu === "export" && (
         <div

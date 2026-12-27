@@ -12,12 +12,12 @@ import { CueEditor } from "../../components/cue-editor";
 import { GuideView } from "../../components/guide-view";
 import { JobProgress } from "../../components/job-progress";
 import { MemoEditor } from "../../components/memo-editor";
+import type { PreparePairOptions } from "../../components/pair-model";
 import { SettingsView } from "../../components/settings-view";
 import { StartAction } from "../../components/start-action";
 import { SubtitleList } from "../../components/subtitle-list";
 import { SubtitlePreview } from "../../components/subtitle-preview";
 import { SubtitleToolbar } from "../../components/subtitle-toolbar";
-import type { PreparePairOptions } from "../../components/translation-models";
 import { Button } from "../../components/ui/button";
 import { Separator } from "../../components/ui/separator";
 import { Spinner } from "../../components/ui/spinner";
@@ -3059,6 +3059,10 @@ export default function App() {
                 targetLanguage={targetLanguage}
                 onChangeSourceLanguage={changeSourceLanguage}
                 onChangeTargetLanguage={changeTargetLanguage}
+                {...(needsTranslationConsent || isTranslating
+                  ? {}
+                  : { onPreparePair: handlePreparePair })}
+                modelRecheck={preparations}
                 translating={isTranslating}
                 canCopy={Boolean(displayText)}
                 onCopy={() => void copy()}
@@ -3306,6 +3310,10 @@ export default function App() {
                 onChangeTargetLanguage={(lang) =>
                   void handleChangeMemoTargetLanguage(lang)
                 }
+                {...(memoNeedsConsent || memoTranslating
+                  ? {}
+                  : { onPreparePair: handlePreparePair })}
+                modelRecheck={preparations}
                 translating={memoTranslating}
                 canCopy={Boolean(memoDisplayText)}
                 onCopy={() => void copyMemo()}

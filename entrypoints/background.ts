@@ -3725,7 +3725,9 @@ async function handleRunnerMessage(
 
   if (message.type === "RUNNER_REPORT_PLAYBACK") {
     if (message.active) {
-      const state = await stateOfCurrentJob(message);
+      // After the updates sent before it: a job that just got the consent for
+      // the speech model counts as running only from its next one.
+      const state = await serial(() => stateOfCurrentJob(message));
       const player = state?.players.find(({ id }) => id === message.playerId);
       if (
         state?.activeJob?.playerId !== message.playerId ||
@@ -3744,7 +3746,7 @@ async function handleRunnerMessage(
 
   if (message.type === "RUNNER_GET_STREAM_ID") {
     // The sound of a tab is only for the listening job the user started there.
-    const state = await stateOfCurrentJob(message);
+    const state = await serial(() => stateOfCurrentJob(message));
     if (
       !state ||
       !isListening(state) ||

@@ -198,6 +198,7 @@ import {
   filterMeaningfulVideoPlayers,
   findPageMedia,
   hasSameVerifiedMediaIdentity,
+  isProtectionElsewhere,
   listMediaRequestsInDocument,
   seekVideoPlayer,
   selectPreferredVideoPlayer,
@@ -2760,6 +2761,7 @@ async function findSelectedPlayerSource(
     };
     return {
       player,
+      protectionElsewhere: isProtectionElsewhere(player, panel.players),
       documentId: panel.documentId,
       language: panel.sourceLanguage,
       knownFile: entries.find(
@@ -2811,6 +2813,13 @@ async function findSelectedPlayerSource(
       },
     },
   );
+  if (
+    match.kind === "unsupported" &&
+    match.besideOpenBroadcast &&
+    target.protectionElsewhere
+  ) {
+    return { kind: "none" };
+  }
   if (match.kind === "match" && match.subtitles?.length && isCurrent()) {
     await serial(async () => {
       if (!isCurrent()) return;

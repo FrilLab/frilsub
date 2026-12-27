@@ -354,6 +354,7 @@ export function createLiveWindowSource(
         startMs === null ||
         !anchor.playing ||
         anchor.volume === 0 ||
+        anchor.protectedSound ||
         !isThisMedia(anchor) ||
         replaying
       ) {
@@ -513,7 +514,7 @@ export function createLiveWindowSource(
       const next =
         anchor.volume === 0
           ? "muted"
-          : anchor.playing && isThisMedia(anchor)
+          : anchor.playing && !anchor.protectedSound && isThisMedia(anchor)
             ? "listening"
             : "waiting";
       if (next !== state && !(next === "waiting" && isAtEnd(anchor))) {

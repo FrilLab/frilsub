@@ -107,6 +107,27 @@ interface PlayerRegistry {
  * any finite duration > any visible video > first video. A silent loop only
  * comes before videos that are hidden or have no source.
  */
+/**
+ * Whether protected media of this page can only belong to another player: that
+ * one holds keys, while the chosen one plays without any.
+ */
+export function isProtectionElsewhere(
+  selected: VideoPlayer,
+  players: readonly VideoPlayer[],
+): boolean {
+  return (
+    !selected.drmProtected &&
+    !selected.paused &&
+    (selected.currentTimeMs ?? 0) > 0 &&
+    players.some(
+      (player) =>
+        player.id !== selected.id &&
+        player.drmProtected === true &&
+        (player.frameId ?? 0) === (selected.frameId ?? 0),
+    )
+  );
+}
+
 export function selectPreferredVideoPlayer(
   players: readonly VideoPlayer[],
 ): VideoPlayer | null {

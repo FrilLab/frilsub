@@ -8,6 +8,7 @@ import {
 import { addAudioResource, getTabAudioResources } from "../lib/audio/storage";
 import { assessTabMediaAvailability } from "../lib/video/media-association";
 import {
+  isProtectionElsewhere,
   selectPreferredVideoPlayer,
   type VideoPlayer,
 } from "../lib/video/players";
@@ -402,5 +403,35 @@ describe("video-to-audio association and segmented stream handling", () => {
     expect(selectPreferredVideoPlayer([hiddenPlaying, visiblePaused])?.id).toBe(
       "p2",
     );
+  });
+});
+
+describe("protection that belongs to another player", () => {
+  const playing: VideoPlayer = {
+    id: "doc:1",
+    duration: 20,
+    currentTimeMs: 5_000,
+    width: 640,
+    height: 360,
+    paused: false,
+    srcKind: "blob",
+  };
+  const keyed: VideoPlayer = { ...playing, id: "doc:2", drmProtected: true };
+
+  it.each([
+    ["another player holds keys", playing, [playing, keyed], true],
+    ["no player holds keys", playing, [playing], false],
+    ["the chosen one holds keys", keyed, [playing, keyed], false],
+    [
+      "both hold keys",
+      keyed,
+      [{ ...playing, drmProtected: true }, keyed],
+      false,
+    ],
+    ["nothing plays yet", { ...playing, currentTimeMs: 0 }, [keyed], false],
+    ["the chosen one is paused", { ...playing, paused: true }, [keyed], false],
+    ["it is in another frame", playing, [{ ...keyed, frameId: 3 }], false],
+  ])("%s", (_name, selected, players, expected) => {
+    expect(isProtectionElsewhere(selected, players)).toBe(expected);
   });
 });

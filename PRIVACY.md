@@ -1,6 +1,6 @@
 # FrilSub Privacy Policy
 
-Effective date: 2026-12-24 (applies to the FrilSub 2.0.0 release candidate; supersedes the 1.0.2 policy upon 2.0.0 publication).
+Last updated: 2026-12-27. Takes effect when FrilSub 1.1.0 is published; until then the policy for 1.0.2 applies.
 
 This Privacy Policy describes how FrilSub handles, uses, and protects user data.
 
@@ -19,6 +19,8 @@ Detected subtitle and media resource metadata (request URL, random ID, display l
 ### 2. Authorized subtitle and recorded-media retrieval
 
 `webRequest` never exposes response bodies. FrilSub fetches a registered subtitle or recorded-media URL only after an explicit user action (selecting a subtitle, downloading it, or clicking **Generate subtitles** / **Resume subtitles** / **Export**). Requests are sent directly from Chrome to the original host without reproducing cookies or authentication headers, subject to Chrome's host permissions and server access controls. When a page holds a video as an in-memory `blob:` URL, FrilSub reads bounded slices from that selected player only after the user requests subtitles; to disambiguate multi-track streams, FrilSub compares resource URLs observed on the page in memory without persisting or transmitting them. DRM-protected media and encrypted streams are refused.
+
+If no captions are found after the user clicks **Generate subtitles**, FrilSub may turn on the caption button of the selected player for a moment and turn it off again. The site then requests its caption file as it does when the viewer presses that button, and FrilSub reads that file as described above. FrilSub does not do this on page load, during detection, or for an export.
 
 ### 3. Temporary decoded audio and selected-tab listening
 
@@ -51,7 +53,7 @@ Saving a subtitle file (TXT, SRT, VTT, or unchanged original bytes) uses a tempo
 | `activeTab` | Required | Temporarily reads the active tab's URL when you open the popup to identify the site enabled with the ON switch. |
 | `offscreen` | Required | Runs local speech recognition and translation in a hidden extension document on Chrome 116+ without opening a tab; grants no access to websites, microphone, or screen. |
 | `webRequest` | Optional | Requested with HTTP/HTTPS host access on ON to observe subtitle/media URL and `Content-Type` metadata only (never response bodies). |
-| `scripting` | Optional | Requested on subtitle/overlay activation to discover video players, read playback time, and render the floating subtitle panel on enabled pages. |
+| `scripting` | Optional | Requested on subtitle/overlay activation to discover video players, turn on a selected player's own captions for a moment to read them, read playback time, and render the floating subtitle panel on enabled pages. |
 | `tabCapture` | Optional | Requested only on explicit subtitle generation to listen to the one selected tab when no readable captions or media source is exposed. |
 | `http://*/*`, `https://*/*` | Optional host access | Requested on ON so cross-origin subtitle/media servers can be detected and fetched after user action; monitoring stays strictly scoped to explicitly enabled site origins. |
 

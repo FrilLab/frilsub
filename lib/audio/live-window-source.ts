@@ -16,7 +16,7 @@ import {
 const RATE = DEFAULT_TARGET_SAMPLE_RATE;
 /**
  * Shortest piece to recognize while more audio keeps arriving. Shorter ones get
- * clearly more words wrong (docs/RELEASE_2.0.md). Recognizing a piece costs
+ * clearly more words wrong (docs/RELEASE_1.1.md). Recognizing a piece costs
  * about the same at any length, so a slow computer gets longer ones.
  */
 const MIN_PIECE_MS = 4_000;

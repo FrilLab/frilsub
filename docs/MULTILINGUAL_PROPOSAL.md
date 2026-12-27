@@ -1,14 +1,14 @@
-# Post-v2.0 Proposal: Mixed-Language Speech Recognition and Candidate Source Languages
+# Post-v1.1.0 Proposal: Mixed-Language Speech Recognition and Candidate Source Languages
 
-Status: **Deferred (post-v2.0)** — Not implemented in FrilSub v2.0.
+Status: **Deferred (post-v1.1.0)** — Not implemented in FrilSub v1.1.0.
 
-FrilSub v2.0 preserves single source-language selection (`Auto` or one explicit source language) alongside its existing automatic mixed-language handling in `lib/stt/progressive-pipeline.ts`. Multiple source-language selection is intentionally deferred until after the v2.0 release and maintainer review.
+FrilSub v1.1.0 preserves single source-language selection (`Auto` or one explicit source language) alongside its existing automatic mixed-language handling in `lib/stt/progressive-pipeline.ts`. Multiple source-language selection is intentionally deferred until after the v1.1.0 release and maintainer review.
 
 ## Problem statement
 
 Real-world recorded videos frequently contain more than one spoken language inside a single audio stream (for example, bilingual interviews, language-learning videos, technical lectures with code-switching, or international broadcasts). When a viewer knows the two or three languages spoken in a video, fully unconstrained automatic language detection can occasionally misclassify short utterances into acoustically similar languages, while pinning a single source language forces the speech decoder to mis-transcribe the secondary language.
 
-## Proposed post-v2.0 capabilities
+## Proposed post-v1.1.0 capabilities
 
 ### 1. Mixed-language speech recognition
 
@@ -43,11 +43,11 @@ Mixed-language speech within **one** audio track is fundamentally different from
 | --- | --- | --- |
 | Media structure | Separate audio streams in container or manifest (`AUDIO` group / AdaptationSet) | One audio stream containing code-switching or multiple speakers |
 | Selection point | Media acquisition / demuxing (choose one track by language tag or observed player rendition) | Speech recognition decoder (per-segment language ID across one decoded PCM stream) |
-| Existing v2.0 behavior | `loadSegmentedVodWindowedSource` / `openRecordedMediaSource` matches the active rendition or asks the user via `audioTrackChoiceNeeded` when ambiguous | Automatic window-level language tracking in `progressive-pipeline.ts` |
-| Proposed post-v2.0 handling | Keep track selection strictly at media acquisition; never mix samples from different dub tracks | Apply optional candidate-language constraints only after one audio track is selected |
+| Existing v1.1.0 behavior | `loadSegmentedVodWindowedSource` / `openRecordedMediaSource` matches the active rendition or asks the user via `audioTrackChoiceNeeded` when ambiguous | Automatic window-level language tracking in `progressive-pipeline.ts` |
+| Proposed post-v1.1.0 handling | Keep track selection strictly at media acquisition; never mix samples from different dub tracks | Apply optional candidate-language constraints only after one audio track is selected |
 
 ## Non-goals and guardrails
 
-- Do not add multi-select controls to the v2.0 popup toolbar or floating subtitle overlay.
+- Do not add multi-select controls to the v1.1.0 popup toolbar or floating subtitle overlay.
 - Do not introduce remote language-ID APIs, extra permissions, or automatic background model downloads.
-- Do not change v2.0 cache compatibility or break existing automatic mixed-language handling.
+- Do not change v1.1.0 cache compatibility or break existing automatic mixed-language handling.

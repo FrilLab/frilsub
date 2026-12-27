@@ -1,12 +1,12 @@
 # Chrome Web Store listing materials
 
-> **Publication status:** The currently published Chrome Web Store version is **1.0.2** (subtitle extraction, editing, copy, TXT export, and unchanged original download). The **2.0.0 candidate** copy below reflects the frozen v2.0.0 feature set and must only be published to the Chrome Web Store after [#75](https://github.com/FrilLab/frilsub/issues/75) passes and a maintainer approves the exact 2.0.0 package in [#85](https://github.com/FrilLab/frilsub/issues/85).
+> **Publication status:** The currently published Chrome Web Store version is **1.0.2** (subtitle extraction, editing, copy, TXT export, and unchanged original download). The **1.1.0 candidate** copy below reflects the v1.1.0 feature set and must only be published to the Chrome Web Store after [#75](https://github.com/FrilLab/frilsub/issues/75) passes and a maintainer approves the exact 1.1.0 package in [#85](https://github.com/FrilLab/frilsub/issues/85).
 
 Store URL: https://chromewebstore.google.com/detail/frilsub/nnakjafaekccmdndoalljpedkmcmkhfe
 
 Keep the recognizable extension name, single purpose (video subtitles and their language content), and natural localized descriptions. Do not append keyword lists, promotional superlatives, or unsupported compatibility claims.
 
-## English (2.0.0 candidate)
+## English (1.1.0 candidate)
 
 - Name: FrilSub - Subtitle Downloader
 - Short description: Extract, generate, edit, translate, copy, and download web video subtitles locally. Open source, no account required.
@@ -17,7 +17,7 @@ Keep the recognizable extension name, single purpose (video subtitles and their 
 Work with video subtitles for language study, lectures, or research directly on your device. FrilSub is an open-source Chrome extension for detecting, generating, translating, editing, and exporting web video subtitles without an account or paid AI API.
 
 Features:
-- Detect available caption tracks and subtitle requests on sites you turn ON, and download unchanged original subtitle files.
+- Detect available caption tracks and subtitle requests on sites you turn ON, read a player's captions when they are only turned off where possible, and download unchanged original subtitle files.
 - Generate subtitles locally on your device using Whisper speech recognition for authorized recorded videos without captions (or by listening to the selected tab when no readable media file is exposed, including supported live broadcasts).
 - Translate existing or generated subtitles locally with Chrome's built-in Translator API where supported.
 - Watch original or translated subtitles in a movable, resizable floating overlay synchronized to playback, including fullscreen.
@@ -36,7 +36,7 @@ Compatibility: Core subtitle detection and editing work on Chrome 102+. Backgrou
 
 Source code: https://github.com/FrilLab/frilsub
 
-## 한국어 (2.0.0 후보)
+## 한국어 (1.1.0 후보)
 
 - 이름: FrilSub - 동영상 자막 추출 및 다운로드
 - 간단한 설명: 웹 동영상 자막을 기기 내에서 추출·생성·편집·번역·복사 및 다운로드하세요. 계정이 필요 없는 오픈소스 도구입니다.
@@ -47,7 +47,7 @@ Source code: https://github.com/FrilLab/frilsub
 외국어 학습, 강의 정리, 자료 조사에 필요한 웹 동영상 자막을 기기 내에서 직접 다루어 보세요. FrilSub는 계정이나 유료 AI API 없이 자막을 감지, 생성, 번역, 편집하고 내보낼 수 있는 오픈소스 Chrome 확장 프로그램입니다.
 
 주요 기능:
-- 활성화한 사이트에서 기존 자막과 자막 요청을 감지하고 변경되지 않은 원본 파일을 그대로 다운로드합니다.
+- 활성화한 사이트에서 기존 자막과 자막 요청을 감지하고, 플레이어의 자막이 꺼져 있기만 하면 가능한 경우 읽어 오며, 변경되지 않은 원본 파일을 그대로 다운로드합니다.
 - 자막이 없는 녹화 동영상에서 로컬 Whisper 음성 인식으로 자막을 생성합니다(읽을 수 있는 오디오 파일이 없을 때는 지원하는 생방송을 포함해 선택한 탭 하나의 소리를 들어 생성할 수 있습니다).
 - 지원하는 환경에서 Chrome 내장 번역 API로 기존 자막과 생성 자막을 기기 내에서 번역합니다.
 - 이동·크기 조절이 가능한 플로팅 자막 오버레이로 전체화면을 포함해 재생 위치에 맞춘 원문·번역 자막을 시청합니다.
@@ -66,7 +66,7 @@ Source code: https://github.com/FrilLab/frilsub
 
 소스 코드: https://github.com/FrilLab/frilsub
 
-## 日本語 (2.0.0 候補)
+## 日本語 (1.1.0 候補)
 
 - 名前: FrilSub - 字幕ダウンローダー
 - 短い説明: ウェブ動画の字幕を端末内で抽出・生成・編集・翻訳・コピー・保存。アカウント不要のオープンソース拡張機能です。
@@ -77,7 +77,7 @@ Source code: https://github.com/FrilLab/frilsub
 語学学習や講義ノート、資料整理に必要なウェブ動画の字幕を端末内で扱えます。FrilSub は、アカウント登録や有料 AI API なしで字幕の検出・生成・翻訳・編集・エクスポートができるオープンソースの Chrome 拡張機能です。
 
 主な機能:
-- 有効にしたサイトで既存の字幕トラックや字幕リクエストを検出し、変更されていない元の字幕ファイルをダウンロードします。
+- 有効にしたサイトで既存の字幕トラックや字幕リクエストを検出し、プレーヤーの字幕がオフになっているだけの場合は可能な範囲で読み取り、変更されていない元の字幕ファイルをダウンロードします。
 - 字幕のない録画動画からローカル Whisper 音声認識で字幕を生成します（直接読める音声がない場合は、対応するライブ配信を含め選択したタブの音声を聞き取って生成できます）。
 - 対応環境では Chrome 組み込みの Translator API を使い、既存・生成字幕を端末内でローカル翻訳します。
 - 移動・リサイズ可能なフローティング字幕オーバーレイで、フルスクリーンを含めて再生位置に同期した原文・翻訳字幕を表示します。
@@ -104,7 +104,7 @@ Source code: https://github.com/FrilLab/frilsub
 | `activeTab` | Required | Temporarily reads the active tab URL on popup open to identify the site enabled with the ON switch without requesting `tabs`. |
 | `offscreen` | Required | Runs local speech recognition and translation inside a hidden extension document on Chrome 116+ so no background tab needs to be opened. Grants no access to websites, microphone, or screen. |
 | `webRequest` | Optional | Requested with HTTP/HTTPS host access on ON to inspect request URLs and response `Content-Type` headers for subtitle/media candidates (never reads response bodies). |
-| `scripting` | Optional | Requested when generating subtitles or opening the overlay to inspect authorized video players, sync playback time, and render the floating subtitle panel. |
+| `scripting` | Optional | Requested when generating subtitles or opening the overlay to inspect authorized video players, turn on a selected player's own captions for a moment to read them, sync playback time, and render the floating subtitle panel. |
 | `tabCapture` | Optional | Requested only when the user clicks the disclosed Generate subtitles action for a video/broadcast whose audio cannot be read directly; listens strictly to that one selected tab with visible status and Stop control. |
 | `http://*/*`, `https://*/*` | Optional host access | Requested on ON so cross-origin subtitle and recorded-media servers can be detected and fetched after explicit user action. Monitoring remains limited to explicitly enabled site origins. |
 
@@ -112,6 +112,6 @@ No `downloads`, `clipboardWrite`, `clipboardRead`, `tabs`, microphone, or screen
 
 ## Screenshots and assets
 
-Real UI screenshots captured from the verified v2.0.0 candidate build in Chrome 159 are stored at `docs/assets/v2-popup-main.png` and `docs/assets/v2-popup-settings.png`. Full 1280×800 Chrome Web Store gallery graphics should be finalized from the exact approved 2.0.0 ZIP before store submission.
+Real UI screenshots captured from a 1.1.0 build in Chrome 159 on 2026-12-27 are stored at `docs/assets/popup-main.png` and `docs/assets/popup-settings.png`. Full 1280×800 Chrome Web Store gallery graphics should be finalized from the exact approved 1.1.0 ZIP before store submission.
 
 Icons: `public/icon/{16,32,48,128}.png`. Privacy policy source: `PRIVACY.md`.

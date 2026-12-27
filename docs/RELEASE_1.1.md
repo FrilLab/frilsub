@@ -1,6 +1,6 @@
-# FrilSub 2.0 release preparation
+# FrilSub 1.1.0 release preparation
 
-**Not released.** The published version remains **1.0.2** and the package/manifest version is **1.1.0**, for the maintainer's test on real sites, pending maintainer approval in [#85](https://github.com/FrilLab/frilsub/issues/85). Feature development is frozen; the localized READMEs, [STORE_LISTING.md](STORE_LISTING.md), and [PRIVACY.md](../PRIVACY.md) have been reconciled for the 2.0.0 release candidate while explicitly distinguishing published 1.0.2 from the unpublished 2.0.0 candidate. Publish only after [#75](https://github.com/FrilLab/frilsub/issues/75) passes and a maintainer approves the exact 2.0.0 package.
+**Not released.** The published version remains **1.0.2**. The package/manifest version is **1.1.0**, pending maintainer approval in [#85](https://github.com/FrilLab/frilsub/issues/85). Feature development is frozen; the localized READMEs, [STORE_LISTING.md](STORE_LISTING.md), and [PRIVACY.md](../PRIVACY.md) have been reconciled for the 1.1.0 release candidate while explicitly distinguishing published 1.0.2 from the unpublished 1.1.0 candidate. Publish only after [#75](https://github.com/FrilLab/frilsub/issues/75) passes and a maintainer approves the exact 1.1.0 package. This release was planned as 2.0.0 until 2026-12-27, so the evidence below can name that number.
 
 ## Release notes (draft)
 
@@ -9,6 +9,8 @@
 - Translate existing or generated subtitles with Chrome's built-in translator, also on your device.
 - Show the original or the translation over the video in a panel you can move and resize.
 - When a recorded video shares no audio file, FrilSub can listen to the tab while you play it, after you allow it.
+- When a player's captions are only turned off, FrilSub turns them on for a moment to read them, where the player's caption button allows it.
+- Download a missing translation model right under the languages in the popup.
 - Edit cue text and times, undo edits, and export TXT, SRT or VTT. Export saves the subtitles that are ready and marks an unfinished file as partial.
 - Subtitles appear near the current position first, and keep coming with the popup closed. You can cancel and resume.
 
@@ -575,4 +577,8 @@ Approved on 2026-12-22:
 
 9. Going on listening when the same player loads its broadcast again within 5 seconds of the click, as some pages do when the popup closes. FrilSub cannot tell it from another broadcast loaded in that time. Sound heard before it is thrown away.
 
-Still open: the `offscreen` and page-memory texts for the store and privacy policy above, the version bump, tag, GitHub Release and store submission. None of them may happen without a further approval.
+Approved on 2026-12-27:
+
+10. The version number 1.1.0 for this release instead of 2.0.0.
+
+Still open: the `offscreen`, page-memory and caption-button texts for the store and privacy policy, the tag, GitHub Release and store submission. None of them may happen without a further approval.

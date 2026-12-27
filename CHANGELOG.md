@@ -2,7 +2,7 @@
 
 Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication are reported separately from code releases.
 
-## Unreleased (2.0.0 release candidate; source version 1.1.0 for testing on real sites)
+## [1.1.0] - Unreleased (release candidate, pending #75 and #85)
 
 ### Added
 
@@ -19,8 +19,8 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Swap button between the two languages of the text editor. A translation on screen becomes the new text, and swapping back restores the first one.
 - Clear button for the text editor, with undo. The toolbar now ends with download, clear and copy, and has more room between its controls.
 - A single translation-view icon replaces Original/Translation tabs in the popup and floating overlay; automatic source-language labels expand to fit.
-- Immediate TXT, SRT and VTT export of available original or translated cues, with incomplete coverage clearly marked. Completing missing ranges on export is deferred until after v2.0. The existing intent recovery code remains for legacy session state.
-- Documented deferred post-v2.0 mixed-language speech recognition and candidate source-language proposal in `docs/MULTILINGUAL_PROPOSAL.md`.
+- Immediate TXT, SRT and VTT export of available original or translated cues, with incomplete coverage clearly marked. Completing missing ranges on export is deferred until after 1.1.0. The existing intent recovery code remains for legacy session state.
+- Documented deferred post-1.1.0 mixed-language speech recognition and candidate source-language proposal in `docs/MULTILINGUAL_PROPOSAL.md`.
 - Generate subtitles on the device from recorded MP4, WebM, HLS and DASH video, read in parts instead of as whole files.
 - Generate subtitles for `<audio>` players, players inside open Shadow DOM, and MOV, MKV, OGV, MKA and M4B files.
 - Read the audio of videos that a page loads as one file in memory, of DASH audio stored as one file, and of media addresses without a file extension.
@@ -105,7 +105,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Recognize speech on several processor threads, about twice as fast on the tested Apple M2.
 - Download the speech model two files at a time, show the received size, and continue a cancelled or dropped download where it stopped.
 - Offer generating and listening in one compact row, with details behind a help button, and show one short status line per job.
-- Document the recorded-video product scope, single v2.0 release strategy, on-device AI safeguards and staged Chrome verification gates.
+- Document the recorded-video product scope, single public release strategy, on-device AI safeguards and staged Chrome verification gates.
 
 ## [1.0.2] - 2026-12-04
 

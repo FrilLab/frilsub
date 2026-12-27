@@ -76,6 +76,7 @@ Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication 
 - Never drop the subtitles in use to make room for others, and say so when subtitles cannot be kept.
 - Count sound as finished only once it was recognized. While listening, sound that was merely heard counted before.
 - Find the stream of a `blob:` player when the user asks for subtitles, from the popup as well as from the panel, instead of asking which file to use.
+- Go on to the tab's sound when no captions are found, also if the popup was closed while FrilSub was still looking. The floating panel stayed at "No subtitles detected." It now has a button that starts too.
 - Go on when a frame of the page, such as an advert, never answers. "Generate subtitles" used to wait forever.
 - Refuse encrypted streams completely. Listening was still offered after the refusal.
 - Go on to listening when a media file turns out to be unreadable after the popup was closed during the model download.

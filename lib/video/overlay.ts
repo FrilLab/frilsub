@@ -38,7 +38,6 @@ export interface FloatingPanelLabels {
   readonly originalTab: string;
   readonly translationTab: string;
   readonly translate: string;
-  readonly generateAndTranslate: string;
   readonly translating: string;
   readonly close: string;
   readonly sourceLanguage: string;
@@ -53,6 +52,9 @@ export interface FloatingPanelLabels {
   readonly chooseSource: string;
   readonly resume: string;
   readonly openPopup: string;
+  readonly generate: string;
+  /** What a start may do, said by the button that starts. */
+  readonly generateNotice: string;
 }
 
 export interface FloatingPanelPayload {
@@ -1275,6 +1277,8 @@ export function mountFloatingSubtitlePanel(
   const statusBtn = document.createElement("button");
   statusBtn.type = "button";
   statusBtn.className = "text-btn primary";
+  /** Whether it starts here, or else opens the popup. */
+  let statusBtnStarts = false;
   statusActions.append(statusBtn);
   const resizeHandle = document.createElement("button");
   resizeHandle.type = "button";
@@ -2165,8 +2169,17 @@ export function mountFloatingSubtitlePanel(
       downloadSize.style.display = size ? "" : "none";
     }
 
+    // Without subtitles, the one thing to do is to make them.
+    const offersStart =
+      !payload.hasOriginalTrack &&
+      Boolean(payload.canGenerateAudio) &&
+      !payload.listensAgain &&
+      !payload.noticeMessage &&
+      !waitsForConsent &&
+      !isProcessing;
     // What only the popup can do is one click away from here.
     const offersPopup =
+      !offersStart &&
       Boolean(payload.canOpenPopup) &&
       !waitsForConsent &&
       !isProcessing &&
@@ -2174,7 +2187,22 @@ export function mountFloatingSubtitlePanel(
         (!payload.hasOriginalTrack &&
           (payload.emptyHintKind === "detection_off" ||
             payload.emptyHintKind === "unsupported_stream")));
-    const actionDisplay = offersPopup ? "flex" : "none";
+    statusBtnStarts = offersStart;
+    const actionText = offersStart
+      ? payload.labels.generate
+      : payload.labels.openPopup;
+    if (statusBtn.textContent !== actionText) {
+      statusBtn.textContent = actionText;
+      if (offersStart) {
+        statusBtn.setAttribute(
+          "aria-label",
+          `${actionText} · ${payload.labels.generateNotice}`,
+        );
+      } else {
+        statusBtn.removeAttribute("aria-label");
+      }
+    }
+    const actionDisplay = offersStart || offersPopup ? "flex" : "none";
     if (statusActions.style.display !== actionDisplay)
       statusActions.style.display = actionDisplay;
   };
@@ -2477,16 +2505,10 @@ export function mountFloatingSubtitlePanel(
       progressTrack.removeAttribute("aria-valuenow");
     }
     const isBusy = activeGenRunning || activeTrRunning;
-    const showGenerate =
-      !payload.hasOriginalTrack && Boolean(payload.canGenerateAudio);
     const translated = payload.view === "translated";
     translateBtn.setAttribute(
       "aria-label",
-      payload.hasOriginalTrack
-        ? translated
-          ? labels.originalTab
-          : labels.translationTab
-        : labels.generateAndTranslate,
+      translated ? labels.originalTab : labels.translationTab,
     );
     translateBtn.setAttribute(
       "aria-pressed",
@@ -2496,10 +2518,8 @@ export function mountFloatingSubtitlePanel(
       "data-active",
       String(translated && payload.hasOriginalTrack),
     );
-    translateBtn.disabled =
-      !payload.hasOriginalTrack && (!showGenerate || isBusy);
-    translateBtn.style.display =
-      payload.hasOriginalTrack || showGenerate ? "" : "none";
+    // Without subtitles, the button in the middle makes them.
+    translateBtn.style.display = payload.hasOriginalTrack ? "" : "none";
 
     // Resume/retry is distinct from changing the displayed language.
     const canRetry =
@@ -2514,7 +2534,6 @@ export function mountFloatingSubtitlePanel(
     );
     resumeBtn.style.display =
       (payload.canResume || canRetry) && !isBusy ? "" : "none";
-    statusBtn.textContent = labels.openPopup;
 
     const sources = payload.sources ?? [];
     if (!sources.some(({ id }) => id === chosenMediaId)) chosenMediaId = "";
@@ -2662,6 +2681,14 @@ export function mountFloatingSubtitlePanel(
       .catch(() => undefined);
   };
 
+  const startFromPanel = () => {
+    if (!payload.canGenerateAudio) return;
+    request({
+      type: "PANEL_REQUEST_TRANSLATE",
+      ...(chosenMediaId ? { resourceId: chosenMediaId } : {}),
+    });
+  };
+
   // These download or fetch, so a click made by the page itself does nothing.
   sourceSelect.addEventListener("change", (event) => {
     const source = payload.sources?.find(({ id }) => id === sourceSelect.value);
@@ -2686,7 +2713,8 @@ export function mountFloatingSubtitlePanel(
   });
   statusBtn.addEventListener("click", (event) => {
     if (!event.isTrusted) return;
-    request({ type: "PANEL_OPEN_POPUP" });
+    if (statusBtnStarts) startFromPanel();
+    else request({ type: "PANEL_OPEN_POPUP" });
   });
   downloadBtn.addEventListener("click", (event) => {
     if (event.isTrusted) request({ type: "PANEL_DOWNLOAD_MODEL" });
@@ -2694,15 +2722,7 @@ export function mountFloatingSubtitlePanel(
 
   translateBtn.addEventListener("click", (event) => {
     if (!event.isTrusted) return;
-    if (payload.hasOriginalTrack) {
-      changeView(payload.view === "translated" ? "original" : "translated");
-      return;
-    }
-    if (translateBtn.disabled || !payload.canGenerateAudio) return;
-    request({
-      type: "PANEL_REQUEST_TRANSLATE",
-      ...(chosenMediaId ? { resourceId: chosenMediaId } : {}),
-    });
+    changeView(payload.view === "translated" ? "original" : "translated");
   });
 
   const stop = (notifyUserClose = false) => {

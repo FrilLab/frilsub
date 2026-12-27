@@ -2026,10 +2026,13 @@ export function mountFloatingSubtitlePanel(
     return { text: lines.join("\n"), endMs: last.endMs };
   };
 
-  /** What is still being made for this moment, or "" if nothing is missing. */
+  /**
+   * What is still being made for this moment, or "" if nothing is missing. Only
+   * until the first line is there: later, the progress bar says enough.
+   */
   const pendingText = (timeMs: number): string => {
     const { processedRanges, labels } = payload;
-    if (timelineIsUncertain()) return "";
+    if (timelineIsUncertain() || activeCuesForView().length > 0) return "";
     const waitsForTranslation =
       payload.view === "translated" &&
       payload.translationStatus.state === "translating" &&

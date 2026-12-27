@@ -161,8 +161,8 @@ export async function readBroadcast(
           return;
         }
         options.onPiece(piece);
+        failures = 0;
       }
-      failures = 0;
       if (!live) return;
     } catch (error) {
       if (signal.aborted) return;

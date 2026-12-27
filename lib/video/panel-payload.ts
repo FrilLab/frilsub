@@ -279,7 +279,7 @@ export function buildFloatingPanelPayload(
       : {}),
     ...(listening && state.activeJob?.noticeKey
       ? { noticeMessage: i18n(state.activeJob.noticeKey, "") }
-      : options?.isStarting
+      : options?.isStarting && !hasOriginalTrack
         ? {
             noticeMessage: i18n("generatingSubtitles", "Generating subtitles…"),
           }

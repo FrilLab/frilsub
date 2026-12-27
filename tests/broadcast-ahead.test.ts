@@ -56,6 +56,7 @@ describe("following the broadcast of a player", () => {
     const signals = new Map<string, AbortSignal>();
     const failures = new Map<string, (error: Error) => void>();
     const given: [number, number][] = [];
+    const onEncrypted = vi.fn();
     const sink = {
       accepts: true,
       ended: 0,
@@ -74,6 +75,7 @@ describe("following the broadcast of a player", () => {
     const follower = followBroadcast(async () => urls, sink, {
       signal: new AbortController().signal,
       authorizeUrl: async () => true,
+      onEncrypted,
       read: (url, options) => {
         pieces.set(url, options.onPiece);
         signals.set(url, options.signal);
@@ -93,7 +95,16 @@ describe("following the broadcast of a player", () => {
         follower.hear(from(ms, 100), ms + shiftMs);
       }
     };
-    return { follower, pieces, signals, failures, given, sink, hear };
+    return {
+      follower,
+      pieces,
+      signals,
+      failures,
+      given,
+      sink,
+      hear,
+      onEncrypted,
+    };
   }
 
   const A = "https://live.example/a/list.m3u8";
@@ -118,6 +129,28 @@ describe("following the broadcast of a player", () => {
     // Another clock after an advert goes on where the last piece ended.
     pieces.get(B)?.({ samples: at(14_000, 2_000), startMs: 5_000 });
     expect(given[2]?.[0]).toBeCloseTo(15_000, -1);
+  });
+
+  it("reports an encrypted stream only while no other one is the player's", async () => {
+    const drm = new Error("audioUnsupportedDrm");
+    const first = setup([A, B]);
+    first.hear(0, 100);
+    await wait();
+    first.failures.get(B)?.(new Error("timeout"));
+    await wait();
+    expect(first.onEncrypted).not.toHaveBeenCalled();
+    first.failures.get(A)?.(drm);
+    await wait();
+    expect(first.onEncrypted).toHaveBeenCalledTimes(1);
+
+    const found = setup([A, B]);
+    found.hear(0, 100);
+    await wait();
+    found.pieces.get(B)?.({ samples: at(0, 12_000), startMs: 0 });
+    found.hear(100, 4_000);
+    found.failures.get(A)?.(drm);
+    await wait();
+    expect(found.onEncrypted).not.toHaveBeenCalled();
   });
 
   it("gives nothing when no stream sounds like the tab, and stops reading", async () => {
@@ -249,6 +282,36 @@ describe("reading a broadcast", () => {
       ).rejects.toThrow("audioUnsupportedDrm");
       expect(requested).toEqual(["list.m3u8"]);
     }
+  });
+
+  it("goes on while segments arrive, though one is missing at every look", async () => {
+    const playlists = Array.from({ length: 8 }, (_, i) =>
+      playlist(100 + i * 2, 2),
+    );
+    const { fetchImpl } = serve(playlists);
+    const stop = new AbortController();
+    let polls = 0;
+    let pieces = 0;
+    await readBroadcast(URL_, {
+      signal: stop.signal,
+      authorizeUrl: async () => true,
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) =>
+        /s\d*[13579]\.ts$/.test(String(input))
+          ? new Response("", { status: 404 })
+          : fetchImpl(input, init)) as typeof fetch,
+      decodeSegment: async () => ({
+        samples: new Float32Array(10),
+        startMs: 0,
+      }),
+      onPiece: () => {
+        pieces += 1;
+      },
+      wait: async () => {
+        polls += 1;
+        if (polls >= playlists.length) stop.abort();
+      },
+    });
+    expect(pieces).toBe(playlists.length);
   });
 
   it("leaves recordings to the reader for files", async () => {

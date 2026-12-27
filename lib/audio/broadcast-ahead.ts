@@ -59,6 +59,8 @@ export function followBroadcast(
   sink: BroadcastSink,
   options: VodLoadOptions & {
     readonly signal: AbortSignal;
+    /** A stream that is, or still may be, the player's is encrypted. */
+    readonly onEncrypted?: () => void;
     readonly read?: typeof readBroadcast;
   },
 ) {
@@ -185,9 +187,15 @@ export function followBroadcast(
       onPiece: (piece) => take(reader, piece),
     })
       .catch((error: unknown) => {
-        diagnose("broadcast-unreadable", () => ({
-          reason: error instanceof Error ? error.message : "",
-        }));
+        const reason = error instanceof Error ? error.message : "";
+        diagnose("broadcast-unreadable", () => ({ reason }));
+        if (
+          reason === "audioUnsupportedDrm" &&
+          !stop.signal.aborted &&
+          (!chosen || chosen === reader)
+        ) {
+          options.onEncrypted?.();
+        }
       })
       .then(() => {
         // The tab is heard again after what was read. The page may go on with

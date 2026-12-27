@@ -25,6 +25,7 @@ import {
   findCachedTabTranslation,
   getFloatingPanelPosition,
   hydrateTabPanelState,
+  panelStateAfterReply,
   resetTabPanelStateWriteCache,
   saveFloatingPanelPosition,
   saveTabPanelState,
@@ -511,5 +512,20 @@ describe("generated subtitle translation consent, windowed decoding, and progres
       yRatio: 1,
       width: 420,
     });
+  });
+});
+
+describe("popup state after a reply", () => {
+  it("keeps what storage told later than the reply was made", () => {
+    const at = (updatedAt: number) => ({
+      ...createEmptyTabPanelState(1, 1, "https://example.com"),
+      updatedAt,
+    });
+    const failed = at(20);
+    const started = at(10);
+    expect(panelStateAfterReply(failed, started)).toBe(failed);
+    expect(panelStateAfterReply(started, failed)).toBe(failed);
+    expect(panelStateAfterReply(null, started)).toBe(started);
+    expect(panelStateAfterReply(failed, null)).toBeNull();
   });
 });

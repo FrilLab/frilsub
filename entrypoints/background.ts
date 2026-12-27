@@ -238,7 +238,7 @@ const runner = createRunnerLauncher();
 const panelStartedTabs = new Set<number>();
 
 /**
- * Clicks on "Show subtitles" that wait for a video its page has taken away:
+ * Clicks on "Generate subtitles" that wait for a video its page has taken away:
  * first for the video, then for the popup, if the tab has to be heard.
  */
 const waitingStarts = new Map<
@@ -2941,7 +2941,7 @@ const PLAYER_CAPTIONS_SETTLE_MS = 300;
 /**
  * Turns on the captions of the chosen player and waits for the file it then
  * requests. Null when it has no button for that. The caller turns them off
- * again with `release`. Only for a user's click on "Show subtitles".
+ * again with `release`. Only for a user's click on "Generate subtitles".
  */
 async function captionsFromPlayerButton(
   tabId: number,
@@ -3922,7 +3922,10 @@ async function handleRunnerMessage(
     return { ok: true };
   }
 
-  if (message.type === "RUNNER_FIND_STREAMS") {
+  if (
+    message.type === "RUNNER_FIND_STREAMS" ||
+    message.type === "RUNNER_CHECK_PROTECTION"
+  ) {
     const state = await getTabPanelState(message.tabId);
     const origin = await authorizedOrigin(message.tabId);
     const player = state?.players.find(
@@ -3936,6 +3939,15 @@ async function handleRunnerMessage(
       isStaleJobUpdate(state, message)
     ) {
       return { ok: false, error: "staleJob" };
+    }
+    if (message.type === "RUNNER_CHECK_PROTECTION") {
+      // The same check as before listening, now that more streams are known.
+      const search = await findSelectedPlayerSource(
+        message.tabId,
+        origin,
+        message.tabRevision,
+      );
+      return { ok: true, refused: search.kind === "unsupported" };
     }
     // Only of the player's own document. Its sound tells which one it shows.
     const streams = (await getTabAudioResources(message.tabId)).filter(

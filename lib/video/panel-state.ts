@@ -1294,6 +1294,19 @@ export interface SaveTabPanelStateResult {
   readonly skippedUnchanged?: boolean;
 }
 
+/**
+ * What to show after a reply. Its state was taken before it was sent, so a
+ * change that storage has already told about is not undone by it.
+ */
+export function panelStateAfterReply(
+  current: TabPanelState | null,
+  reply: TabPanelState | null,
+): TabPanelState | null {
+  return current && reply && reply.updatedAt < current.updatedAt
+    ? current
+    : reply;
+}
+
 export async function saveTabPanelState(
   tabId: number,
   state: TabPanelState,

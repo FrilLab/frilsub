@@ -1956,6 +1956,48 @@ export function mountFloatingSubtitlePanel(
   const timelineIsUncertain = (): boolean =>
     sourceBeforeSwap !== null || showsOtherMediaWhileListening();
 
+  // A line may be ready only just before its time is over, or before the next
+  // line begins. It then stays this long, above the next line if there is one,
+  // so that nothing only flashes and no line is delayed for another.
+  const MIN_SHOWN_MS = 1_000;
+  /** More than this after its start, a line counts as having come late. */
+  const LATE_START_MS = 250;
+  let shownLines = { text: "", sinceMs: 0, cameLate: false };
+  let heldLines: readonly { text: string; untilMs: number }[] = [];
+  const forgetShownLines = () => {
+    shownLines = { text: "", sinceMs: 0, cameLate: false };
+    heldLines = [];
+  };
+  const withHeldLines = (
+    text: string,
+    cameLate: boolean,
+    cues: readonly OverlayCue[],
+  ): string => {
+    const nowMs = performance.now();
+    if (text !== shownLines.text) {
+      const untilMs = shownLines.sinceMs + MIN_SHOWN_MS;
+      if (shownLines.cameLate && shownLines.text && nowMs < untilMs) {
+        heldLines = [...heldLines, { text: shownLines.text, untilMs }];
+      }
+      shownLines = { text, sinceMs: nowMs, cameLate };
+    }
+    if (heldLines.length === 0) return text;
+    heldLines = heldLines.filter(({ untilMs }) => nowMs < untilMs);
+    const lines = text ? text.split("\n") : [];
+    const earlier = heldLines
+      .flatMap((held) => held.text.split("\n"))
+      .filter(
+        (line, i, all) =>
+          !lines.includes(line) &&
+          all.indexOf(line) === i &&
+          // Not a text that was corrected, or that is of another view.
+          cues.some((cue) => cue.text.split("\n").includes(line)),
+      );
+    return [...earlier, ...lines]
+      .slice(-Math.max(MAX_LATE_LINES, lines.length))
+      .join("\n");
+  };
+
   // A playing tab is heard first and recognized afterwards, so its captions
   // come late. The newest one is then shown, marked as late, for this long at
   // most. Its times stay as they are.
@@ -2026,48 +2068,6 @@ export function mountFloatingSubtitlePanel(
       lines.unshift(cue.text);
     }
     return { text: lines.join("\n"), endMs: last.endMs };
-  };
-
-  // A line may be ready only just before its time is over, or before the next
-  // line begins. It then stays this long, above the next line if there is one,
-  // so that nothing only flashes and no line is delayed for another.
-  const MIN_SHOWN_MS = 1_000;
-  /** More than this after its start, a line counts as having come late. */
-  const LATE_START_MS = 250;
-  let shownLines = { text: "", sinceMs: 0, cameLate: false };
-  let heldLines: readonly { text: string; untilMs: number }[] = [];
-  const forgetShownLines = () => {
-    shownLines = { text: "", sinceMs: 0, cameLate: false };
-    heldLines = [];
-  };
-  const withHeldLines = (
-    text: string,
-    cameLate: boolean,
-    cues: readonly OverlayCue[],
-  ): string => {
-    const nowMs = performance.now();
-    if (text !== shownLines.text) {
-      const untilMs = shownLines.sinceMs + MIN_SHOWN_MS;
-      if (shownLines.cameLate && shownLines.text && nowMs < untilMs) {
-        heldLines = [...heldLines, { text: shownLines.text, untilMs }];
-      }
-      shownLines = { text, sinceMs: nowMs, cameLate };
-    }
-    if (heldLines.length === 0) return text;
-    heldLines = heldLines.filter(({ untilMs }) => nowMs < untilMs);
-    const lines = text ? text.split("\n") : [];
-    const earlier = heldLines
-      .flatMap((held) => held.text.split("\n"))
-      .filter(
-        (line, i, all) =>
-          !lines.includes(line) &&
-          all.indexOf(line) === i &&
-          // Not a text that was corrected, or that is of another view.
-          cues.some((cue) => cue.text.split("\n").includes(line)),
-      );
-    return [...earlier, ...lines]
-      .slice(-Math.max(MAX_LATE_LINES, lines.length))
-      .join("\n");
   };
 
   /** What is still being made for this moment, or "" if nothing is missing. */

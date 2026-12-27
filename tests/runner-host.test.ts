@@ -394,5 +394,25 @@ describe("the engine with only Chrome's `runtime`", () => {
       }),
     );
     expect(create).not.toHaveBeenCalled();
+
+    // The click in the panel reaches this document only while it is fresh.
+    const confirm = () =>
+      ask({
+        type: "RUNNER_CONFIRM_TRANSLATION_CONSENT",
+        tabId: 1,
+        jobId: "job",
+      });
+    expect(await confirm()).toEqual({ ok: false });
+    expect(create).not.toHaveBeenCalled();
+    vi.stubGlobal("navigator", { userActivation: { isActive: true } });
+    expect(
+      await ask({
+        type: "RUNNER_CONFIRM_TRANSLATION_CONSENT",
+        tabId: 1,
+        jobId: "another",
+      }),
+    ).toEqual({ ok: false });
+    expect(await confirm()).toEqual({ ok: true });
+    await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1));
   });
 });

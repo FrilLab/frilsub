@@ -481,7 +481,7 @@ type PanelRequest =
       resume?: boolean;
     }
   | { type: "PANEL_SELECT_SOURCE"; kind: "subtitle" | "generated"; id: string }
-  | { type: "PANEL_CONFIRM_SPEECH_MODEL" }
+  | { type: "PANEL_DOWNLOAD_MODEL" }
   | { type: "PANEL_OPEN_POPUP" }
   | { type: "PANEL_CANCEL_JOB" }
   | { type: "PANEL_CLOSED_BY_USER" }

@@ -40,7 +40,6 @@ export interface FloatingPanelLabels {
   readonly translate: string;
   readonly generateAndTranslate: string;
   readonly translating: string;
-  readonly cancelJob: string;
   readonly close: string;
   readonly sourceLanguage: string;
   readonly targetLanguage: string;
@@ -49,13 +48,11 @@ export interface FloatingPanelLabels {
   readonly hintDetectionOff: string;
   readonly hintNoSubtitles: string;
   readonly notTranslatedYet: string;
-  readonly consentNeededInTab: string;
   readonly untimedSubtitlesHint: string;
   readonly generatingSubtitles: string;
   readonly chooseSource: string;
   readonly resume: string;
   readonly openPopup: string;
-  readonly downloadSpeechModel: string;
 }
 
 export interface FloatingPanelPayload {
@@ -99,10 +96,13 @@ export interface FloatingPanelPayload {
   readonly listensAgain?: boolean;
   readonly sources?: readonly PanelSource[];
   readonly selectedSourceId?: string | null;
-  /** A model download the job waits for, and who may allow it. */
+  /** A model download the job waits for. */
   readonly consent?: {
-    readonly kind: "speech" | "popup";
-    readonly text: string;
+    readonly label: string;
+    /** Shown next to the button, where it is known. */
+    readonly size?: string;
+    /** Shown while there is no subtitle yet that could be read meanwhile. */
+    readonly text?: string;
   };
   readonly emptyHintKind: PanelEmptyHintKind;
   readonly trackLabel: string;
@@ -667,7 +667,6 @@ export function mountFloatingSubtitlePanel(
   let maxTranslatedDurMs = 0;
   let lastRenderedSubtitle = "\u0000";
   let lastRenderedStatus = "\u0000";
-  let statusAction: "speech" | "popup" | null = null;
   /** The media file the user chose to make subtitles from. */
   let chosenMediaId = "";
 
@@ -872,6 +871,24 @@ export function mountFloatingSubtitlePanel(
       .icon-btn[data-active="true"] {
         color: #1186ce;
       }
+    }
+    .icon-btn.download-btn {
+      flex: 0 0 auto;
+      width: auto;
+      min-width: 24px;
+      gap: 4px;
+      padding: 0 5px;
+      background: #0f79b8;
+      color: #fff;
+      font-size: 11px;
+      white-space: nowrap;
+    }
+    .icon-btn.download-btn svg {
+      flex: 0 0 auto;
+    }
+    .icon-btn.download-btn:hover {
+      background: #1186ce;
+      color: #fff;
     }
     .icon-btn:disabled {
       opacity: 0.4;
@@ -1209,7 +1226,20 @@ export function mountFloatingSubtitlePanel(
   resumeBtn.className = "icon-btn";
   resumeBtn.append(createSvg(["M5 4v16", "m10 4 10 8-10 8z"]));
 
-  actions.append(resumeBtn, translateBtn, closeBtn);
+  const downloadBtn = document.createElement("button");
+  downloadBtn.type = "button";
+  downloadBtn.className = "icon-btn download-btn";
+  const downloadSize = document.createElement("span");
+  downloadBtn.append(
+    createSvg([
+      "M12 15V3",
+      "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4",
+      "m7 10 5 5 5-5",
+    ]),
+    downloadSize,
+  );
+
+  actions.append(downloadBtn, resumeBtn, translateBtn, closeBtn);
 
   const playerField = document.createElement("div");
   playerField.className = "player-control";
@@ -1245,10 +1275,7 @@ export function mountFloatingSubtitlePanel(
   const statusBtn = document.createElement("button");
   statusBtn.type = "button";
   statusBtn.className = "text-btn primary";
-  const statusCancelBtn = document.createElement("button");
-  statusCancelBtn.type = "button";
-  statusCancelBtn.className = "text-btn";
-  statusActions.append(statusBtn, statusCancelBtn);
+  statusActions.append(statusBtn);
   const resizeHandle = document.createElement("button");
   resizeHandle.type = "button";
   resizeHandle.className = "resize-handle";
@@ -1300,6 +1327,7 @@ export function mountFloatingSubtitlePanel(
     resizeHandle,
     translateBtn,
     resumeBtn,
+    downloadBtn,
     closeBtn,
     srcSelect,
     tgtSelect,
@@ -2101,7 +2129,7 @@ export function mountFloatingSubtitlePanel(
     } else if (payload.noticeMessage) {
       statusText = payload.noticeMessage;
     } else if (waitsForConsent) {
-      statusText = payload.consent?.text ?? payload.labels.consentNeededInTab;
+      statusText = payload.consent?.text ?? "";
     } else if (isProcessing) {
       if (!activeText) statusText = pendingText(timeMs);
     } else {
@@ -2123,39 +2151,32 @@ export function mountFloatingSubtitlePanel(
       statusEl.style.display = statusText ? "block" : "none";
     }
 
+    const consent = waitsForConsent ? payload.consent : undefined;
+    const downloadDisplay = consent ? "" : "none";
+    if (downloadBtn.style.display !== downloadDisplay) {
+      downloadBtn.style.display = downloadDisplay;
+    }
+    if (consent) {
+      if (downloadBtn.getAttribute("aria-label") !== consent.label) {
+        downloadBtn.setAttribute("aria-label", consent.label);
+      }
+      const size = consent.size ?? "";
+      if (downloadSize.textContent !== size) downloadSize.textContent = size;
+      downloadSize.style.display = size ? "" : "none";
+    }
+
     // What only the popup can do is one click away from here.
-    const needsPopup = waitsForConsent
-      ? payload.consent?.kind !== "speech"
-      : !isProcessing &&
-        (payload.listensAgain ||
-          (!payload.hasOriginalTrack &&
-            (payload.emptyHintKind === "detection_off" ||
-              payload.emptyHintKind === "unsupported_stream")));
-    const nextAction =
-      waitsForConsent && !needsPopup
-        ? "speech"
-        : needsPopup && payload.canOpenPopup
-          ? "popup"
-          : null;
-    const actionDisplay = nextAction || waitsForConsent ? "flex" : "none";
+    const offersPopup =
+      Boolean(payload.canOpenPopup) &&
+      !waitsForConsent &&
+      !isProcessing &&
+      (payload.listensAgain ||
+        (!payload.hasOriginalTrack &&
+          (payload.emptyHintKind === "detection_off" ||
+            payload.emptyHintKind === "unsupported_stream")));
+    const actionDisplay = offersPopup ? "flex" : "none";
     if (statusActions.style.display !== actionDisplay)
       statusActions.style.display = actionDisplay;
-    const primaryDisplay = nextAction ? "" : "none";
-    if (statusBtn.style.display !== primaryDisplay)
-      statusBtn.style.display = primaryDisplay;
-    statusAction = nextAction;
-    const actionText =
-      nextAction === "speech"
-        ? payload.labels.downloadSpeechModel
-        : nextAction === "popup"
-          ? payload.labels.openPopup
-          : "";
-    if (statusBtn.textContent !== actionText)
-      statusBtn.textContent = actionText;
-    const cancelDisplay = waitsForConsent ? "" : "none";
-    if (statusCancelBtn.style.display !== cancelDisplay) {
-      statusCancelBtn.style.display = cancelDisplay;
-    }
   };
 
   const stopRaf = () => {
@@ -2417,10 +2438,12 @@ export function mountFloatingSubtitlePanel(
       payload.generationStatus.state === "extracting" ||
       payload.generationStatus.state === "downloading" ||
       payload.generationStatus.state === "generating";
+    // Nothing runs while the speech model is asked for.
     const activeTrRunning =
-      payload.translationStatus.state === "detecting" ||
-      payload.translationStatus.state === "downloading" ||
-      payload.translationStatus.state === "translating";
+      payload.generationStatus.state !== "needs_consent" &&
+      (payload.translationStatus.state === "detecting" ||
+        payload.translationStatus.state === "downloading" ||
+        payload.translationStatus.state === "translating");
     const activeProg = activeGenRunning
       ? payload.generationStatus.progress
       : activeTrRunning
@@ -2491,7 +2514,7 @@ export function mountFloatingSubtitlePanel(
     );
     resumeBtn.style.display =
       (payload.canResume || canRetry) && !isBusy ? "" : "none";
-    statusCancelBtn.textContent = labels.cancelJob;
+    statusBtn.textContent = labels.openPopup;
 
     const sources = payload.sources ?? [];
     if (!sources.some(({ id }) => id === chosenMediaId)) chosenMediaId = "";
@@ -2663,16 +2686,11 @@ export function mountFloatingSubtitlePanel(
   });
   statusBtn.addEventListener("click", (event) => {
     if (!event.isTrusted) return;
-    request({
-      type:
-        statusAction === "speech"
-          ? "PANEL_CONFIRM_SPEECH_MODEL"
-          : "PANEL_OPEN_POPUP",
-    });
+    request({ type: "PANEL_OPEN_POPUP" });
   });
-  statusCancelBtn.addEventListener("click", () =>
-    request({ type: "PANEL_CANCEL_JOB" }),
-  );
+  downloadBtn.addEventListener("click", (event) => {
+    if (event.isTrusted) request({ type: "PANEL_DOWNLOAD_MODEL" });
+  });
 
   translateBtn.addEventListener("click", (event) => {
     if (!event.isTrusted) return;

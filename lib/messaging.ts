@@ -294,7 +294,7 @@ export function isPanelRuntimeMessage(
         (message.kind === "subtitle" || message.kind === "generated") &&
         validId(message.id)
       );
-    case "PANEL_CONFIRM_SPEECH_MODEL":
+    case "PANEL_DOWNLOAD_MODEL":
     case "PANEL_OPEN_POPUP":
     case "PANEL_CANCEL_JOB":
     case "PANEL_CLOSED_BY_USER":

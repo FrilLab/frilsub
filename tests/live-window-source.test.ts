@@ -60,6 +60,23 @@ function makeSource(durationMs = 60_000) {
 }
 
 describe("listening to a playing tab", () => {
+  it("leaves out what is heard while another player gives protected sound", async () => {
+    const { source, play, spans, states } = makeSource();
+    source.setAnchor(anchor());
+    play(0, 5_000);
+    source.setAnchor(
+      anchor({ at: 5_000, timeMs: 5_000, protectedSound: true }),
+    );
+    play(5_000, 10_000);
+    source.setAnchor(anchor({ at: 10_000, timeMs: 10_000 }));
+    play(10_000, 15_000);
+    source.finish();
+    for (const [start, end] of await spans()) {
+      expect(end <= 5_000 || start >= 10_000).toBe(true);
+    }
+    expect(states).toEqual(["listening", "waiting", "listening", "ended"]);
+  });
+
   it("cuts at a pause in speech instead of through a word", async () => {
     const { source, play } = makeSource();
     source.setAnchor(anchor());

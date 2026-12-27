@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { pairStatusKey } from "../components/translation-models";
+import { pairStatusKey } from "../components/pair-model";
 import {
   getTranslationPreferences,
   MAX_RELEVANT_TRANSLATION_PAIRS,

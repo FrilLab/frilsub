@@ -74,10 +74,6 @@ export function buildFloatingPanelLabels(
     originalTab: i18n("viewOriginal", "Original"),
     translationTab: i18n("viewTranslated", "Translation"),
     translate: i18n("translateSubtitles", "Translate"),
-    generateAndTranslate: i18n(
-      "generateAndTranslateSubtitles",
-      "Generate & translate",
-    ),
     translating: i18n("translatingSubtitles", "Translating…"),
     // Closing also stops viewing-only work, so the button says when it will.
     close: closeStopsJob
@@ -98,6 +94,11 @@ export function buildFloatingPanelLabels(
     chooseSource: i18n("panelChooseSource", "Choose subtitles"),
     resume: i18n("resumeRemaining", "Generate the rest"),
     openPopup: i18n("panelOpenPopup", "Open FrilSub"),
+    generate: i18n("generateSubtitles", "Generate subtitles"),
+    generateNotice: i18n(
+      "startNotice",
+      "May listen to this tab · Sound stays local",
+    ),
   };
 }
 
@@ -138,7 +139,7 @@ export function buildFloatingPanelPayload(
     readonly canGenerateAudio?: boolean;
     readonly canResume?: boolean;
     readonly canOpenPopup?: boolean;
-    readonly waitsForVideo?: boolean;
+    readonly isStarting?: boolean;
     readonly sources?: readonly PanelSource[];
   },
 ): FloatingPanelPayload {
@@ -278,7 +279,7 @@ export function buildFloatingPanelPayload(
       : {}),
     ...(listening && state.activeJob?.noticeKey
       ? { noticeMessage: i18n(state.activeJob.noticeKey, "") }
-      : options?.waitsForVideo
+      : options?.isStarting
         ? {
             noticeMessage: i18n("generatingSubtitles", "Generating subtitles…"),
           }

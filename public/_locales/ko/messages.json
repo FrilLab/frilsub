@@ -263,9 +263,6 @@
   "translationDownloadAndRun": {
     "message": "모델 다운로드 후 번역"
   },
-  "generateAndTranslateSubtitles": {
-    "message": "생성 및 번역"
-  },
   "resumeRemaining": {
     "message": "자막 이어서 생성"
   },

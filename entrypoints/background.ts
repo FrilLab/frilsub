@@ -56,6 +56,7 @@ import {
   saveDetectionSettings,
 } from "../lib/detection-state";
 import { diagnose } from "../lib/diagnostics";
+import { wasListeningNoticeAccepted } from "../lib/listening-notice";
 import {
   isExtensionMessage,
   isPanelClockMessage,
@@ -260,6 +261,9 @@ const mayListenInstead = new Map<
   { readonly jobId: unknown; readonly allowSttModelDownload: boolean }
 >();
 
+/** Tabs whose click is looking for captions or sound right now. */
+const startingTabs = new Map<number, symbol>();
+
 function waitingStart(tabId: number, waitsFor: "video" | "popup") {
   const start = waitingStarts.get(tabId);
   return start?.waitsFor === waitsFor &&
@@ -329,6 +333,16 @@ async function isPopupOpen(windowId?: number): Promise<boolean> {
     contextTypes: [chrome.runtime.ContextType.POPUP],
     ...(windowId === undefined ? {} : { windowIds: [windowId] }),
   });
+  return open.length > 0;
+}
+
+/** Whether the page that sent a message is still there to get the reply. */
+async function isStillOpen(documentId: string | undefined): Promise<boolean> {
+  // Such a Chrome cannot open the popup again either.
+  if (!documentId || typeof chrome.runtime.getContexts !== "function") {
+    return true;
+  }
+  const open = await chrome.runtime.getContexts({ documentIds: [documentId] });
   return open.length > 0;
 }
 
@@ -497,7 +511,7 @@ async function computePanelHintAndCapability(
   readonly canGenerateAudio: boolean;
   readonly canResume: boolean;
   readonly canOpenPopup: boolean;
-  readonly waitsForVideo?: boolean;
+  readonly isStarting?: boolean;
   readonly sources: readonly PanelSource[];
 }> {
   const origin = await authorizedOrigin(tabId);
@@ -567,7 +581,10 @@ async function computePanelHintAndCapability(
           id === state.selectedSourceId && status === "partial",
       ),
     canOpenPopup,
-    waitsForVideo: waitingStart(tabId, "video") !== undefined,
+    isStarting:
+      startingTabs.has(tabId) ||
+      waitingStart(tabId, "video") !== undefined ||
+      waitingStart(tabId, "popup") !== undefined,
     sources: [
       ...filterSubtitlesForPlayer(subtitles, selectedPlayer, {
         allPlayers: meaningfulPlayers,
@@ -1989,13 +2006,19 @@ async function rememberReturnedVideo(tabId: number): Promise<void> {
 
 /** Keeps the user's click until the page shows its video, for a short time. */
 function waitForVideo(tabId: number, allowSttModelDownload: boolean): void {
-  const start = {
-    at: Date.now(),
-    allowSttModelDownload,
-    waitsFor: "video",
-  } as const;
-  waitingStarts.set(tabId, start);
+  holdStart(tabId, { allowSttModelDownload, waitsFor: "video" });
   watchForReturningVideo(tabId);
+}
+
+function holdStart(
+  tabId: number,
+  what: {
+    readonly allowSttModelDownload: boolean;
+    readonly waitsFor: "video" | "popup";
+  },
+): void {
+  const start = { at: Date.now(), ...what };
+  waitingStarts.set(tabId, start);
   setTimeout(() => {
     void serial(async () => {
       if (waitingStarts.get(tabId) !== start) return;
@@ -2031,13 +2054,22 @@ async function continueWaitingStart(
 async function listenInPopup(
   tabId: number,
   allowSttModelDownload: boolean,
-): Promise<void> {
-  waitingStarts.set(tabId, {
-    at: Date.now(),
-    allowSttModelDownload,
-    waitsFor: "popup",
-  });
-  if (!(await openPopup(tabId))) waitingStarts.delete(tabId);
+): Promise<boolean> {
+  holdStart(tabId, { allowSttModelDownload, waitsFor: "popup" });
+  const opened = await openPopup(tabId);
+  if (!opened) waitingStarts.delete(tabId);
+  // Not awaited: a failed job's report comes here from inside the queue.
+  void tellPanel(tabId);
+  return opened;
+}
+
+/** Whether a start in the panel may go on with the tab's sound by itself. */
+async function mayListenFromPanel(): Promise<boolean> {
+  // Before that, the popup first says what a start may do.
+  return (
+    (await wasListeningNoticeAccepted()) &&
+    (await chrome.permissions.contains(TAB_AUDIO_PERMISSION))
+  );
 }
 
 /** Whether a failed job's click goes on with listening, now without a popup. */
@@ -2569,10 +2601,32 @@ async function handlePanelPrimaryAction(
   });
 
   if (init.done) return init.reply;
-  return runPrimaryActionForTab(tabId, init.authOrigin, init.requestRevision, {
-    focusRunnerForConsent: true,
-    preferAudio: Boolean(request.resume),
-  });
+  const reply = await runPrimaryActionForTab(
+    tabId,
+    init.authOrigin,
+    init.requestRevision,
+    {
+      focusRunnerForConsent: true,
+      preferAudio: Boolean(request.resume),
+    },
+  );
+  if (reply.ok && reply.jobId && (await mayListenFromPanel())) {
+    mayListenInstead.set(tabId, {
+      jobId: reply.jobId,
+      allowSttModelDownload: false,
+    });
+  }
+  if (
+    !reply.needsListening ||
+    init.requestRevision !== revisionFor(tabId) ||
+    !(await getTabPanelState(tabId))?.panelOpen
+  ) {
+    return reply;
+  }
+  const opened = (await mayListenFromPanel())
+    ? await listenInPopup(tabId, false)
+    : await openPopup(tabId);
+  return opened ? { ok: true } : reply;
 }
 
 function localizedFailure(error: unknown) {
@@ -2968,7 +3022,35 @@ async function captionsFromPlayerButton(
   return { candidates: [associated], mayBePart, release };
 }
 
+/** Has the panel show what the tab waits for now. Never awaited in `serial`. */
+async function tellPanel(tabId: number): Promise<void> {
+  await serial(async () => {
+    const state = await getTabPanelState(tabId);
+    if (state?.panelOpen) await persistAndPushPanelState(tabId, state);
+  }).catch(() => undefined);
+}
+
+/** Finds subtitles or their source, and tells the panel meanwhile. */
 async function runPrimaryActionForTab(
+  tabId: number,
+  ...rest: Parameters<typeof findAndStart> extends [number, ...infer Rest]
+    ? Rest
+    : never
+): Promise<Record<string, unknown>> {
+  const start = Symbol();
+  startingTabs.set(tabId, start);
+  await tellPanel(tabId);
+  try {
+    return await findAndStart(tabId, ...rest);
+  } finally {
+    if (startingTabs.get(tabId) === start) {
+      startingTabs.delete(tabId);
+      await tellPanel(tabId);
+    }
+  }
+}
+
+async function findAndStart(
   tabId: number,
   authOrigin: string,
   requestRevision: number,
@@ -4656,7 +4738,7 @@ export default defineBackground(() => {
 
       if ((fromPopup || fromRunner) && isExtensionMessage(message)) {
         void Promise.all([revisions.ready, localeReady])
-          .then(() => handle(message))
+          .then(() => handle(message, sender.documentId))
           .then(sendResponse)
           .catch((error: unknown) => {
             sendResponse({
@@ -5033,6 +5115,7 @@ async function handlePanelMessage(
 
 async function handle(
   message: ExtensionMessage,
+  senderDocumentId?: string,
 ): Promise<Record<string, unknown>> {
   if (message.type === "GET_STATE")
     return serial(() => stateFor(message.tabId));
@@ -5461,6 +5544,16 @@ async function handle(
         jobId: reply.jobId,
         allowSttModelDownload,
       });
+    }
+    // The popup closes when the viewer clicks the page. Its click also covers
+    // the tab's sound, so it goes on all the same.
+    if (
+      reply.needsListening &&
+      message.revision === revisionFor(message.tabId) &&
+      !(await isStillOpen(senderDocumentId)) &&
+      (await getTabPanelState(message.tabId))?.panelOpen
+    ) {
+      await listenInPopup(message.tabId, allowSttModelDownload);
     }
     return reply;
   }

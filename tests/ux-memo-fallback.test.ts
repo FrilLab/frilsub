@@ -446,6 +446,15 @@ describe("meaningful player filtering and automatic audio fallback payload", () 
     );
     expect(pausedPayload.canGenerateAudio).toBe(false);
     expect(pausedPayload.primaryActionKind).toBe("none");
+
+    // While a click still looks for captions or sound, nothing is missing yet.
+    const startingPayload = buildFloatingPanelPayload(
+      state,
+      DEFAULT_FLOATING_PANEL_POSITION,
+      "unsupported_stream",
+      { canGenerateAudio: true, isStarting: true },
+    );
+    expect(startingPayload.noticeMessage).toBe("Generating subtitles…");
   });
 
   it("excludes subtitles and generated transcripts explicitly bound to another video player", () => {

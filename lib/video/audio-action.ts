@@ -248,8 +248,8 @@ export function resolveAudioAction(params: {
 
 /**
  * What the panel says when it has no subtitles, and whether its button may
- * look for them. The panel cannot start listening (that needs the popup's
- * click), so it points there. Unchecked files still let it look for captions.
+ * make them. Only the popup can ask Chrome for the tab's sound, so it opens by
+ * itself for that. Unchecked files still let the panel look for captions.
  */
 export function panelHintForAudioAction(
   action: AudioAction,
@@ -258,11 +258,15 @@ export function panelHintForAudioAction(
   readonly hintKind: "can_generate" | "unsupported_stream" | "no_subtitles";
   readonly canGenerateAudio: boolean;
 } {
-  if (action.kind === "generate" || action.kind === "select") {
-    return { hintKind: "can_generate", canGenerateAudio: !options.hasOriginal };
+  if (action.kind !== "none" && action.kind !== "unsupported") {
+    return {
+      hintKind:
+        action.kind === "listen" ? "unsupported_stream" : "can_generate",
+      canGenerateAudio: !options.hasOriginal,
+    };
   }
   return {
-    hintKind: action.kind === "listen" ? "unsupported_stream" : "no_subtitles",
+    hintKind: "no_subtitles",
     canGenerateAudio: !options.hasOriginal && options.hasCandidates,
   };
 }

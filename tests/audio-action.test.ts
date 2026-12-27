@@ -210,19 +210,19 @@ describe("resolveAudioAction", () => {
 });
 
 describe("panelHintForAudioAction", () => {
-  it("points the panel to the popup when only listening is possible", () => {
+  it("lets the panel start listening when nothing can be read", () => {
     expect(
       panelHintForAudioAction(
         { kind: "listen" },
         { hasOriginal: false, hasCandidates: false },
       ),
-    ).toEqual({ hintKind: "unsupported_stream", canGenerateAudio: false });
+    ).toEqual({ hintKind: "unsupported_stream", canGenerateAudio: true });
     expect(
       panelHintForAudioAction(
         { kind: "listen" },
-        { hasOriginal: false, hasCandidates: true },
+        { hasOriginal: true, hasCandidates: true },
       ),
-    ).toEqual({ hintKind: "unsupported_stream", canGenerateAudio: true });
+    ).toEqual({ hintKind: "unsupported_stream", canGenerateAudio: false });
   });
 
   it("lets the panel generate from readable media", () => {

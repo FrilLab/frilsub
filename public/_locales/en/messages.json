@@ -263,9 +263,6 @@
   "translationDownloadAndRun": {
     "message": "Download model & translate"
   },
-  "generateAndTranslateSubtitles": {
-    "message": "Generate & translate"
-  },
   "resumeRemaining": {
     "message": "Resume subtitles"
   },

@@ -2519,10 +2519,7 @@ async function handlePanelPrimaryAction(
         done: true as const,
         reply: {
           ok: false,
-          error: i18nMessage(
-            "panelHintDetectionOff",
-            "Turn ON detection in FrilSub to find subtitles.",
-          ),
+          error: i18nMessage("panelHintDetectionOff", "Detection is OFF."),
         },
       };
     }

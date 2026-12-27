@@ -287,9 +287,6 @@
   "translatingSubtitles": {
     "message": "Translating…"
   },
-  "translationEmptyHint": {
-    "message": "Choose a target language to translate subtitles locally."
-  },
   "translationConsentPrompt": {
     "message": "Download the local translation model on this device to translate?"
   },
@@ -333,22 +330,16 @@
     "message": "Close subtitle panel"
   },
   "panelNotTranslatedYet": {
-    "message": "Not translated yet. Choose a target language."
+    "message": "Not translated yet."
   },
   "panelUntimedHint": {
     "message": "Timestamps are unavailable for synchronized playback."
   },
   "panelHintDetectionOff": {
-    "message": "Turn ON detection in FrilSub to find subtitles."
-  },
-  "panelHintCanGenerate": {
-    "message": "No captions detected. Click Translate to generate locally."
+    "message": "Detection is OFF."
   },
   "panelHintUnsupportedStream": {
     "message": "This player does not share its media. Open FrilSub from the toolbar to make subtitles from the tab's sound."
-  },
-  "panelHintNoSubtitles": {
-    "message": "No subtitles detected yet. Play the video with captions enabled."
   },
   "panelConsentNeeded": {
     "message": "A local model download is needed. Open FrilSub from the toolbar to allow it."
@@ -375,10 +366,7 @@
     "message": "Stop"
   },
   "listenMuted": {
-    "message": "The video is muted. Turn its sound on to get subtitles."
-  },
-  "listenWaiting": {
-    "message": "Play the video to get subtitles."
+    "message": "The video is muted."
   },
   "listenNeedsClick": {
     "message": "Open FrilSub from the toolbar on this page, then start again."

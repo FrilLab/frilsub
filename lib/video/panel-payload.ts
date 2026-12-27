@@ -85,26 +85,9 @@ export function buildFloatingPanelLabels(
     targetLanguage: i18n("targetLanguage", "Target"),
     autoLanguage: i18n("languageAuto", "Auto"),
     videoPlayer: i18n("videoPlayer", "Video"),
-    hintDetectionOff: i18n(
-      "panelHintDetectionOff",
-      "Turn ON detection in FrilSub to find subtitles.",
-    ),
-    hintCanGenerate: i18n(
-      "panelHintCanGenerate",
-      "No captions detected. Click Translate to generate locally.",
-    ),
-    hintUnsupportedStream: i18n(
-      "panelHintUnsupportedStream",
-      "This player does not expose its audio. If it has captions, turn them off and on.",
-    ),
-    hintNoSubtitles: i18n(
-      "panelHintNoSubtitles",
-      "No subtitles detected yet. Play the video with captions enabled.",
-    ),
-    notTranslatedYet: i18n(
-      "panelNotTranslatedYet",
-      "Not translated yet. Click Translate.",
-    ),
+    hintDetectionOff: i18n("panelHintDetectionOff", "Detection is OFF."),
+    hintNoSubtitles: i18n("emptyTitle", "No subtitles detected."),
+    notTranslatedYet: i18n("panelNotTranslatedYet", "Not translated yet."),
     consentNeededInTab: i18n(
       "panelConsentNeeded",
       "A local model download is needed. Open FrilSub from the toolbar to allow it.",
@@ -304,7 +287,9 @@ export function buildFloatingPanelPayload(
     ...(listening && state.activeJob?.noticeKey
       ? { noticeMessage: i18n(state.activeJob.noticeKey, "") }
       : options?.waitsForVideo
-        ? { noticeMessage: i18n("listenWaiting", "Play the video.") }
+        ? {
+            noticeMessage: i18n("generatingSubtitles", "Generating subtitles…"),
+          }
         : broadcastNotice
           ? { noticeMessage: i18n(broadcastNotice, "") }
           : {}),

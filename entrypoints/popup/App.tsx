@@ -536,13 +536,6 @@ export default function App() {
     tabUrl,
     documentId: panelState?.documentId ?? null,
   }).some(isUsableSubtitle);
-  // Listening only moves while the video plays with its sound on; say why it waits.
-  const listenNotice =
-    activeJob?.noticeKey === "listenMuted"
-      ? "listenMuted"
-      : activeJob?.noticeKey === "listenWaiting"
-        ? "listenWaiting"
-        : null;
 
   const sortedItems = useMemo(
     () => sortSubtitlesByLanguagePreference(items),
@@ -2898,9 +2891,11 @@ export default function App() {
                     <span className="listening-indicator">
                       <span className="listening-dot" aria-hidden="true" />
                       <span className="truncate">
-                        {listenNotice
-                          ? message(listenNotice)
-                          : message("listeningToTab")}
+                        {message(
+                          activeJob?.noticeKey === "listenMuted"
+                            ? "listenMuted"
+                            : "listeningToTab",
+                        )}
                       </span>
                     </span>
                     <Button
@@ -3272,11 +3267,6 @@ export default function App() {
                   readOnly={view !== "original" || isGenerating}
                   loading={loading}
                   maxLength={MAX_DRAFT_LENGTH}
-                  placeholder={
-                    view === "translated" && !translatedTrack
-                      ? message("translationEmptyHint")
-                      : ""
-                  }
                   onChange={changeText}
                 />
               )}

@@ -13,10 +13,8 @@ import {
   memoShortcutKeys,
 } from "../lib/memo-editor";
 import { type UiLocalePreference, uiMessage } from "../lib/ui-locale";
-import {
-  type PreparePairOptions,
-  TranslationModels,
-} from "./translation-models";
+import type { PreparePairOptions } from "./pair-model";
+import { TranslationModels } from "./translation-models";
 import { Button } from "./ui/button";
 import { Separator } from "./ui/separator";
 import { Switch } from "./ui/switch";

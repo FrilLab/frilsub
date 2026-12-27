@@ -105,7 +105,7 @@ Source code: https://github.com/FrilLab/frilsub
 | `offscreen` | Required | Runs local speech recognition and translation inside a hidden extension document on Chrome 116+ so no background tab needs to be opened. Grants no access to websites, microphone, or screen. |
 | `webRequest` | Optional | Requested with HTTP/HTTPS host access on ON to inspect request URLs and response `Content-Type` headers for subtitle/media candidates (never reads response bodies). |
 | `scripting` | Optional | Requested when generating subtitles or opening the overlay to inspect authorized video players, turn on a selected player's own captions for a moment to read them, sync playback time, and render the floating subtitle panel. |
-| `tabCapture` | Optional | Requested only when the user clicks the disclosed Generate subtitles action for a video/broadcast whose audio cannot be read directly; listens strictly to that one selected tab with visible status and Stop control. |
+| `tabCapture` | Optional | Requested during a user-initiated Generate subtitles action when tab listening may be needed, before source discovery finishes, to preserve Chrome's user-activation requirement. Capture itself starts only when needed, on that selected tab, with visible status and a way to stop. |
 | `http://*/*`, `https://*/*` | Optional host access | Requested on ON so cross-origin subtitle and recorded-media servers can be detected and fetched after explicit user action. Monitoring remains limited to explicitly enabled site origins. |
 
 No `downloads`, `clipboardWrite`, `clipboardRead`, `tabs`, microphone, or screen-capture permission is requested. Downloads use local Blob URLs and anchor clicks; clipboard writes occur only on explicit user click.

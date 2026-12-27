@@ -18,7 +18,7 @@ Detected subtitle and media resource metadata (request URL, random ID, display l
 
 ### 2. Authorized subtitle and recorded-media retrieval
 
-`webRequest` never exposes response bodies. FrilSub fetches a registered subtitle or recorded-media URL only after an explicit user action (selecting a subtitle, downloading it, or clicking **Generate subtitles** / **Resume subtitles** / **Export**). Requests are sent directly from Chrome to the original host without reproducing cookies or authentication headers, subject to Chrome's host permissions and server access controls. When a page holds a video as an in-memory `blob:` URL, FrilSub reads bounded slices from that selected player only after the user requests subtitles; to disambiguate multi-track streams, FrilSub compares resource URLs observed on the page in memory without persisting or transmitting them. DRM-protected media and encrypted streams are refused.
+`webRequest` never exposes response bodies. FrilSub fetches a registered subtitle or recorded-media URL only after an explicit user action (selecting a subtitle, downloading the original subtitle file, or clicking **Generate subtitles** / **Resume subtitles**). Exporting generated or translated subtitles saves only available cues; it does not start or resume generation, translation, media fetching, or model downloads. Requests for original resources are sent directly from Chrome to the original host without reproducing cookies or authentication headers, subject to Chrome's host permissions and server access controls. When a page holds a video as an in-memory `blob:` URL, FrilSub reads bounded slices from that selected player only after the user requests subtitles; to disambiguate multi-track streams, FrilSub compares resource URLs observed on the page in memory without persisting or transmitting them. DRM-protected media and encrypted streams are refused.
 
 If no captions are found after the user clicks **Generate subtitles**, FrilSub may turn on the caption button of the selected player for a moment and turn it off again. The site then requests its caption file as it does when the viewer presses that button, and FrilSub reads that file as described above. FrilSub does not do this on page load, during detection, or for an export.
 
@@ -39,7 +39,7 @@ The following items are stored locally on your device across browser sessions an
 - **Speech recognition model (Cache Storage):** The Whisper Base Q8 model (~76 MiB) is downloaded **only** after explicit user action directly from Hugging Face (`https://huggingface.co/onnx-community/whisper-base/resolve/27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c/` and its CDN), verified against pinned SHA-256 checksums, and cached locally on-device for offline reuse until you delete it in **Settings**.
 - **Translation models (Chrome-managed):** When you use local translation, Chrome's built-in Translator API downloads and manages on-device language packs directly through Chrome's own browser infrastructure after explicit user activation.
 
-Network requests are limited strictly to (a) authorized subtitle/media resources on sites you enable after your request, and (b) user-initiated downloads of the pinned speech model files (or Chrome's own built-in translation packs). No subtitle content or audio is ever uploaded.
+Subtitle processing network requests are limited to authorized subtitle/media resources after your request and user-initiated downloads of the pinned speech model files (or Chrome's own built-in translation packs). No subtitle content or audio is ever uploaded.
 
 ### 6. User-initiated file downloads and clipboard
 
@@ -54,7 +54,7 @@ Saving a subtitle file (TXT, SRT, VTT, or unchanged original bytes) uses a tempo
 | `offscreen` | Required | Runs local speech recognition and translation in a hidden extension document on Chrome 116+ without opening a tab; grants no access to websites, microphone, or screen. |
 | `webRequest` | Optional | Requested with HTTP/HTTPS host access on ON to observe subtitle/media URL and `Content-Type` metadata only (never response bodies). |
 | `scripting` | Optional | Requested on subtitle/overlay activation to discover video players, turn on a selected player's own captions for a moment to read them, read playback time, and render the floating subtitle panel on enabled pages. |
-| `tabCapture` | Optional | Requested only on explicit subtitle generation to listen to the one selected tab when no readable captions or media source is exposed. |
+| `tabCapture` | Optional | Requested during explicit subtitle generation when listening may be needed, before source discovery finishes to preserve Chrome user activation. Actual capture starts only when needed on the selected tab. |
 | `http://*/*`, `https://*/*` | Optional host access | Requested on ON so cross-origin subtitle/media servers can be detected and fetched after user action; monitoring stays strictly scoped to explicitly enabled site origins. |
 
 FrilSub does **not** request `downloads`, `clipboardWrite`, `clipboardRead`, `tabs`, `cookies`, `history`, `debugger`, `webRequestBlocking`, `unlimitedStorage`, microphone, or screen-capture permissions.

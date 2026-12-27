@@ -167,7 +167,7 @@ export function reportPlaybackInDocument(
   };
   const otherEvents = ["play", "volumechange"];
   for (const event of otherEvents) {
-    document.addEventListener(event, onOther, true);
+    document.addEventListener(event, onOther, { capture: true });
   }
   const stop = () => {
     clearTimeout(delayed);
@@ -176,7 +176,7 @@ export function reportPlaybackInDocument(
     for (const event of events) media.removeEventListener(event, send);
     media.removeEventListener("timeupdate", tick);
     for (const event of otherEvents) {
-      document.removeEventListener(event, onOther, true);
+      document.removeEventListener(event, onOther, { capture: true });
     }
   };
   scope.__frilsubPlaybackReport = { jobId, stop };

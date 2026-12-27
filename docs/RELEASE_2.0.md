@@ -1,6 +1,6 @@
 # FrilSub 2.0 release preparation
 
-**Not released.** The package/manifest version remains **1.0.2** pending maintainer approval in [#85](https://github.com/FrilLab/frilsub/issues/85). Feature development is frozen; the localized READMEs, [STORE_LISTING.md](STORE_LISTING.md), and [PRIVACY.md](../PRIVACY.md) have been reconciled for the 2.0.0 release candidate while explicitly distinguishing published 1.0.2 from the unpublished 2.0.0 candidate. Publish only after [#75](https://github.com/FrilLab/frilsub/issues/75) passes and a maintainer approves the exact 2.0.0 package.
+**Not released.** The published version remains **1.0.2** and the package/manifest version is **1.1.0**, for the maintainer's test on real sites, pending maintainer approval in [#85](https://github.com/FrilLab/frilsub/issues/85). Feature development is frozen; the localized READMEs, [STORE_LISTING.md](STORE_LISTING.md), and [PRIVACY.md](../PRIVACY.md) have been reconciled for the 2.0.0 release candidate while explicitly distinguishing published 1.0.2 from the unpublished 2.0.0 candidate. Publish only after [#75](https://github.com/FrilLab/frilsub/issues/75) passes and a maintainer approves the exact 2.0.0 package.
 
 ## Release notes (draft)
 

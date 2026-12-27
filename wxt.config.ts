@@ -35,7 +35,7 @@ export default defineConfig({
     name: "__MSG_extensionName__",
     short_name: "FrilSub",
     description: "__MSG_extensionDescription__",
-    version: "1.0.2",
+    version: "1.1.0",
     minimum_chrome_version: "102",
     default_locale: "en",
     // `offscreen` runs subtitle jobs without a tab on Chrome 116 and later.

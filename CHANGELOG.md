@@ -2,7 +2,7 @@
 
 Notable changes for FrilSub. Dates use ISO 8601. Store approval and publication are reported separately from code releases.
 
-## Unreleased (2.0.0 release candidate — version bump pending #85 approval)
+## Unreleased (2.0.0 release candidate; source version 1.1.0 for testing on real sites)
 
 ### Added
 

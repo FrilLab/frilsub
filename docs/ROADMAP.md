@@ -1,6 +1,6 @@
 # FrilSub roadmap
 
-This roadmap follows [Epic #52](https://github.com/FrilLab/frilsub/issues/52). The current source/store baseline is v1.0.2. v1.1–v1.3 are internal development checkpoints, not release or store-submission targets. The current target is one user-facing v2.0.0 release after feature completion and the strict integrated QA gate in #75.
+This roadmap follows [Epic #52](https://github.com/FrilLab/frilsub/issues/52). The published store baseline is v1.0.2; the source version is 1.1.0, for the maintainer's test on real sites. v1.1–v1.3 are internal development checkpoints, not release or store-submission targets. The current target is one user-facing v2.0.0 release after feature completion and the strict integrated QA gate in #75.
 
 ## Product direction
 

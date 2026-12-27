@@ -1,6 +1,6 @@
 # FrilSub verification and release gates
 
-The current source/store baseline is v1.0.2. The version and manifest remain unchanged during internal v1.1–v1.3 development checkpoints. These checkpoints do not require separate store releases, release matrices or store-preparation work. The current public target is one user-facing v2.0.0 release after the strict final gate in #75.
+The published store baseline is v1.0.2. Since 2026-12-27 the package and manifest version is 1.1.0, for the maintainer's test on real sites; it is not published. Other internal v1.1–v1.3 checkpoints do not change it. These checkpoints do not require separate store releases, release matrices or store-preparation work. The current public target is one user-facing v2.0.0 release after the strict final gate in #75.
 
 A successful build, mock or headless run does not prove real-Chrome behavior, model availability, site compatibility or store approval.
 

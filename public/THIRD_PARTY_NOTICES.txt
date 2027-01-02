@@ -16,7 +16,7 @@ package above them.
 - react-dom 19.3.1 (MIT)
   Source: https://github.com/facebook/react
   - scheduler 0.28.0 (MIT), same project and licence
-- lucide-react 1.94.0 (ISC)
+- lucide-react 1.96.0 (ISC)
   Source: https://github.com/lucide-icons/lucide
 - sonner 2.0.8 (MIT)
   Source: https://github.com/emilkowalski/sonner
